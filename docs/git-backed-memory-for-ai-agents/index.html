@@ -87,25 +87,35 @@
     body { font-size: 16px; }
     .lede { font-size: 18px; }
   }
+  @media (max-width: 600px) {
+    .nav-row { padding: 12px 16px !important; gap: 12px !important; }
+    .nav-links { gap: 14px !important; font-size: 13px !important; }
+    .nav-links a { white-space: nowrap; }
+    .nav-star { padding: 7px 11px !important; }
+    .nav-star-long { display: none; }
+  }
+  @media (max-width: 400px) {
+    .nav-brand-text { display: none; }
+  }
 </style>
 </head>
 <body>
 <div id="top">
 
   <nav aria-label="Primary" style="position: sticky; top: 0; z-index: 50; backdrop-filter: blur(14px); background: oklch(0.148 0.012 260 / 0.72); border-bottom: 1px solid var(--border);">
-    <div style="max-width: 1120px; margin: 0 auto; padding: 14px 28px; display: flex; align-items: center; gap: 20px;">
+    <div class="nav-row" style="max-width: 1120px; margin: 0 auto; padding: 14px 28px; display: flex; align-items: center; gap: 20px;">
       <a href="/" style="display: flex; align-items: center; gap: 11px; color: var(--text);">
         <span style="width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(140deg, var(--accent), var(--accent-dim)); display: grid; place-items: center; font-family: 'Space Grotesk'; font-weight: 700; font-size: 15px; color: oklch(0.15 0.01 260); box-shadow: 0 0 0 1px oklch(0.76 0.132 196 / 0.4);">K</span>
-        <span style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 17px; letter-spacing: -0.01em;">KYB</span>
+        <span class="nav-brand-text" style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 17px; letter-spacing: -0.01em;">KYB</span>
       </a>
       <div style="flex: 1;"></div>
-      <div style="display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 500;">
+      <div class="nav-links" style="display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 500;">
         <a href="/#how" style="color: var(--muted);">How it works</a>
         <a href="/blog/" style="color: var(--muted);">Blog</a>
         <a href="/#install" style="color: var(--muted);">Install</a>
       </div>
-      <a href="https://github.com/alex09x/kyb" style="display: inline-flex; align-items: center; gap: 8px; padding: 8px 15px; border-radius: 9px; background: var(--panel); border: 1px solid var(--border); color: var(--text); font-size: 13.5px; font-weight: 600;">
-        <span style="color: var(--incident);">★</span> Star on GitHub
+      <a class="nav-star" href="https://github.com/alex09x/kyb" style="display: inline-flex; align-items: center; gap: 8px; padding: 8px 15px; border-radius: 9px; background: var(--panel); border: 1px solid var(--border); color: var(--text); font-size: 13.5px; font-weight: 600;">
+        <span style="color: var(--incident);">★</span> <span><span class="nav-star-long">Star on </span>GitHub</span>
       </a>
     </div>
   </nav>
