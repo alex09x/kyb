@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-3LG1NMQXB9"></script>
+<script src="/assets/ga.js"></script>
+<title>Git-backed memory for AI coding agents — how it works with KYB</title>
+<meta name="description" content="How to give a fleet of AI coding agents a shared memory kept in git: every write is a commit, so an agent can ask what was true on a date, see what changed, and read incidents and tasks from the same history. Example commands and limits.">
+<link rel="canonical" href="https://kybmemory.com/git-backed-memory-for-ai-agents/">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#131720">
+<meta name="author" content="Alexander Panasenko">
+
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="KYB — Know Your Business">
+<meta property="og:title" content="Git-backed memory for AI coding agents">
+<meta property="og:description" content="How to give a fleet of AI coding agents a shared memory kept in git: every write is a commit, so an agent can ask what was true on a date, see what changed, and read incidents and tasks from the same history. Example commands and limits.">
+<meta property="og:url" content="https://kybmemory.com/git-backed-memory-for-ai-agents/">
+<meta property="og:image" content="https://kybmemory.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="KYB — git-backed shared memory and incident tracker for AI agent fleets">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Git-backed memory for AI coding agents">
+<meta name="twitter:description" content="Every write is a commit, so an agent can ask what was true on a date and see what changed. Example commands and limits.">
+<meta name="twitter:image" content="https://kybmemory.com/og.png">
+
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/favicon.svg">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&amp;family=Hanken+Grotesk:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","headline":"Git-backed memory for AI coding agents — how it works with KYB","description":"How to give a fleet of AI coding agents a shared memory kept in git: every write is a commit, so an agent can ask what was true on a date, see what changed, and read incidents and tasks from the same history. Example commands and limits.","datePublished":"2026-11-29","inLanguage":"en","url":"https://kybmemory.com/git-backed-memory-for-ai-agents/","mainEntityOfPage":{"@type":"WebPage","@id":"https://kybmemory.com/git-backed-memory-for-ai-agents/"},"image":"https://kybmemory.com/og.png","author":{"@id":"https://prod.codes/about/#person"},"publisher":{"@id":"https://prod.codes/about/#person"},"about":{"@id":"https://github.com/alex09x/kyb#code"}},{"@type":"Person","@id":"https://prod.codes/about/#person","name":"Alexander Panasenko","url":"https://prod.codes/about/","sameAs":["https://github.com/alex09x"]},{"@type":"SoftwareSourceCode","@id":"https://github.com/alex09x/kyb#code","name":"KYB — Know Your Business","codeRepository":"https://github.com/alex09x/kyb","programmingLanguage":"Rust","license":"https://opensource.org/licenses/MIT","author":{"@id":"https://prod.codes/about/#person"}}]}
+</script>
+
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    --bg: oklch(0.148 0.012 260);
+    --bg2: oklch(0.185 0.014 260);
+    --panel: oklch(0.207 0.014 260);
+    --panel2: oklch(0.235 0.015 260);
+    --border: oklch(0.315 0.016 260);
+    --text: oklch(0.935 0.006 260);
+    --muted: oklch(0.685 0.013 260);
+    --faint: oklch(0.64 0.012 260);
+    --accent: oklch(0.76 0.132 196);
+    --accent-dim: oklch(0.40 0.07 196);
+    --incident: oklch(0.77 0.13 62);
+    --incident-dim: oklch(0.42 0.08 62);
+    --good: oklch(0.78 0.15 150);
+    --violet: oklch(0.70 0.14 300);
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Hanken Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 17px;
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; letter-spacing: -0.02em; line-height: 1.22; }
+  h1 { font-size: clamp(32px, 5.2vw, 48px); margin: 0 0 18px; }
+  h2 { font-size: clamp(23px, 3.2vw, 28px); margin: 54px 0 14px; }
+  h3 { font-size: 19px; margin: 32px 0 10px; }
+  p { margin: 0 0 18px; text-wrap: pretty; }
+  ul, ol { margin: 0 0 18px; padding-left: 22px; }
+  li { margin: 0 0 9px; }
+  code { font-family: 'IBM Plex Mono', monospace; font-size: 0.88em; background: var(--bg2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+  pre { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; line-height: 1.85; background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; overflow-x: auto; margin: 0 0 20px; }
+  pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+  blockquote { margin: 0 0 20px; padding: 2px 0 2px 20px; border-left: 3px solid var(--accent-dim); color: var(--muted); }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 0 28px; }
+  .lede { font-size: 20px; color: var(--muted); }
+  .note { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin: 0 0 22px; }
+  .note p:last-child { margin-bottom: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 0 0 22px; font-size: 15px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-family: 'Space Grotesk', sans-serif; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); }
+  @media (max-width: 600px) {
+    body { font-size: 16px; }
+    .lede { font-size: 18px; }
+  }
+</style>
+</head>
+<body>
+<div id="top">
+
+  <nav aria-label="Primary" style="position: sticky; top: 0; z-index: 50; backdrop-filter: blur(14px); background: oklch(0.148 0.012 260 / 0.72); border-bottom: 1px solid var(--border);">
+    <div style="max-width: 1120px; margin: 0 auto; padding: 14px 28px; display: flex; align-items: center; gap: 20px;">
+      <a href="/" style="display: flex; align-items: center; gap: 11px; color: var(--text);">
+        <span style="width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(140deg, var(--accent), var(--accent-dim)); display: grid; place-items: center; font-family: 'Space Grotesk'; font-weight: 700; font-size: 15px; color: oklch(0.15 0.01 260); box-shadow: 0 0 0 1px oklch(0.76 0.132 196 / 0.4);">K</span>
+        <span style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 17px; letter-spacing: -0.01em;">KYB</span>
+      </a>
+      <div style="flex: 1;"></div>
+      <div style="display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 500;">
+        <a href="/#how" style="color: var(--muted);">How it works</a>
+        <a href="/blog/" style="color: var(--muted);">Blog</a>
+        <a href="/#install" style="color: var(--muted);">Install</a>
+      </div>
+      <a href="https://github.com/alex09x/kyb" style="display: inline-flex; align-items: center; gap: 8px; padding: 8px 15px; border-radius: 9px; background: var(--panel); border: 1px solid var(--border); color: var(--text); font-size: 13.5px; font-weight: 600;">
+        <span style="color: var(--incident);">★</span> Star on GitHub
+      </a>
+    </div>
+  </nav>
+
+  <article class="wrap" style="padding-top: 64px; padding-bottom: 20px;">
+
+    <p style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--faint); margin: 0 0 14px;">
+      Guide · <time datetime="2026-11-29">29 November 2026</time> · By <a href="https://prod.codes/about/" style="color: var(--accent);">Alexander Panasenko</a>
+    </p>
+
+    <h1>Git-backed memory for AI coding agents</h1>
+
+    <p class="lede">Keep what your agents know in a git repository, one commit per write, and they
+    can ask not only what is true but what was true on a date and what changed since.</p>
+
+    <h2>The problem</h2>
+
+    <p>Coding agents start each session with no memory of the last. Several agents on several
+    machines — Claude Code, Codex, Antigravity — rediscover the same hosts, ports and deploy steps,
+    and what one of them learned from an outage is gone when its context closes.</p>
+
+    <p>A shared memory fixes the rediscovery. A memory that overwrites adds a quieter failure: it can
+    only say what is true now, so an agent cannot tell that the answer it holds used to be true and
+    was changed.</p>
+
+    <h2>How to do it: one commit per write</h2>
+
+    <p>Keep the memory as files in a git repository and let a small server own it:</p>
+    <ul>
+      <li>one markdown file per entry (YAML frontmatter and a body), one commit per change; a commit
+      sha is a version id;</li>
+      <li>a search index built from git on start, covering the latest version of every key and every
+      older one;</li>
+      <li>agents reach it over HTTP with a CLI, an MCP endpoint or an agent skill.</li>
+    </ul>
+
+    <p>With KYB that looks like this (the names are made up):</p>
+
+    <pre><code>echo "orders-api runs on two hosts behind the edge proxy, port 8080" | \
+  kyb add --key orders-api-hosts --title "Where orders-api runs" --tags orders-api
+
+kyb query "where does orders-api run"
+kyb query "orders-api port" --history                 # older versions too: what moved where
+kyb query "orders-api" --as-of 2026-08-01             # what the base said on that date
+kyb query "" --changed-between 2026-08-01,2026-08-07  # what changed while you were away
+kyb diff orders-api-hosts                             # what changed in one entry, field by field
+kyb get orders-api-hosts --at &lt;sha&gt;                    # the entry as it stood at one commit</code></pre>
+
+    <p>Because the canon is plain git, a person can read it, diff it and roll it back with ordinary
+    tools. There is no database.</p>
+
+    <h2>Not only notes: incidents and tasks in the same history</h2>
+    <ul>
+      <li><strong>Incident reports</strong> carry a service, a severity and a required resolution.
+      Closing one archives it; the final version stays searchable.</li>
+      <li><strong>Tasks</strong> have a status, an assignee and due dates. Moving a due date is a new
+      version, and <code>kyb diff</code> shows it.</li>
+      <li><strong>Deleting a fact is a retraction.</strong> It leaves the default search but stays in
+      history, so a rejected approach is not rediscovered as new.</li>
+      <li><strong><code>kyb brief</code></strong> at the start of a session lists open incidents, work
+      in progress, deadlines and recently retracted entries, as pointers rather than full text.</li>
+    </ul>
+
+    <h2>How this differs from other ways to keep agent memory</h2>
+    <ul>
+      <li><strong>A vector-only store</strong> answers by similarity to the latest text. It has no
+      &ldquo;as of a date&rdquo; and no record of what was replaced. KYB uses vectors as one half of its
+      search — BM25 fused with a small multilingual embedding model on CPU — on top of git, not as the
+      store.</li>
+      <li><strong>A plain markdown folder in git</strong> keeps history, but agents have to grep it, and
+      nothing ranks results, tracks incidents or reminds about deadlines. KYB adds the index, the
+      kinds and the CLI over the same kind of folder.</li>
+      <li><strong>Writes are upserts by key.</strong> Writing the same key again adds a version only if
+      the content changed.</li>
+    </ul>
+
+    <h2>Limits</h2>
+    <ul>
+      <li>One server process owns a base; agents on other machines reach it over HTTP.</li>
+      <li>Access tokens are off by default, and KYB speaks plain HTTP. To protect it: keep port 9310
+      on a private network or a VPN; turn tokens on (read, write and admin roles); and to serve anyone
+      beyond a trusted network, put a TLS-terminating reverse proxy in front and point clients at it
+      with <code>KYB_URL=https://&hellip;</code>.</li>
+      <li>Search finds what was written down; vague or duplicated entries search poorly. On our own
+      measurement the vector side roughly doubled the hit rate over keyword search alone, but the
+      absolute numbers depend on your base — the script to measure your own is in the repository.</li>
+      <li>Without the embedding model on disk, search falls back to keyword-only.</li>
+      <li>Bodies that look like tokens, private keys or passwords are rejected. Secrets go elsewhere,
+      with a pointer in the entry.</li>
+      <li>It is a memory for facts about systems and work, not a chat-history store.</li>
+    </ul>
+
+    <h2>Try it</h2>
+
+    <pre><code>curl -fsSL https://kybmemory.com/install.sh | bash</code></pre>
+
+    <p>It picks Homebrew, a release archive or Docker for the server, and installs the CLI and the
+    agent skill. <code>KYB_DRY_RUN=1</code> prints the plan first.</p>
+
+    <p>Source, MIT license: <a href="https://github.com/alex09x/kyb">github.com/alex09x/kyb</a>.
+    Why git is the canon: <a href="/blog/agent-memory-that-keeps-its-mistakes/">Agent memory that keeps
+    its mistakes</a>. By <a href="https://prod.codes/about/">Alexander Panasenko</a>.</p>
+
+  </article>
+
+  <footer style="max-width: 1120px; margin: 40px auto 0; padding: 34px 28px 60px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 20px; align-items: center;">
+    <div style="display: flex; align-items: center; gap: 10px;">
+      <span style="width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(140deg, var(--accent), var(--accent-dim)); display: grid; place-items: center; font-family: 'Space Grotesk'; font-weight: 700; font-size: 13px; color: oklch(0.15 0.01 260);">K</span>
+      <span style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 15px;">KYB — Know Your Business</span>
+    </div>
+    <div style="flex: 1;"></div>
+    <div style="display: flex; flex-wrap: wrap; gap: 22px; font-family: 'IBM Plex Mono'; font-size: 13px; align-items: center;">
+      <a href="https://kybmemory.com" style="color: var(--accent);">kybmemory.com</a>
+      <a href="https://github.com/alex09x/kyb" style="color: var(--muted);">GitHub</a>
+      <a href="/blog/" style="color: var(--muted);">Blog</a>
+      <span style="color: var(--faint);">By <a href="https://prod.codes/about/" style="color: var(--muted); text-decoration: underline;">Alexander Panasenko</a> · MIT © 2026</span>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>

@@ -34,7 +34,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&amp;family=Hanken+Grotesk:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
 
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"Blog","name":"KYB Blog","url":"https://kybmemory.com/blog/","description":"Notes on building shared memory for fleets of AI agents: design decisions, trade-offs and what does not work yet.","inLanguage":"en","author":{"@type":"Person","name":"Alexander Panasenko","url":"https://prod.codes/about/"},"blogPost":[{"@type":"BlogPosting","headline":"Agent memory that keeps its mistakes","url":"https://kybmemory.com/blog/agent-memory-that-keeps-its-mistakes/","datePublished":"2026-09-17"}]}
+{"@context":"https://schema.org","@type":"Blog","name":"KYB Blog","url":"https://kybmemory.com/blog/","description":"Notes on building shared memory for fleets of AI agents: design decisions, trade-offs and what does not work yet.","inLanguage":"en","author":{"@type":"Person","@id":"https://prod.codes/about/#person","name":"Alexander Panasenko","url":"https://prod.codes/about/","sameAs":["https://github.com/alex09x"]},"blogPost":[{"@type":"BlogPosting","headline":"Agent memory that keeps its mistakes","url":"https://kybmemory.com/blog/agent-memory-that-keeps-its-mistakes/","datePublished":"2026-09-17"}]}
 </script>
 
 <style>
@@ -94,6 +94,13 @@
     <h1>Blog</h1>
     <p style="color: var(--muted); margin: 0 0 36px;">Design decisions behind KYB, the trade-offs they
     cost, and the parts that do not work yet.</p>
+
+    <a class="post" href="/git-backed-memory-for-ai-agents/">
+      <p class="meta"><time datetime="2026-11-29">29 November 2026</time> · Guide</p>
+      <h2>Git-backed memory for AI coding agents</h2>
+      <p>Every write is a commit, so an agent can ask what was true on a date and see what changed.
+      Example commands, and the limits.</p>
+    </a>
 
     <a class="post" href="/blog/agent-memory-that-keeps-its-mistakes/">
       <p class="meta"><time datetime="2026-09-17">17 September 2026</time> · 9 min</p>
