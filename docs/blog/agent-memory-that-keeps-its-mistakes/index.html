@@ -284,12 +284,12 @@ $ kyb tasks --status blocked --priority critical</code></pre>
     <h2>Where it is not a fit</h2>
 
     <ul>
-      <li><strong>You need it reachable from the open internet as it ships.</strong> Access tokens
-      with read, write and admin roles exist, but they are off by default, and KYB itself speaks
-      plain HTTP: a token tells callers apart, it does not hide traffic. Keep it on a private
-      network or a VPN, turn tokens on, and put a TLS-terminating proxy in front before you serve
-      anyone beyond that. If you need encryption without running a proxy, this is the wrong
-      tool.</li>
+      <li><strong>You need it reachable from the open internet as it ships.</strong> KYB has access
+      tokens with read, write and admin roles, but they are off by default, and the server speaks
+      plain HTTP, so anyone who can watch the network can read a token and reuse it. Keep it on a
+      private network or a VPN, turn tokens on, and put a TLS-terminating proxy in front before you
+      serve anyone outside that network. If you need encryption without running a proxy, this is
+      the wrong tool.</li>
       <li><strong>You have millions of documents.</strong> The vector index lives in memory and is
       rebuilt from git on start. It is sized for hundreds to thousands of entries about your own
       systems, not a document warehouse.</li>
