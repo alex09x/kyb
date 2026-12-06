@@ -55,17 +55,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # Builds and tests go through Mitts (https://github.com/alex09x/mitts), not the
       # Cargo CLI. No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.3.28
+      - uses: alex09x/mitts@v0.5.12
         id: mitts
         # a failed release download (GitHub answering 504) is not a failed build:
         # the same version is published on crates.io and installed from there
         continue-on-error: true
         with:
-          version: v0.3.28
+          version: v0.5.12
           cache: 'false'
       - name: Install Mitts from crates.io when the release download failed
         if: steps.mitts.outcome == 'failure'
-        run: cargo install mitts --version 0.3.28 --locked
+        run: cargo install mitts --version 0.5.12 --locked
       - run: mitts test --locked -c
 
   # The golden-vector test skips when no model is present, which would make it a
@@ -78,17 +78,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # Builds and tests go through Mitts (https://github.com/alex09x/mitts), not the
       # Cargo CLI. No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.3.28
+      - uses: alex09x/mitts@v0.5.12
         id: mitts
         # a failed release download (GitHub answering 504) is not a failed build:
         # the same version is published on crates.io and installed from there
         continue-on-error: true
         with:
-          version: v0.3.28
+          version: v0.5.12
           cache: 'false'
       - name: Install Mitts from crates.io when the release download failed
         if: steps.mitts.outcome == 'failure'
-        run: cargo install mitts --version 0.3.28 --locked
+        run: cargo install mitts --version 0.5.12 --locked
       - name: Cache the embedding model
         id: model-cache
         uses: actions/cache@v4
@@ -176,17 +176,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # Builds and tests go through Mitts (https://github.com/alex09x/mitts), not the
       # Cargo CLI. No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.3.28
+      - uses: alex09x/mitts@v0.5.12
         id: mitts
         # a failed release download (GitHub answering 504) is not a failed build:
         # the same version is published on crates.io and installed from there
         continue-on-error: true
         with:
-          version: v0.3.28
+          version: v0.5.12
           cache: 'false'
       - name: Install Mitts from crates.io when the release download failed
         if: steps.mitts.outcome == 'failure'
-        run: cargo install mitts --version 0.3.28 --locked
+        run: cargo install mitts --version 0.5.12 --locked
       - name: Build macOS binary
         run: mitts build --release --locked
       - name: Verify Homebrew formula
@@ -259,17 +259,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # Builds and tests go through Mitts (https://github.com/alex09x/mitts), not the
       # Cargo CLI. No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.3.28
+      - uses: alex09x/mitts@v0.5.12
         id: mitts
         # a failed release download (GitHub answering 504) is not a failed build:
         # the same version is published on crates.io and installed from there
         continue-on-error: true
         with:
-          version: v0.3.28
+          version: v0.5.12
           cache: 'false'
       - name: Install Mitts from crates.io when the release download failed
         if: steps.mitts.outcome == 'failure'
-        run: cargo install mitts --version 0.3.28 --locked
+        run: cargo install mitts --version 0.5.12 --locked
 
       - name: Assert Apple Silicon runner
         run: |
