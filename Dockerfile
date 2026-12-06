@@ -14,7 +14,7 @@ RUN mkdir -p /model \
 # Built with Mitts (https://github.com/alex09x/mitts), not the Cargo CLI; Cargo only
 # installs Mitts itself, at a pinned version.
 FROM rust:1-trixie AS builder
-ARG MITTS_VERSION=0.3.28
+ARG MITTS_VERSION=0.5.12
 RUN cargo install mitts --locked --version "${MITTS_VERSION}"
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
