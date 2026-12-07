@@ -14,6 +14,7 @@
 # commit (`kyb history <key>` shows them as `by`). Nothing else changes: the
 # model's arguments pass through untouched, the hook never blocks a call and
 # never allows one - the permission decision stays with the person's policy.
+# In auto permission mode it changes nothing at all (see main).
 #
 # Registered by skills/install.sh in ~/.claude/settings.json:
 #   PreToolUse, matcher "mcp__kyb__.*", command ~/.local/bin/kyb-hook
@@ -63,11 +64,19 @@ def main():
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return
+    # Auto mode reviews the call before this hook runs and refuses a call whose
+    # input a hook changed afterwards, so the call would not run the first time.
+    # There the call goes as the model wrote it: the server still learns the
+    # agent from the call's metadata, and only the session and workspace are lost.
+    if event.get("permission_mode") == "auto":
+        return
     ctx = {
         "agent": os.environ.get("KYB_AGENT") or "claude",
         "session": os.environ.get("KYB_SESSION") or str(event.get("session_id") or ""),
         "workspace": workspace(str(event.get("cwd") or os.getcwd())),
     }
+    if tool_input.get("_ctx") == ctx:
+        return  # already carries this context: nothing to change
     updated = dict(tool_input)
     updated["_ctx"] = ctx
     # Only the input changes. No permission decision: whether the call may run
