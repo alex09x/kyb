@@ -685,6 +685,9 @@ ran in, as far as the client could tell. `kyb history <key>` shows them as `by`:
 - `via: hook` — Claude Code calls the kyb MCP tools over HTTP, so a PreToolUse hook
   (`~/.local/bin/kyb-hook`, registered by the installer) adds the same three to each call. It
   changes only the call's input; whether the call may run stays with your permission policy.
+  In Claude Code's auto permission mode the hook leaves the call unchanged, because auto mode
+  refuses a call whose input a hook changed after its review. Those writes are recorded as
+  `agent: claude` from the call's metadata, with no session or workspace.
 - `via: meta` — the MCP client's own call metadata named the conversation (Antigravity, Codex).
 - `via: headers` — a client that sent `X-Kyb-Agent` / `X-Kyb-Session` / `X-Kyb-Workspace` with its
   MCP requests and had neither a hook nor metadata. A field one source left empty is filled from

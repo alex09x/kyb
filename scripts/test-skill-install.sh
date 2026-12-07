@@ -69,6 +69,14 @@ assert o["updatedInput"]["key"] == "k" and o["updatedInput"]["_ctx"]["session"] 
 assert "permissionDecision" not in o, "the hook must not decide permissions: " + str(o)
 PY
 [ -z "$(printf '%s' '{"tool_name":"Bash","tool_input":{}}' | python3 "$valid_home/.local/bin/kyb-hook")" ] || { echo "the hook touched a foreign tool" >&2; exit 1; }
+# auto mode reviews the call before the hook runs and refuses one whose input a hook changed
+# afterwards, so there the hook leaves the call as it is
+[ -z "$(printf '%s' '{"session_id":"s1","cwd":"/","permission_mode":"auto","tool_name":"mcp__kyb__kyb_brief","tool_input":{"limit":5}}' | python3 "$valid_home/.local/bin/kyb-hook")" ] \
+  || { echo "the hook changed a call in auto mode" >&2; exit 1; }
+# a call that already carries the same context is not changed again
+[ -z "$(printf '%s' '{"session_id":"s1","cwd":"/","tool_name":"mcp__kyb__kyb_brief","tool_input":{"limit":5,"_ctx":{"agent":"claude","session":"s1","workspace":"demo"}}}' \
+  | env KYB_AGENT=claude KYB_SESSION= KYB_WORKSPACE=demo python3 "$valid_home/.local/bin/kyb-hook")" ] \
+  || { echo "the hook changed a call that already had its context" >&2; exit 1; }
 
 # a fresh machine: agents installed but no instruction files yet. Each present agent gets
 # its file with one kyb section (twice-run safe, no backup of a file that did not exist);
