@@ -2,7 +2,7 @@
   "name": "kyb-knowledge-search",
   "displayName": "KYB Knowledge Search",
   "version": "0.1.0",
-  "description": "Search your self-hosted KYB knowledge base from Claude Code and look up entries by key.",
+  "description": "Search runbooks and decisions in a KYB MCP server you have connected to Claude Code.",
   "author": {
     "name": "Alexander Panasenko",
     "url": "https://prod.codes/about/"
@@ -19,32 +19,5 @@
   "icon": "./icon.svg",
   "documentationUrl": "https://github.com/alex09x/kyb/tree/main/plugins/claude/kyb-knowledge-search",
   "supportUrl": "https://github.com/alex09x/kyb/issues",
-  "privacyPolicyUrl": "https://github.com/alex09x/kyb/blob/main/plugins/claude/kyb-knowledge-search/PRIVACY.md",
-  "userConfig": {
-    "kyb_base_url": {
-      "type": "string",
-      "title": "KYB server URL",
-      "description": "Base URL of the KYB instance you administer, without a trailing slash or the /mcp path. Use HTTPS for a remote server or HTTP for local loopback.",
-      "required": true
-    },
-    "kyb_token": {
-      "type": "string",
-      "title": "KYB access token",
-      "description": "Read-only token for an authenticated KYB instance. Leave empty for a local instance that does not require authentication.",
-      "sensitive": true,
-      "default": ""
-    }
-  },
-  "mcpServers": {
-    "kyb-search": {
-      "command": "bash",
-      "args": [
-        "${CLAUDE_PLUGIN_ROOT}/scripts/kyb-search.sh"
-      ],
-      "env": {
-        "KYB_SEARCH_BASE_URL": "${user_config.kyb_base_url}",
-        "KYB_SEARCH_TOKEN": "${user_config.kyb_token}"
-      }
-    }
-  }
+  "privacyPolicyUrl": "https://github.com/alex09x/kyb/blob/main/plugins/claude/kyb-knowledge-search/PRIVACY.md"
 }
