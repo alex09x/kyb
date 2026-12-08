@@ -10,4 +10,4 @@ Invoke the search in Claude Code:
 /kyb-knowledge-search:search release checklist
 ```
 
-The plugin connects to the read-only MCP endpoint on the configured KYB instance and sends the search terms or entry key you supply. It runs through Claude Code's HTTP MCP client. See the [privacy policy](./PRIVACY.md) for data handling and the [KYB repository](https://github.com/alex09x/kyb/issues) for support.
+The plugin connects to the read-only MCP endpoint on the configured KYB instance and sends the search terms or entry key you supply. Claude Code runs the bundled Bash adapter as the plugin’s MCP server. The adapter requires Bash, curl, and jq. See the [privacy policy](./PRIVACY.md) for data handling and the [KYB repository](https://github.com/alex09x/kyb/issues) for support.

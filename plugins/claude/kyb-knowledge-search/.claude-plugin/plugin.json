@@ -37,10 +37,13 @@
   },
   "mcpServers": {
     "kyb-search": {
-      "type": "http",
-      "url": "${user_config.kyb_base_url}/mcp?readonly=1",
-      "headers": {
-        "Authorization": "Bearer ${user_config.kyb_token}"
+      "command": "bash",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/kyb-search.sh"
+      ],
+      "env": {
+        "KYB_SEARCH_BASE_URL": "${user_config.kyb_base_url}",
+        "KYB_SEARCH_TOKEN": "${user_config.kyb_token}"
       }
     }
   }
