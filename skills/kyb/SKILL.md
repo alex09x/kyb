@@ -452,8 +452,10 @@ its own time zone (`TZ` in the server's environment).
 `kyb brief` is what is live in the base right now, as pointers: the owner's lessons for this
 project, deadlines, open incidents, active work, and the knowledge retracted or changed
 recently. Each row is a key, a title and one
-fact, never a body; `kyb get <key>` reads the rest. Every section is capped and says `+N more`,
-so the whole brief stays under about 40 lines.
+fact, never a body; `kyb get <key>` reads the rest. Every news section is capped and says
+`+N more`, so the news stay under about 40 lines. The lessons are never capped or shortened:
+every lesson for this project comes first, then every lesson for all projects, newest first
+within each.
 
 ```bash
 kyb brief                                  # the default: changes of the last 7 days
@@ -464,8 +466,8 @@ kyb brief --workspace orders-api           # lessons of another project (default
 ```
 KYB brief, today 2026-03-16, changes since 2026-03-09. Pointers only: kyb get <key> for details.
 LESSONS FROM THE OWNER (2): how to work here - follow them
-  lesson-no-prod-deploy-unasked  Never deploy to production without the owner's OK (all)
   lesson-orders-api-migrations  Run orders-api migrations only from the release job (orders-api)
+  lesson-no-prod-deploy-unasked  Never deploy to production without the owner's OK (all)
 DEADLINES: 1 overdue
   2d late    HARD task-renew-api-cert  Renew the api.example.com certificate (due 2026-03-14)
 OPEN INCIDENTS (1): check before touching these services
@@ -481,7 +483,7 @@ RECENTLY CHANGED (1)
 
 | Section | What qualifies |
 |---|---|
-| Lessons | knowledge tagged `lesson` and `all` or this workspace's name - standing, so `--since`, `--tag` and `--service` never hide one |
+| Lessons | knowledge tagged `lesson` and `all` or this workspace's name, this workspace's first - standing, so `--since`, `--tag`, `--service` and `--limit` never hide one |
 | Deadlines | the deadline block: late or inside the reminder window, late first |
 | Open incidents | `open` and `mitigated`, highest severity first, with service, status and age |
 | Active work | tasks `in_progress` and `blocked` (with what they wait on), then `open` ones ranked high or critical |

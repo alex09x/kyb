@@ -13,10 +13,11 @@
 //! to query still learns about the open incident on the service it is about to
 //! touch, or the decision retracted yesterday.
 //!
-//! Every row is a key, a title and one fact, never a body. Every section is
-//! capped, and its `more` says how many did not fit, so the whole default brief
-//! stays a few dozen lines. The rules here are pure; brief_api.rs gathers the
-//! rows from the index and the history.
+//! Every row is a key, a title and one fact, never a body. Every news section
+//! is capped, and its `more` says how many did not fit, so the news stay a few
+//! dozen lines. The lessons are not news and are never capped: a lesson left out
+//! of the brief is a lesson no agent follows. The rules here are pure;
+//! brief_api.rs gathers the rows from the index and the history.
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::Serialize;
@@ -27,15 +28,13 @@ pub const CAP_INCIDENTS: usize = 5;
 pub const CAP_WORK: usize = 7;
 pub const CAP_RETRACTED: usize = 5;
 pub const CAP_CHANGED: usize = 5;
-/// The lessons are read every session, so the section is allowed to be longer
-/// than the news sections; past this the rest is one `kyb confident lessons` away.
-pub const CAP_LESSONS: usize = 30;
 /// A lesson is a knowledge entry tagged `lesson`: what the owner wants from
 /// agents - a preference, a ban, a house rule, a correction worth remembering.
 /// Its scope is a tag too - `all`, or the name of the project folder it binds.
 pub const LESSON_TAG: &str = "lesson";
 pub const LESSON_SCOPE_ALL: &str = "all";
-/// `--limit` replaces every cap; more than this is not a brief any longer.
+/// `--limit` replaces the cap of every news section; more than this is not a
+/// brief any longer. It never shortens the lessons.
 pub const MAX_LIMIT: usize = 50;
 pub const DEFAULT_SINCE: &str = "7d";
 
@@ -185,6 +184,9 @@ pub struct LessonRow {
     pub title: String,
     /// `all`, or the project names among its tags.
     pub scope: String,
+    /// When the lesson was last written; it orders the rows and is not shown.
+    #[serde(skip)]
+    pub at: Option<DateTime<Utc>>,
 }
 
 /// Whether an entry with these tags is a lesson for `workspace`: tagged
@@ -202,10 +204,16 @@ pub fn lesson_scope(tags: &[String], workspace: Option<&str>) -> Option<String> 
     workspace.filter(|w| has(w)).map(|w| w.to_ascii_lowercase())
 }
 
-/// The lessons for every project first, then this project's; by key within each.
+/// This project's lessons first: they are the ones a general rule does not
+/// cover. Then the lessons for every project. Newest first within each, since
+/// a fresh correction is the one an agent has least likely taken in yet; a
+/// lesson with no time goes last, and the key settles a tie.
 pub fn sort_lessons(rows: &mut [LessonRow]) {
     rows.sort_by(|a, b| {
-        (a.scope != LESSON_SCOPE_ALL).cmp(&(b.scope != LESSON_SCOPE_ALL)).then(a.key.cmp(&b.key))
+        (a.scope == LESSON_SCOPE_ALL)
+            .cmp(&(b.scope == LESSON_SCOPE_ALL))
+            .then(b.at.cmp(&a.at))
+            .then(a.key.cmp(&b.key))
     });
 }
 

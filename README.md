@@ -150,7 +150,8 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
 - **A brief before the work** — `kyb brief` (`GET /brief`, MCP `kyb_brief`) is what is live
   in the base, as pointers only: deadlines, open incidents by severity, active work (in progress,
   blocked, urgent), and knowledge retracted or changed in the last 7 days, with who wrote it. Each
-  section is capped with "+N more", so it fits in about 40 lines. The skill and the MCP tool tell
+  of these sections is capped with "+N more", so they fit in about 40 lines. The owner's lessons
+  for the project and for all projects come first and are listed whole. The skill and the MCP tool tell
   an agent to call it before infrastructure work, as context for its task and never as a to-do
   list. Nothing calls it automatically, so sub-agents do not each load it into their context.
 - **A decision journal** — `kyb confident` (`/confident`, MCP `kyb_confident_*`). When an agent

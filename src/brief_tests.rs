@@ -120,3 +120,33 @@ fn age_is_whole_days_and_never_negative() {
     assert_eq!(age_days("2026-03-11T00:00:00Z", now()), Some(0));
     assert_eq!(age_days("", now()), None);
 }
+
+fn lesson(key: &str, scope: &str, at: Option<DateTime<Utc>>) -> LessonRow {
+    LessonRow { key: key.into(), title: format!("Title of {key}"), scope: scope.into(), at }
+}
+
+#[test]
+fn lessons_put_this_project_first_and_the_newest_first_within_each() {
+    let day = |d| Some(Utc.with_ymd_and_hms(2026, 3, d, 9, 0, 0).unwrap());
+    let mut rows = vec![
+        lesson("lesson-a-old-general", "all", day(1)),
+        lesson("lesson-b-new-general", "all", day(9)),
+        lesson("lesson-c-untimed-general", "all", None),
+        lesson("lesson-d-old-here", "orders-api", day(2)),
+        lesson("lesson-e-new-here", "orders-api", day(8)),
+        lesson("lesson-f-same-time-general", "all", day(9)),
+    ];
+    sort_lessons(&mut rows);
+    let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "lesson-e-new-here",
+            "lesson-d-old-here",
+            "lesson-b-new-general",
+            "lesson-f-same-time-general",
+            "lesson-a-old-general",
+            "lesson-c-untimed-general",
+        ]
+    );
+}

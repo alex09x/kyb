@@ -35,7 +35,7 @@ pub struct BriefQ {
     service: Option<String>,
     /// How far back "recently" reaches: `7d`, `24h`, a date or an instant.
     since: Option<String>,
-    /// Replaces the cap of every section.
+    /// Replaces the cap of every news section; the lessons are always listed whole.
     limit: Option<String>,
     /// The project the agent works in (its folder name): the lessons scoped to it
     /// are listed next to the lessons for every project.
@@ -231,8 +231,9 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
     brief::sort_changes(&mut retracted);
 
     // The lessons in force here: standing guidance on how to work, not news, so
-    // neither the time window nor --tag/--service narrows them - a lesson for
-    // every project must not vanish from a brief asked about one service.
+    // neither the time window, nor --tag/--service, nor --limit narrows them - a
+    // lesson for every project must not vanish from a brief asked about one
+    // service, and a lesson cut off the end of the list is one nobody follows.
     let workspace = q.workspace.as_deref().map(str::trim).filter(|w| !w.is_empty());
     let mut lessons: Vec<LessonRow> = knowledge
         .iter()
@@ -241,6 +242,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
                 key: h.key.clone(),
                 title: h.title.clone(),
                 scope,
+                at: instant(&h.committed_at),
             })
         })
         .collect();
@@ -263,7 +265,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
         "work": brief::section(work_rows, cap(brief::CAP_WORK)),
         "retracted": brief::section(retracted, cap(brief::CAP_RETRACTED)),
         "changed": brief::section(changed, changed_cap),
-        "lessons": brief::section(lessons, cap(brief::CAP_LESSONS)),
+        "lessons": brief::section(lessons, usize::MAX),
     });
     (StatusCode::OK, Json(body))
 }

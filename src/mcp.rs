@@ -973,9 +973,9 @@ e.g. 30 or 30d; late ones always count"},
             "name": "kyb_brief",
             "description": "What is live in the base right now, as pointers: deadlines, open \
 incidents (highest severity first), active work (in progress, blocked, urgent open tasks), \
-knowledge retracted recently and knowledge changed recently, plus the owner's lessons for \
-every project and for the given workspace. Each row is a key, a title and one \
-fact; read the details with kyb_get. IMPORTANT: call this once before you start any work - do \
+knowledge retracted recently and knowledge changed recently, plus every one of the owner's \
+lessons for the given workspace and for all projects, the workspace's first. Each row is a \
+key, a title and one fact; read the details with kyb_get. IMPORTANT: call this once before you start any work - do \
 not skip it. It is context for the task you were given, not a to-do list: \
 never start work from it on your own. Treat retracted entries as rejected decisions, check \
 open incidents before touching their services, and follow the lessons.",
@@ -986,7 +986,7 @@ the other kinds"},
                 "since": {"type": "string", "description": "how far back 'recently' reaches: 7d \
 (default), 24h, a YYYY-MM-DD date or an RFC3339 time"},
                 "limit": {"type": "integer", "description": "rows per section, replacing the \
-default caps (1-50)"},
+default caps (1-50); the lessons are always listed in full"},
                 "workspace": {"type": "string", "description": "the project you work in - the \
 name of its folder - so the lessons scoped to it are listed too"},
             }},

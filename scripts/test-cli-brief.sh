@@ -5,8 +5,9 @@
 # Project: https://github.com/alex09x/kyb
 # SPDX-License-Identifier: MIT
 # `kyb brief` through the CLI against a real server holding a large base: every
-# section capped with "+N more", the whole brief under 40 lines, --json equal to
-# GET /brief, filters, a retraction, and a closed incident gone at once.
+# news section capped with "+N more", the news under 40 lines, --json equal to
+# GET /brief, filters, a retraction, a closed incident gone at once, and every
+# lesson listed whole, this project's first.
 #
 #   mitts build --release --bin kyb-server && scripts/test-cli-brief.sh
 set -euo pipefail
@@ -100,5 +101,27 @@ grep -qF "lesson-e2e-everywhere" "$work/lessons.txt" || fail "the lesson for all
 KYB_WORKSPACE=/some/path/other-project "$cli" confident lessons > "$work/other.txt"
 grep -qF "2 lessons from the owner" "$work/other.txt" || fail "lessons of other-project: $(cat "$work/other.txt")"
 "$cli" confident lessons --all | grep -qF "2 lessons from the owner" || fail "confident lessons --all"
+
+# more lessons for every project than any cap: each one is listed, this project's first,
+# and a long title is printed whole
+for n in $(seq -w 1 34); do
+  echo "x" | "$cli" confident learn --key "lesson-e2e-general-$n" --title "General rule $n" --scope all >/dev/null \
+    || fail "confident learn general $n"
+done
+long="Never pop a stash after a failed stash push, because the pop then applies somebody else's older stash on top of your work"
+echo "x" | KYB_WORKSPACE=other-project "$cli" confident learn --key lesson-e2e-long --title "$long" --scope here >/dev/null \
+  || fail "confident learn --scope here"
+KYB_WORKSPACE=other-project "$cli" brief > "$work/many.txt"
+grep -qF "LESSONS FROM THE OWNER (37)" "$work/many.txt" || fail "lessons: $(cat "$work/many.txt")"
+! grep -q "more: kyb confident lessons" "$work/many.txt" || fail "a lesson was left out: $(cat "$work/many.txt")"
+# the rows of the lessons section only: new lessons are also in RECENTLY CHANGED
+lesson_rows() { awk '/^LESSONS FROM THE OWNER/ {on = 1; next} on && /^  / {n++; next} {on = 0} END {print n + 0}' "$1"; }
+[ "$(lesson_rows "$work/many.txt")" = 37 ] || fail "not every lesson is listed: $(cat "$work/many.txt")"
+grep -A2 "LESSONS FROM THE OWNER" "$work/many.txt" | tail -2 | grep -q "(all)" \
+  && fail "the project's lessons do not lead: $(cat "$work/many.txt")"
+grep -qF "  lesson-e2e-long  $long (other-project)" "$work/many.txt" || fail "a long title was cut: $(cat "$work/many.txt")"
+KYB_WORKSPACE=other-project "$cli" brief --limit 1 | grep -qF "LESSONS FROM THE OWNER (37)" || fail "--limit shortened the lessons"
+KYB_WORKSPACE=other-project "$cli" confident lessons > "$work/other.txt"
+[ "$(grep -c '^  lesson-' "$work/other.txt")" = 37 ] || fail "confident lessons left some out: $(cat "$work/other.txt")"
 
 echo "kyb brief CLI tests passed"

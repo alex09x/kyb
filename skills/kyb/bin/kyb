@@ -934,7 +934,8 @@ print("Context for your current task, not a to-do list: act on an item only if t
 if lessons["count"]:
     print("LESSONS FROM THE OWNER (%d): how to work here - follow them" % lessons["count"])
     for r in lessons["items"]:
-        print("  %s  %s (%s)" % (r["key"], short(r["title"], 110), r["scope"]))
+        # whole: the reason a lesson gives is usually at the end of its title
+        print("  %s  %s (%s)" % (r["key"], " ".join(str(r["title"]).split()), r["scope"]))
     more(lessons, ": kyb confident lessons")
 if d["count"]:
     soon = d["count"] - d["overdue"]

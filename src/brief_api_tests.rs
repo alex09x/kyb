@@ -204,10 +204,11 @@ async fn the_lessons_for_every_project_and_for_this_one_are_listed() {
     fact(&app, "orders-api-ports", &["orders-api"]).await;
 
     let b = brief(&app, "?workspace=orders-api").await;
-    assert_eq!(keys(&b, "lessons"), ["lesson-no-prod-deploy-unasked", "lesson-orders-api-migrations"]);
-    assert_eq!(b["lessons"]["items"][0]["scope"], "all");
-    assert_eq!(b["lessons"]["items"][1]["scope"], "orders-api");
-    assert_eq!(b["lessons"]["items"][1]["title"], "Title of lesson-orders-api-migrations");
+    assert_eq!(keys(&b, "lessons"), ["lesson-orders-api-migrations", "lesson-no-prod-deploy-unasked"]);
+    assert_eq!(b["lessons"]["items"][0]["scope"], "orders-api");
+    assert_eq!(b["lessons"]["items"][0]["title"], "Title of lesson-orders-api-migrations");
+    assert_eq!(b["lessons"]["items"][1]["scope"], "all");
+    assert!(b["lessons"]["items"][0].get("at").is_none(), "the time only orders the rows: {b}");
 
     let b = brief(&app, "").await;
     assert_eq!(keys(&b, "lessons"), ["lesson-no-prod-deploy-unasked"], "no workspace: only the lessons for all");
@@ -216,7 +217,29 @@ async fn the_lessons_for_every_project_and_for_this_one_are_listed() {
         assert_eq!(b["lessons"]["count"], 2, "{narrowed} must not hide a standing lesson: {b}");
     }
     let b = brief(&app, "?workspace=billing&limit=1").await;
-    assert_eq!((b["lessons"]["count"].clone(), b["lessons"]["more"].clone()), (json!(2), json!(1)));
+    assert_eq!(keys(&b, "lessons"), ["lesson-billing-freeze", "lesson-no-prod-deploy-unasked"], "--limit: {b}");
+    assert_eq!(b["lessons"]["more"], 0);
+}
+
+/// Many more lessons for every project than a news section shows: the project's
+/// own lessons still come first, and not one lesson is left out.
+#[tokio::test]
+async fn every_lesson_is_listed_and_this_projects_come_first() {
+    let (app, _d, _i) = app_with_tmp();
+    for n in 1..=40 {
+        fact(&app, &format!("lesson-general-{n:02}"), &["lesson", "all"]).await;
+    }
+    fact(&app, "lesson-payments-refunds", &["lesson", "payments"]).await;
+    fact(&app, "lesson-payments-ledger", &["lesson", "payments"]).await;
+
+    let b = brief(&app, "?workspace=payments").await;
+    let got = keys(&b, "lessons");
+    assert_eq!((b["lessons"]["count"].clone(), b["lessons"]["more"].clone()), (json!(42), json!(0)));
+    assert_eq!(got.len(), 42, "{b}");
+    let mut first: Vec<&str> = got[..2].iter().map(String::as_str).collect();
+    first.sort();
+    assert_eq!(first, ["lesson-payments-ledger", "lesson-payments-refunds"], "the project's lessons lead: {got:?}");
+    assert!(got[2..].iter().all(|k| k.starts_with("lesson-general-")), "{got:?}");
 }
 
 #[tokio::test]
