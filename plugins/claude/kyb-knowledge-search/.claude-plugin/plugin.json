@@ -1,0 +1,23 @@
+{
+  "name": "kyb-knowledge-search",
+  "displayName": "KYB Knowledge Search",
+  "version": "0.1.0",
+  "description": "Search runbooks and decisions in a KYB MCP server you have connected to Claude Code.",
+  "author": {
+    "name": "Alexander Panasenko",
+    "url": "https://prod.codes/about/"
+  },
+  "homepage": "https://kybmemory.com",
+  "repository": "https://github.com/alex09x/kyb",
+  "license": "MIT",
+  "keywords": [
+    "kyb",
+    "knowledge-base",
+    "search",
+    "runbooks"
+  ],
+  "icon": "./icon.svg",
+  "documentationUrl": "https://github.com/alex09x/kyb/tree/main/plugins/claude/kyb-knowledge-search",
+  "supportUrl": "https://github.com/alex09x/kyb/issues",
+  "privacyPolicyUrl": "https://github.com/alex09x/kyb/blob/main/plugins/claude/kyb-knowledge-search/PRIVACY.md"
+}
