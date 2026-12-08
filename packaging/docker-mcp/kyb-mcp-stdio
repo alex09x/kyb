@@ -1,0 +1,59 @@
+#!/bin/sh
+# KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+# Copyright (c) 2026 Alexander Panasenko
+#
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
+#
+# KYB over stdio, for the Docker MCP Toolkit. kyb-server speaks MCP over HTTP:
+# POST /mcp, stateless, one JSON answer per request and an empty 202 for a
+# notification. The Toolkit starts the container and speaks MCP on its stdin and
+# stdout, one JSON-RPC message per line. This script runs the server on the
+# container's loopback and passes each line to it, and each answer back.
+#
+# stdout carries MCP messages only: the server's own log goes to stderr.
+set -eu
+
+addr="${KYB_ADDR:-127.0.0.1:9310}"
+url="http://$addr"
+
+kyb-server </dev/null >&2 &
+server=$!
+
+stop() {
+  kill "$server" 2>/dev/null || true
+  wait "$server" 2>/dev/null || true
+}
+trap stop EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+# The index is rebuilt and the model loaded before the port opens.
+tries=0
+until curl --noproxy '*' -fsS -o /dev/null "$url/healthz" 2>/dev/null; do
+  if ! kill -0 "$server" 2>/dev/null; then
+    echo "kyb-mcp-stdio: kyb-server stopped before it answered" >&2
+    exit 1
+  fi
+  tries=$((tries + 1))
+  if [ "$tries" -gt 1200 ]; then
+    echo "kyb-mcp-stdio: kyb-server did not answer within 120s" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+
+while IFS= read -r line || [ -n "$line" ]; do
+  [ -n "$line" ] || continue
+  # Not --fail: a JSON-RPC error comes with a 4xx status and still has to reach the client.
+  # --noproxy: a proxy set in the container's environment must not catch loopback calls.
+  if ! answer="$(printf '%s' "$line" | curl --noproxy '*' -sS -X POST -H 'Content-Type: application/json' \
+      -H 'Accept: application/json' -H 'Expect:' --data-binary @- "$url/mcp")"; then
+    echo "kyb-mcp-stdio: kyb-server stopped answering" >&2
+    exit 1
+  fi
+  # A notification is answered with an empty 202, and the client expects nothing back.
+  [ -z "$answer" ] || printf '%s\n' "$answer"
+done
