@@ -50,9 +50,10 @@ COPY --from=builder /src/target/release/kyb-server /usr/local/bin/kyb-server
 COPY --from=model /model /model
 COPY packaging/docker-mcp/kyb-mcp-stdio /usr/local/bin/kyb-mcp-stdio
 
-# /data: the git canon, the index and the audit log; a named volume keeps them
+# /data: the git canon, the index and the audit log; a named volume keeps them.
+# The working directory puts the server's default ./auth.json there too.
+WORKDIR /data
 ENV KYB_DATA=/data/kyb-data \
-    KYB_AUTH_FILE=/data/auth.json \
     KYB_INDEX=/data/index \
     KYB_AUDIT=/data/audit.jsonl \
     KYB_MODEL=/model \

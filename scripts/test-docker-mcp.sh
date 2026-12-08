@@ -30,7 +30,10 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 session() { # the MCP lines on stdin, the answers on stdout, the log in $work/stderr
-  docker run -i --rm --network none -v "$volume:/data" "$image" 2> "$work/stderr"
+  # a proxy in the environment, as some hosts inject one: loopback calls must not use it
+  docker run -i --rm --network none -v "$volume:/data" \
+    -e HTTP_PROXY=http://proxy.invalid:3128 -e http_proxy=http://proxy.invalid:3128 \
+    -e ALL_PROXY=http://proxy.invalid:3128 "$image" 2> "$work/stderr"
 }
 init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}'
 inited='{"jsonrpc":"2.0","method":"notifications/initialized"}'
