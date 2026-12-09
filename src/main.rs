@@ -2190,21 +2190,28 @@ mod api_tests {
         let (_, v) = call(&app, "GET", "/search?q=nats&tag=missing", None).await;
         assert_eq!(v["count"], 0);
 
-        // delete: head goes away, history remains searchable
+        // delete: head goes away, history remains searchable. A kept entry the
+        // same query matches is the control: a search that returned nothing
+        // at all would fail here instead of passing
+        let (st, _) = call(&app, "POST", "/knowledge", Some(json!({
+            "key": "nats-consumers", "title": "NATS consumers", "body": "durable consumers on nats", "tags": ["nats"]
+        }))).await;
+        assert_eq!(st, StatusCode::OK);
         let (_, v) = call(&app, "DELETE", "/knowledge/nats-streams", None).await;
         assert_eq!(v["deleted"], true);
         let (st, _) = call(&app, "GET", "/knowledge/nats-streams", None).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         let (_, v) = call(&app, "GET", "/search?q=nats", None).await;
-        assert_eq!(v["count"], 0);
+        assert_eq!(v["count"], 1, "{v}");
+        assert_eq!(v["hits"][0]["key"], "nats-consumers");
         let (_, v) = call(&app, "GET", "/search?q=nats&history=true", None).await;
-        assert!(v["count"].as_u64().unwrap() >= 2);
+        assert!(v["count"].as_u64().unwrap() >= 3);
 
         // reindex from git restores the picture
         let (_, v) = call(&app, "POST", "/reindex", None).await;
         assert_eq!(v["ok"], true);
-        assert_eq!(v["head_docs"], 0);
-        assert_eq!(v["history_docs"], 2);
+        assert_eq!(v["head_docs"], 1);
+        assert_eq!(v["history_docs"], 3);
 
         // validation: bad key and secret in body -> 400
         let (st, _) = call(&app, "POST", "/knowledge", Some(json!({"key": "Bad Key", "title": "t", "body": "x"}))).await;
