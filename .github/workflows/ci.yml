@@ -94,17 +94,23 @@ jobs:
         uses: actions/cache@v4
         with:
           path: model
-          key: e5-small-int8-Xenova-multilingual-e5-small-v1
+          key: e5-small-int8-Xenova-multilingual-e5-small-761b726
+      # the same pin and hashes as both Dockerfiles
       - name: Fetch the embedding model
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           repo=Xenova/multilingual-e5-small
+          rev=761b726dd34fb83930e26aab4e9ac3899aa1fa78
           mkdir -p model
           curl -fsSL -o model/model.onnx \
-            "https://huggingface.co/${repo}/resolve/main/onnx/model_quantized.onnx"
+            "https://huggingface.co/${repo}/resolve/${rev}/onnx/model_quantized.onnx"
           curl -fsSL -o model/tokenizer.json \
-            "https://huggingface.co/${repo}/resolve/main/tokenizer.json"
+            "https://huggingface.co/${repo}/resolve/${rev}/tokenizer.json"
+          printf '%s  %s\n' \
+            f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193 model/model.onnx \
+            0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39 model/tokenizer.json \
+            | sha256sum -c -
       - name: The embedding pipeline still produces the recorded vector
         run: mitts test --locked golden_vector --nocapture
 

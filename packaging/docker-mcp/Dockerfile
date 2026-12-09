@@ -21,12 +21,20 @@ FROM debian:trixie-slim AS model
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
+# Pinned to one commit of the model repository and checked by SHA-256, so a
+# change upstream cannot change what the image embeds with. A new pin changes
+# all three values together (the root Dockerfile and ci.yml too).
 ARG MODEL_REPO=Xenova/multilingual-e5-small
+ARG MODEL_REVISION=761b726dd34fb83930e26aab4e9ac3899aa1fa78
+ARG MODEL_SHA256=f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193
+ARG TOKENIZER_SHA256=0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39
 RUN mkdir -p /model \
     && curl -fsSL -o /model/model.onnx \
-       "https://huggingface.co/${MODEL_REPO}/resolve/main/onnx/model_quantized.onnx" \
+       "https://huggingface.co/${MODEL_REPO}/resolve/${MODEL_REVISION}/onnx/model_quantized.onnx" \
     && curl -fsSL -o /model/tokenizer.json \
-       "https://huggingface.co/${MODEL_REPO}/resolve/main/tokenizer.json"
+       "https://huggingface.co/${MODEL_REPO}/resolve/${MODEL_REVISION}/tokenizer.json" \
+    && printf '%s  %s\n' "${MODEL_SHA256}" /model/model.onnx "${TOKENIZER_SHA256}" /model/tokenizer.json \
+       | sha256sum -c -
 
 # --- build, with Mitts (https://github.com/alex09x/mitts) at a pinned version ---
 FROM rust:1-trixie AS builder
