@@ -540,36 +540,85 @@ pub fn non_english(text: &str) -> Option<String> {
         .map(|w| w.chars().take(24).collect())
 }
 
-/// Markdown prose without its code: fenced blocks and `inline spans` are
-/// dropped. What sits in code is a literal - an exchange symbol, a test string
-/// a bug is about - and stays verbatim whatever its script. A fence that is
-/// never closed exempts nothing: the lines after it are read as prose.
+/// Markdown prose without its code, read the way CommonMark reads it: fenced
+/// blocks and inline code spans are dropped. What sits in code is a literal -
+/// an exchange symbol, a test string a bug is about - and stays verbatim
+/// whatever its script. A fence that is never closed exempts nothing: the
+/// lines after it are read as prose.
 fn prose(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut code = vec![false; lines.len()];
-    let mut open: Option<usize> = None;
+    // the fence that is open: its first line, its character and its length
+    let mut open: Option<(usize, char, usize)> = None;
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            match open.take() {
-                Some(start) => code[start..=i].iter_mut().for_each(|c| *c = true),
-                None => open = Some(i),
+        let run = |ch: char| t.chars().take_while(|&c| c == ch).count();
+        match open {
+            None => {
+                open = ['`', '~']
+                    .into_iter()
+                    .map(|ch| (i, ch, run(ch)))
+                    .find(|f| f.2 >= 3)
             }
+            // closed only by the same character, at least as long, nothing after it
+            Some((start, ch, n)) if run(ch) >= n && t.trim_start_matches(ch).trim().is_empty() => {
+                code[start..=i].fill(true);
+                open = None;
+            }
+            Some(_) => {}
         }
     }
+    // inline spans live inside one paragraph and may cross its line breaks
     let mut out = String::with_capacity(text.len());
-    for (line, _) in lines.iter().zip(&code).filter(|(_, c)| !**c) {
-        // even segments between backticks are prose; an unmatched last one too
-        let parts: Vec<&str> = line.split('`').collect();
-        let closed = parts.len() % 2 == 1;
-        for (i, part) in parts.iter().enumerate() {
-            if i % 2 == 0 || (!closed && i == parts.len() - 1) {
-                out.push_str(part);
-                out.push(' ');
-            }
+    let mut paragraph = String::new();
+    for (line, fenced) in lines.iter().zip(&code) {
+        if *fenced || line.trim().is_empty() {
+            out.push_str(&without_spans(&paragraph));
+            out.push('\n');
+            paragraph.clear();
+        } else {
+            paragraph.push_str(line);
+            paragraph.push('\n');
         }
-        out.push('\n');
     }
+    out.push_str(&without_spans(&paragraph));
+    out
+}
+
+/// One paragraph without its inline code. A run of n backticks opens a span
+/// that the next run of exactly n backticks closes, so a span may hold a
+/// shorter run (`` `a` ``); a run nothing closes is plain text.
+fn without_spans(paragraph: &str) -> String {
+    let chars: Vec<char> = paragraph.chars().collect();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        while i < chars.len() && chars[i] == '`' {
+            i += 1;
+        }
+        if i > start {
+            runs.push((start, i - start));
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = String::with_capacity(paragraph.len());
+    let (mut pos, mut r) = (0, 0);
+    while r < runs.len() {
+        let (start, n) = runs[r];
+        match runs[r + 1..].iter().position(|&(_, m)| m == n) {
+            Some(k) => {
+                let (close, _) = runs[r + 1 + k];
+                out.extend(&chars[pos..start]);
+                out.push(' ');
+                pos = close + n;
+                r += k + 2;
+            }
+            None => r += 1,
+        }
+    }
+    out.extend(&chars[pos..]);
     out
 }
 
@@ -597,6 +646,7 @@ fn english_only(e: &Entry) -> Result<()> {
     one("detection", &e.detection)?;
     one("blocked_reason", &e.blocked_reason)?;
     one("assignee", &e.assignee)?;
+    one("waits_on", &e.deadline.waits_on)?;
     e.affected
         .iter()
         .try_for_each(|w| one("affected scope", &w.scope))
@@ -1186,6 +1236,9 @@ mod tests {
     #[case("an unclosed `span Привет", "Привет")]
     #[case("```\nfenced\n```\nthen Σ of all", "Σ")]
     #[case("```\nПривет with no closing fence", "Привет")]
+    #[case("~~~\n```\n~~~\nthen Привет", "Привет")]
+    #[case("``Привет`", "``Привет`")]
+    #[case("`one paragraph`\n\nПривет", "Привет")]
     fn prose_outside_code_is_still_checked(#[case] body: &str, #[case] word: &str) {
         let mut e = entry();
         e.body = body.into();
@@ -1196,14 +1249,20 @@ mod tests {
     #[rstest]
     #[case("blocked_reason")]
     #[case("assignee")]
+    #[case("waits_on")]
     fn a_non_latin_word_is_refused_in_task_fields(#[case] field: &str) {
         let mut e = entry();
         e.key = "task-renew-certificate".into();
         e.kind = KIND_TASK.into();
         e.status = "blocked".into();
+        e.blocked_reason = "the vendor".into();
         match field {
             "blocked_reason" => e.blocked_reason = "ждём ключ".into(),
             "assignee" => e.assignee = "агент".into(),
+            "waits_on" => {
+                e.deadline.expected = "2026-12-20".into();
+                e.deadline.waits_on = "счёт от поставщика".into();
+            }
             other => unreachable!("{other}"),
         }
         let err = e.validate().unwrap_err().to_string();
@@ -1218,6 +1277,12 @@ mod tests {
     #[case("the symbol `龙虾USDT` trades on Binance")]
     #[case("the clipboard test pastes:\n```\nПривет, мир\n```\nand checks the font")]
     #[case("~~~\n你好\n~~~")]
+    #[case("```\nok\n~~~\nПривет\n```\nand on")]
+    #[case("````\n```\nПривет\n```\n````")]
+    #[case("a literal with a backtick: `` `Привет` `` and ``Привет``")]
+    #[case(
+        "the regex `(\\w+URL):\\s+(amazonSearch|\nAmazonURL)\\(` then `d.<Поле>` in the template"
+    )]
     fn latin_text_with_accents_and_symbols_is_english(#[case] body: &str) {
         let mut e = entry();
         e.body = body.into();
