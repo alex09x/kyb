@@ -526,7 +526,14 @@ kyb confident lessons                        # the lessons for this project, as 
 kyb confident lessons --all                  # every lesson in the base
 kyb confident lint                           # lessons no brief shows (a scope naming no project
                                              # anyone writes from) and retired ones still shown
+kyb confident retire lesson-old --into lesson-new --why "..."     # a duplicate, folded in
+kyb confident retire lesson-old --withdrawn-by <key> --why "..."  # a rule that no longer holds
 ```
+
+Retiring keeps the lesson as a record: the title gets `[merged into X]` or `[withdrawn]`, a
+note goes on top of the original text, and `lesson-retired` replaces `lesson` and its scope.
+When you learn a lesson close to a retired one, the answer names it under `retired_similar`
+with why it was retired: read that before keeping both.
 
 **Notes already in your local memory.** When you read your provider's memory (Claude:
 `~/.claude/projects/<project>/memory/`) and it holds the owner's preferences, rules, corrections

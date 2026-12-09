@@ -18,7 +18,7 @@
 //! in every brief and every `confident check`.
 
 use crate::brief::{lesson_scope, LESSON_TAG};
-use crate::{model, Reply, St};
+use crate::{model, AppState, Reply, St};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -99,16 +99,21 @@ pub async fn handler(State(st): St) -> Reply {
         Ok(h) => h,
         Err(e) => return crate::err500(e),
     };
-    let history = match st.history_index() {
-        Ok(h) => h,
+    let workspaces = match projects(&st) {
+        Ok(w) => w,
         Err(e) => return crate::err500(e),
     };
-    let workspaces: BTreeSet<String> = history
+    (StatusCode::OK, Json(json!(lint(&heads, &workspaces))))
+}
+
+/// Every project a write has come from: the names a scope tag can match.
+pub fn projects(st: &AppState) -> anyhow::Result<BTreeSet<String>> {
+    let history = st.history_index()?;
+    Ok(history
         .keys()
         .flat_map(|k| history.versions(k))
         .filter_map(|v| v.by.and_then(|b| project_of(&b.workspace)))
-        .collect();
-    (StatusCode::OK, Json(json!(lint(&heads, &workspaces))))
+        .collect())
 }
 
 #[cfg(test)]

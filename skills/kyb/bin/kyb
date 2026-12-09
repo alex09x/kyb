@@ -450,6 +450,8 @@ kyb — Know Your Business (our infrastructure knowledge base)
                                                 (what the owner taught; body on stdin, --template)
   kyb confident lessons [--workspace W | --all] [--json]   (the lessons for this project)
   kyb confident lint [--json]                       (lessons no brief shows, retired ones it still shows; exit 1 if any)
+  kyb confident retire <key> --into <lesson> | --withdrawn-by <key> [--why "..."]
+                                                    (fold a lesson into another or withdraw it, in one write)
                                                     (call before infra work: deadlines, open incidents, active work,
                                                     recently retracted and changed knowledge, as pointers)
   kyb history <key>
@@ -1086,6 +1088,34 @@ else:
         print("ok: every lesson reaches a brief, and no retired one does")
 sys.exit(0 if r["ok"] else 1)'
         exit $?
+        ;;
+      retire)
+        key="${1:-}"; { [ -n "$key" ] && [ "${key#-}" = "$key" ]; } || die "confident retire: the key of the lesson comes first"
+        shift
+        into=""; withdrawn_by=""; why=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --into) into="$2"; shift 2 ;;
+            --withdrawn-by) withdrawn_by="$2"; shift 2 ;;
+            --why) why="$2"; shift 2 ;;
+            *) die "confident retire: unknown flag $1" ;;
+          esac
+        done
+        { [ -n "$into" ] && [ -z "$withdrawn_by" ]; } || { [ -z "$into" ] && [ -n "$withdrawn_by" ]; } \
+          || die "confident retire: give exactly one of --into <the lesson that now carries the rule> or --withdrawn-by <what replaced it>"
+        payload="$(python3 -c '
+import json, sys
+key, into, by, why = sys.argv[1:5]
+req = {"key": key, "why": why}
+req["into" if into else "withdrawn_by"] = into or by
+print(json.dumps(req))' "$key" "$into" "$withdrawn_by" "$why")"
+        rc=0
+        out="$(kyb_curl_raw -X POST "$BASE/confident/retire" -H 'content-type: application/json' -d "$payload")" || rc=$?
+        if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+          die "the server at $ADDR does not know confident retire: it predates this CLI and needs an update"
+        fi
+        printf '%s\n' "$out" | pretty
+        exit "$rc"
         ;;
     esac
     require_capability confident "kyb confident" "An older server has no decision journal and would simply answer 404."
