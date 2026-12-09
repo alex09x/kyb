@@ -527,6 +527,8 @@ kyb confident learn --key lesson-no-prod-deploy-unasked \
   --scope all < lesson.md                    # all | here (this repo's folder) | orders-api,billing
 kyb confident lessons                        # the lessons for this project, as the brief lists them
 kyb confident lessons --all                  # every lesson in the base
+kyb confident lint                           # lessons no brief shows (a scope naming no project
+                                             # anyone writes from) and retired ones still shown
 ```
 
 **Notes already in your local memory.** When you read your provider's memory (Claude:

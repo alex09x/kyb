@@ -16,6 +16,7 @@ mod config;
 mod confident;
 mod confident_api;
 mod confident_index;
+mod confident_lint;
 mod deadline;
 mod deadline_api;
 mod embed;
@@ -356,6 +357,7 @@ fn api_router(state: Arc<AppState>) -> Router {
         .route("/brief", get(brief_api::brief))
         .route("/confident", get(confident_api::list).post(confident_api::ask))
         .route("/confident/check", get(confident_api::check))
+        .route("/confident/lint", get(confident_lint::handler))
         .route("/confident/{id}", get(confident_api::get_one))
         .route("/confident/{id}/decided", post(confident_api::decided))
         .route("/confident/{id}/outcome", post(confident_api::outcome))
@@ -1918,8 +1920,17 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 8] =
-    ["as_of", "brief", "changed_between", "confident", "deadlines", "diff", "export", "lessons"];
+const CAPABILITIES: [&str; 9] = [
+    "as_of",
+    "brief",
+    "changed_between",
+    "confident",
+    "confident_lint",
+    "deadlines",
+    "diff",
+    "export",
+    "lessons",
+];
 
 async fn healthz(State(st): St) -> Reply {
     let heads = st.store.list_head().unwrap_or_default();
@@ -4244,6 +4255,7 @@ mod published_claims {
             ("brief", "/brief"),
             ("changed_between", "/search?q=one&changed_between=2000-01-01,2999-01-01"),
             ("confident", "/confident/check?gist=release%20patch%20vs%20minor"),
+            ("confident_lint", "/confident/lint"),
             ("deadlines", "/deadlines"),
             ("diff", "/knowledge/svc/diff"),
             ("export", "/export"),
