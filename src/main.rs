@@ -1727,8 +1727,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
 /// Blend lexical hits with vector search over the whole base.
 ///
 /// The vector side can contribute entries BM25 never saw — that is the point:
-/// a question phrased in Russian, or in words the entry does not use, has no
-/// lexical anchor at all. Failure is never fatal; the lexical order is already
+/// a question in words the entry does not use has no lexical anchor at all. Failure is never fatal; the lexical order is already
 /// a valid answer, so a broken model just means plain BM25.
 async fn hybrid(
     st: &Arc<AppState>,
@@ -1970,10 +1969,10 @@ mod api_tests {
         (status, val)
     }
 
-    // The title is Russian on purpose: one API-level ru-stem check below
-    // searches «стримах» and must match «стримы» from this title.
+    // One API-level stem check below searches "streaming" and must match
+    // "streams" from this title.
     pub(super) fn upsert_body(key: &str, body: &str) -> Value {
-        json!({"key": key, "title": "NATS стримы", "body": body, "tags": ["nats"]})
+        json!({"key": key, "title": "NATS streams", "body": body, "tags": ["nats"]})
     }
 
     /// Same app, plus the state behind it — the interleaving tests need the
@@ -2169,8 +2168,8 @@ mod api_tests {
         let (_, v) = call(&app, "GET", "/knowledge/nats-streams/history", None).await;
         assert_eq!(v["versions"].as_array().unwrap().len(), 2);
 
-        // API-level russian stem: query «стримах» matches «стримы» in the title
-        let (_, v) = call(&app, "GET", "/search?q=%D1%81%D1%82%D1%80%D0%B8%D0%BC%D0%B0%D1%85", None).await;
+        // API-level stem: query "streaming" matches "streams" in the title
+        let (_, v) = call(&app, "GET", "/search?q=streaming", None).await;
         assert_eq!(v["count"], 1);
         assert_eq!(v["hits"][0]["key"], "nats-streams");
         assert_eq!(v["hits"][0]["is_head"], true);

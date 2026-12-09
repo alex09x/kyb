@@ -89,12 +89,15 @@ Skip: what the code says plainly, one-off task logs, anything stale next week.
 
 ### Language: one canonical language
 
-**Keys, titles, bodies and tags are English** — the base keeps one canonical language no
-matter which languages people ask in. A base written in two languages fragments: the same
-concept lands under two keys with no token overlap, and half the knowledge goes silently
-missing. Semantic search bridges *queries* in any language; it cannot repair a split base.
-Keep the literal terms people search by verbatim in the body — hostnames, service names,
-ports, table names, env vars — they anchor exact lookups.
+**Keys, titles, bodies, tags and every other field are English** — the server refuses a
+write that holds a word in another script and names the word, so translate it and write
+again. A literal that is not prose (an exchange symbol, the test string a bug is about) may
+stay verbatim inside backticks or a fenced code block. The index stems English ("certificates" finds "certificate"), and a base written in
+two languages fragments: the same concept lands under two keys with no token overlap, and
+half the knowledge goes silently missing. Quote the owner's words translated; where his
+exact word matters, transliterate it in Latin script. Ask in English too. Keep the literal
+terms people search by verbatim in the body — hostnames, service names, ports, table
+names, env vars — they anchor exact lookups.
 
 ### Key naming
 
@@ -207,9 +210,9 @@ Hits come back with the **full body** plus `sha` (→ `kyb get --at`), `committe
 Free text matches keys and tags too: `kubernetes` finds an entry that is only *tagged*
 kubernetes, `orders api` reaches the key `orders-api-deploy`.
 
-- **Hybrid**: BM25 (title ×2, tags/keys ×1.5) fused with multilingual vectors — **ask in any
-  language, or in words the entry never uses**, and still land on it; exact technical terms
-  win on the lexical side. `"semantic":true` in the response means vectors took part
+- **Hybrid**: BM25 with English stemming (title ×2, tags/keys ×1.5) fused with vectors —
+  **ask in words the entry never uses** and still land on it; exact technical terms win on
+  the lexical side. `"semantic":true` in the response means vectors took part
   (`--recent`, `--history`, `--as-of`, `--changed-between`, empty queries and a model-less
   server are lexical-only: vectors exist for the current version of each key only).
 - **Default scope = the latest version of every key**: live entries plus archived (closed)

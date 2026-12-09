@@ -25,9 +25,10 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 use tantivy::{Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocument, Term};
 
-/// Russian stemmer: bodies are mostly Russian; latin identifiers
-/// (CreateOrUpdateStream, NATS) pass through unchanged after lowercasing.
-const ANALYZER: &str = "ru_stem";
+/// English stemmer: entries are written in English (the write path refuses any
+/// other script), so "certificates" finds "certificate". Identifiers
+/// (CreateOrUpdateStream, NATS) are lowercased and stay one token.
+const ANALYZER: &str = "en_stem";
 
 pub struct Fields {
     doc_id: Field,
@@ -271,7 +272,7 @@ impl SearchIndex {
         };
         let analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
             .filter(LowerCaser)
-            .filter(Stemmer::new(Language::Russian))
+            .filter(Stemmer::new(Language::English))
             .build();
         index.tokenizers().register(ANALYZER, analyzer);
         let f = |n: &str| schema.get_field(n).expect("field from our own schema");
@@ -879,24 +880,22 @@ mod tests {
     }
 
     // --- stemming/tokenization: query form vs body form ---
-    // Russian pairs are the test subject here (ru_stem analyzer), data stays Russian.
     #[rstest]
-    #[case("стримах", "используем стримы всегда", true)]
-    #[case("стрим", "конфиг стримов переехал", true)]
-    #[case("стримом", "работаем со стримами", true)]
-    #[case("nats", "NATS живее всех живых", true)]
-    #[case("NATS", "пишем в nats постоянно", true)]
-    #[case("createorupdatestream", "вызываем CreateOrUpdateStream", true)]
-    #[case("терраформе", "весь конфиг в терраформ уехал", true)]
-    // snowball limitation: "деплоя" stems to "депло" while "деплой" (-й loanword) stays — no match
-    #[case("деплоя", "деплой только через пайплайн", false)]
-    #[case("реестра", "реестр знаний для агентов", true)]
-    #[case("пайплайну", "пайплайн собирает образ", true)]
-    #[case("индексы", "пересобираем индекс из гита", true)]
-    #[case("докере", "собираем в докер контейнере", true)]
-    #[case("знанием", "реестр знаний для агентов", true)]
-    #[case("кубернетес", "у нас нет кубера", false)]
-    #[case("postgres", "только clickhouse и mongo", false)]
+    #[case("certificates", "renew the certificate before it expires", true)]
+    #[case("certificate", "both certificates expire in March", true)]
+    #[case("rollbacks", "a rollback restores the previous image", true)]
+    #[case("streams", "always use the stream helper", true)]
+    #[case("streaming", "consumers read the streams in order", true)]
+    #[case("deployed", "deploy only through the pipeline", true)]
+    #[case("deploys", "the deployment runs from CI", true)]
+    #[case("indexes", "rebuild the index from git", true)]
+    #[case("migrations", "the migration added a column", true)]
+    #[case("outages", "the outage lasted an hour", true)]
+    #[case("nats", "NATS is alive", true)]
+    #[case("NATS", "we write to nats all the time", true)]
+    #[case("createorupdatestream", "call CreateOrUpdateStream", true)]
+    #[case("kubernetes", "we do not run kube", false)]
+    #[case("postgres", "only clickhouse and mongo", false)]
     fn stemming_matrix(#[case] q: &str, #[case] body: &str, #[case] should_match: bool) {
         let (index, _d, _i) = mini(&[("k", "title", body)]);
         let hits = index.search(q, &o(false)).unwrap();
@@ -1571,9 +1570,9 @@ mod tests {
         let index = SearchIndex::open_or_create(idx_dir.path()).unwrap();
         let mut w = index.writer().unwrap();
 
-        // v1 body is Russian on purpose — the ru-stem check below needs it
+        // only v1 says "replicas" — the stem check below needs it
         store
-            .upsert(entry("nats-streams", "NATS: CreateOrUpdateStream", "Всегда используем стримы через CreateOrUpdateStream."), "2026-07-19")
+            .upsert(entry("nats-streams", "NATS: CreateOrUpdateStream", "Always set the replicas through CreateOrUpdateStream."), "2026-07-19")
             .unwrap();
         store
             .upsert(entry("nats-streams", "NATS: CreateOrUpdateStream", "New rule: config moved to terraform."), "2026-07-20")
@@ -1584,10 +1583,10 @@ mod tests {
 
         let opts = |history| SearchOpts { tags: vec![], history, limit: 10, ..Default::default() };
 
-        // russian stem: "стримах" matches "стримы" from the old version → history only
-        let old_only = index.search("стримах", &opts(false)).unwrap();
+        // stem: "replica" matches "replicas" from the old version → history only
+        let old_only = index.search("replica", &opts(false)).unwrap();
         assert!(old_only.is_empty(), "old text must not be found in HEAD");
-        let old_hist = index.search("стримах", &opts(true)).unwrap();
+        let old_hist = index.search("replica", &opts(true)).unwrap();
         assert_eq!(old_hist.len(), 1);
         assert!(!old_hist[0].is_head);
 
