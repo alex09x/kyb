@@ -266,7 +266,7 @@ async fn embed_confident(st: &AppState) {
 }
 
 fn build_state(cfg: &config::Config) -> Result<Arc<AppState>> {
-    build_state_with(cfg, auth::Auth::from_env()?)
+    build_state_with(cfg, auth::Auth::from_env(&cfg.addr)?)
 }
 
 fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppState>> {

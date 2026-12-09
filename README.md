@@ -244,7 +244,7 @@ KYB_PUBLISH_ADDR=10.0.0.10 docker compose up -d
 |---|---|---|
 | `KYB_DATA` | `./kyb-data` | git canon directory |
 | `KYB_INDEX` | `./index` | Tantivy cache (safe to delete) |
-| `KYB_ADDR` | `127.0.0.1:9310` | where to listen; with `KYB_AUTH=off` anyone who can reach it can write |
+| `KYB_ADDR` | `127.0.0.1:9310` | where to listen; with `KYB_AUTH=off` anyone who can reach it can write, so an address other than loopback needs `KYB_AUTH` set |
 | `KYB_AUTH` | `off` | `off` trusts the network, `compat` honours a token but does not ask for one (for rollout, on a trusted bind — it protects nothing), `required` refuses callers without one |
 | `KYB_AUTH_FILE` | `./auth.json` (Docker: `/data/auth.json`) | the token book; keep it on persistent storage beside the data, never inside `kyb-data` |
 | `KYB_ANON` | *(unset)* | `read`: with `KYB_AUTH=required`, callers without a token may read (a public demo) |
@@ -387,6 +387,11 @@ need the CLI, and MCP reaches none of them. Anything that cannot speak MCP uses 
 
 Out of the box KYB asks nobody for anything (`KYB_AUTH=off`) and relies on the network it
 listens on. To know who wrote what, and to let some callers only read, turn tokens on.
+
+A server that listens on an address other hosts can reach (anything but loopback or
+`localhost`) will not start with `KYB_AUTH` unset: choose `required`, or `off` to keep that
+network open on purpose. The Docker image and the compose file set it, so containers start as
+before; there the published port decides who can reach the server.
 
 Tokens tell callers apart; they do not hide traffic. KYB itself speaks plain HTTP, and a
 token sent over plain HTTP can be read and replayed by anyone who can watch the network. On a
