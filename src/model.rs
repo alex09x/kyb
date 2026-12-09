@@ -449,7 +449,8 @@ impl Entry {
                 bail!("refs look like a secret ({hit}…) — refs are pointers, not the secrets");
             }
         }
-        Ok(())
+        // after the secret checks, so a refused word is never part of a secret
+        english_only(self)
     }
 }
 
@@ -517,6 +518,138 @@ pub fn find_secret(text: &str) -> Option<String> {
     secret_res()
         .iter()
         .find_map(|re| re.find(text).map(|m| m.as_str().chars().take(20).collect()))
+}
+
+/// The first word written in a script other than Latin, if any. Latin letters
+/// with accents (a name like `Müller`, a word like `café`), Latin sub- and
+/// superscripts, ligatures and the Latin-1 signs `ª µ º` pass; Cyrillic,
+/// Greek, CJK and the rest do not. Digits, punctuation and symbols never count.
+pub fn non_english(text: &str) -> Option<String> {
+    let latin = |c: char| {
+        c.is_ascii()
+            || matches!(c, '\u{00AA}' | '\u{00B5}' | '\u{00BA}')
+            || ('\u{00C0}'..='\u{024F}').contains(&c)
+            || ('\u{1E00}'..='\u{1EFF}').contains(&c)
+            || ('\u{2070}'..='\u{209F}').contains(&c)
+            || ('\u{2C60}'..='\u{2C7F}').contains(&c)
+            || ('\u{A720}'..='\u{A7FF}').contains(&c)
+            || ('\u{FB00}'..='\u{FB06}').contains(&c)
+    };
+    text.split_whitespace()
+        .find(|w| w.chars().any(|c| c.is_alphabetic() && !latin(c)))
+        .map(|w| w.chars().take(24).collect())
+}
+
+/// Markdown prose without its code, read the way CommonMark reads it: fenced
+/// blocks and inline code spans are dropped. What sits in code is a literal -
+/// an exchange symbol, a test string a bug is about - and stays verbatim
+/// whatever its script. A fence that is never closed exempts nothing: the
+/// lines after it are read as prose.
+fn prose(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut code = vec![false; lines.len()];
+    // the fence that is open: its first line, its character and its length
+    let mut open: Option<(usize, char, usize)> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let run = |ch: char| t.chars().take_while(|&c| c == ch).count();
+        match open {
+            None => {
+                open = ['`', '~']
+                    .into_iter()
+                    .map(|ch| (i, ch, run(ch)))
+                    .find(|f| f.2 >= 3)
+            }
+            // closed only by the same character, at least as long, nothing after it
+            Some((start, ch, n)) if run(ch) >= n && t.trim_start_matches(ch).trim().is_empty() => {
+                code[start..=i].fill(true);
+                open = None;
+            }
+            Some(_) => {}
+        }
+    }
+    // inline spans live inside one paragraph and may cross its line breaks
+    let mut out = String::with_capacity(text.len());
+    let mut paragraph = String::new();
+    for (line, fenced) in lines.iter().zip(&code) {
+        if *fenced || line.trim().is_empty() {
+            out.push_str(&without_spans(&paragraph));
+            out.push('\n');
+            paragraph.clear();
+        } else {
+            paragraph.push_str(line);
+            paragraph.push('\n');
+        }
+    }
+    out.push_str(&without_spans(&paragraph));
+    out
+}
+
+/// One paragraph without its inline code. A run of n backticks opens a span
+/// that the next run of exactly n backticks closes, so a span may hold a
+/// shorter run (`` `a` ``); a run nothing closes is plain text.
+fn without_spans(paragraph: &str) -> String {
+    let chars: Vec<char> = paragraph.chars().collect();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        while i < chars.len() && chars[i] == '`' {
+            i += 1;
+        }
+        if i > start {
+            runs.push((start, i - start));
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = String::with_capacity(paragraph.len());
+    let (mut pos, mut r) = (0, 0);
+    while r < runs.len() {
+        let (start, n) = runs[r];
+        match runs[r + 1..].iter().position(|&(_, m)| m == n) {
+            Some(k) => {
+                let (close, _) = runs[r + 1 + k];
+                out.extend(&chars[pos..start]);
+                out.push(' ');
+                pos = close + n;
+                r += k + 2;
+            }
+            None => r += 1,
+        }
+    }
+    out.extend(&chars[pos..]);
+    out
+}
+
+/// Entries are English: the index stems English, and a second language would
+/// only ever be found by queries in that language. The first field holding a
+/// word in another script outside code is named, with the word, so the writer
+/// can translate it.
+fn english_only(e: &Entry) -> Result<()> {
+    let one = |field: &str, text: &str| -> Result<()> {
+        match non_english(&prose(text)) {
+            Some(word) => bail!(
+                "{field} must be in English: '{word}' is not in Latin script - KYB keeps one language so search finds every entry; translate it (a literal such as a symbol name may stay inside backticks)"
+            ),
+            None => Ok(()),
+        }
+    };
+    let many = |field: &str, items: &[String]| items.iter().try_for_each(|t| one(field, t));
+    one("title", &e.title)?;
+    one("body", &e.body)?;
+    many("tags", &e.tags)?;
+    many("refs", &e.refs)?;
+    one("service", &e.service)?;
+    many("hosts", &e.hosts)?;
+    one("resolution", &e.resolution)?;
+    one("detection", &e.detection)?;
+    one("blocked_reason", &e.blocked_reason)?;
+    one("assignee", &e.assignee)?;
+    one("waits_on", &e.deadline.waits_on)?;
+    e.affected
+        .iter()
+        .try_for_each(|w| one("affected scope", &w.scope))
 }
 
 #[cfg(test)]
@@ -1058,6 +1191,104 @@ mod tests {
         assert!(e.validate().is_err());
     }
 
+    // --- entries are English: a word in another script is refused and named ---
+    #[rstest]
+    #[case("title")]
+    #[case("body")]
+    #[case("tags")]
+    #[case("refs")]
+    #[case("service")]
+    #[case("hosts")]
+    #[case("resolution")]
+    #[case("detection")]
+    #[case("affected scope")]
+    fn a_non_latin_word_is_refused_in_every_text_field(#[case] field: &str) {
+        let word = "сертификат";
+        let mut e = incident();
+        match field {
+            "title" => e.title = format!("renew the {word}"),
+            "body" => e.body = format!("renew the {word} before May"),
+            "tags" => e.tags.push(word.into()),
+            "refs" => e.refs.push(format!("see {word}")),
+            "service" => e.service = word.into(),
+            "hosts" => e.hosts.push(word.into()),
+            "resolution" => {
+                e.status = "resolved".into();
+                e.resolution = format!("renewed the {word}");
+            }
+            "detection" => e.detection = format!("openssl x509 shows the {word}"),
+            "affected scope" => {
+                e.affected = vec![Window {
+                    scope: word.into(),
+                    from: "2026-07-01".into(),
+                    to: "2026-07-02".into(),
+                }]
+            }
+            other => unreachable!("{other}"),
+        }
+        let err = e.validate().unwrap_err().to_string();
+        assert!(err.starts_with(&format!("{field} must be in English")), "{err}");
+        assert!(err.contains(word), "the refused word is named: {err}");
+    }
+
+    #[rstest]
+    #[case("a `code span` then Привет", "Привет")]
+    #[case("an unclosed `span Привет", "Привет")]
+    #[case("```\nfenced\n```\nthen Σ of all", "Σ")]
+    #[case("```\nПривет with no closing fence", "Привет")]
+    #[case("~~~\n```\n~~~\nthen Привет", "Привет")]
+    #[case("``Привет`", "``Привет`")]
+    #[case("`one paragraph`\n\nПривет", "Привет")]
+    fn prose_outside_code_is_still_checked(#[case] body: &str, #[case] word: &str) {
+        let mut e = entry();
+        e.body = body.into();
+        let err = e.validate().unwrap_err().to_string();
+        assert!(err.contains(&format!("'{word}'")), "{err}");
+    }
+
+    #[rstest]
+    #[case("blocked_reason")]
+    #[case("assignee")]
+    #[case("waits_on")]
+    fn a_non_latin_word_is_refused_in_task_fields(#[case] field: &str) {
+        let mut e = entry();
+        e.key = "task-renew-certificate".into();
+        e.kind = KIND_TASK.into();
+        e.status = "blocked".into();
+        e.blocked_reason = "the vendor".into();
+        match field {
+            "blocked_reason" => e.blocked_reason = "ждём ключ".into(),
+            "assignee" => e.assignee = "агент".into(),
+            "waits_on" => {
+                e.deadline.expected = "2026-12-20".into();
+                e.deadline.waits_on = "счёт от поставщика".into();
+            }
+            other => unreachable!("{other}"),
+        }
+        let err = e.validate().unwrap_err().to_string();
+        assert!(err.starts_with(&format!("{field} must be in English")), "{err}");
+    }
+
+    #[rstest]
+    #[case("Müller fixed the café menu")]
+    #[case("latency 40 µs, 3× faster → done ✓ 🚀")]
+    #[case("«guillemets» and — dashes")]
+    #[case("vₐ and xⁿ, the ﬁle")]
+    #[case("the symbol `龙虾USDT` trades on Binance")]
+    #[case("the clipboard test pastes:\n```\nПривет, мир\n```\nand checks the font")]
+    #[case("~~~\n你好\n~~~")]
+    #[case("```\nok\n~~~\nПривет\n```\nand on")]
+    #[case("````\n```\nПривет\n```\n````")]
+    #[case("a literal with a backtick: `` `Привет` `` and ``Привет``")]
+    #[case(
+        "the regex `(\\w+URL):\\s+(amazonSearch|\nAmazonURL)\\(` then `d.<Поле>` in the template"
+    )]
+    fn latin_text_with_accents_and_symbols_is_english(#[case] body: &str) {
+        let mut e = entry();
+        e.body = body.into();
+        assert!(e.validate().is_ok(), "{body}");
+    }
+
     #[test]
     fn empty_title_rejected() {
         let mut e = entry();
@@ -1101,7 +1332,7 @@ mod tests {
     #[case("multiline\ntitle")]
     #[case("#hash and *stars*")]
     #[case("| pipe and > arrow")]
-    #[case("Русский тайтл со смыслом")] // real titles will be Russian — data on purpose
+    #[case("Русский тайтл со смыслом")] // older versions in history may be Russian and must still parse — data on purpose
     fn title_roundtrip(#[case] title: &str) {
         let mut e = entry();
         e.title = title.to_string();

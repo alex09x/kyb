@@ -131,9 +131,9 @@ agent on every machine, and it is reached through the `kyb` CLI.
 - **Write back what you learn.** Found nothing, or only a thin entry while you now understand
   the architecture? Enrich the base: `kyb add --key <slug> --title "..." [--tags a,b]` with the
   body on stdin. Updating is the same command with the same key.
-- **Entries keep one canonical language (English)**; ask in any language — hybrid search
-  bridges the query side, but a base written in two languages fragments and half of it goes
-  silently missing.
+- **Entries are English, and so are queries.** The server refuses a write with a word in
+  another script and names the word; a base written in two languages fragments and half of
+  it goes silently missing.
 - Only verified facts (read the code, saw the config, ran the command). Never secrets in the
   body — pointers in `--refs` instead.
 - Old versions stay searchable: `kyb query "..." --history` tells you what moved where.

@@ -60,10 +60,12 @@ reports**: what broke, the impact, how to live with it, and how it ended.
 - **Tantivy is the index** — a disposable cache rebuilt from git on every start. It covers
   the latest version of every key *and every historical version*, so agents can search what
   the knowledge said before it changed (`--history`: "what moved where").
-- **Search is hybrid** — BM25 fused (reciprocal rank) with vector search over every entry
-  (multilingual-e5-small, int8 ONNX, runs locally on CPU in ~5 ms). Ask in one language about
-  a base written in another and it lands; exact technical terms still rank first. No model on
-  disk → the service runs lexical-only.
+- **Search is hybrid** — BM25 with English stemming fused (reciprocal rank) with vector
+  search over every entry (multilingual-e5-small, int8 ONNX, runs locally on CPU in ~5 ms).
+  A question in words the entry never uses can still land; exact technical terms rank first.
+  No model on disk → the service runs lexical-only.
+- **Entries are English** — a write with a word in another script outside code is refused,
+  and the answer names the word. One language is what lets every query reach every entry.
 - **Writes are upserts by key** — a no-op when content did not change. Flat key space plus
   tags; no projects, no namespaces.
 - **Secrets never enter the base** — writes are rejected if the body looks like a token, a

@@ -862,12 +862,12 @@ or a date-time with its zone such as 2026-03-14T17:00:00-07:00; an empty string 
         json!({
             "name": "kyb_query",
             "description": "Search the shared infrastructure knowledge base: hosts, services, \
-ports, deploys, architecture decisions, incident reports and tasks. Hybrid - BM25 fused with \
-multilingual embeddings - so a question phrased differently from the entry still finds it, in \
-any language. Query this before reasoning about infrastructure; one phrasing is not a search, \
-try a couple.",
+ports, deploys, architecture decisions, incident reports and tasks. Hybrid - BM25 with English \
+stemming fused with embeddings - so a question phrased differently from the entry still finds it. \
+The base is English: ask in English. Query this before reasoning about infrastructure; one \
+phrasing is not a search, try a couple.",
             "inputSchema": {"type": "object", "required": ["q"], "properties": {
-                "q": {"type": "string", "description": "what you are looking for, in any language"},
+                "q": {"type": "string", "description": "what you are looking for, in English"},
                 "tag": {"type": "string", "description": "restrict to these tags, comma-separated"},
                 "kind": {"type": "string", "enum": ["knowledge", "incident", "task"],
                          "description": "restrict to one kind; absent means all"},

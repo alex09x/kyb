@@ -21,6 +21,7 @@
 
 use crate::auth::By;
 use crate::model::find_secret;
+pub use crate::model::non_english;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
@@ -223,18 +224,6 @@ impl Record {
         }
         out
     }
-}
-
-/// The first word written in a script other than Latin, if any. Latin letters
-/// with accents (a name like `Müller`, a word like `café`) pass; Cyrillic, Greek,
-/// CJK and the rest do not. Digits, punctuation and symbols never count.
-pub fn non_english(text: &str) -> Option<String> {
-    let latin = |c: char| {
-        c.is_ascii() || ('\u{00C0}'..='\u{024F}').contains(&c) || ('\u{1E00}'..='\u{1EFF}').contains(&c)
-    };
-    text.split_whitespace()
-        .find(|w| w.chars().any(|c| c.is_alphabetic() && !latin(c)))
-        .map(|w| w.chars().take(24).collect())
 }
 
 /// The gist is what gets matched, and matching works when every record states

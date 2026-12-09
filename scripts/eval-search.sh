@@ -5,7 +5,7 @@
 # analyzer or the fusion weights is judged by measurement instead of a hunch.
 #
 # The cases below are examples — replace them with real queries against your
-# own base. Queries in any language work: the vector side is multilingual.
+# own base. Queries are English, like the entries.
 #
 #   scripts/eval-search.sh [addr] [--lexical]
 #   scripts/eval-search.sh 127.0.0.1:9310            # hybrid (default)
