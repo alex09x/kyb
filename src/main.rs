@@ -4306,6 +4306,8 @@ mod published_claims {
 
         let probes = [
             ("as_of", "/search?q=one&as_of=2999-01-01"),
+            // the read that hands out the sha a write passes back as base
+            ("base", "/knowledge/svc"),
             ("brief", "/brief"),
             ("changed_between", "/search?q=one&changed_between=2000-01-01,2999-01-01"),
             ("confident", "/confident/check?gist=release%20patch%20vs%20minor"),
