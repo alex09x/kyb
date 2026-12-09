@@ -542,19 +542,23 @@ pub fn non_english(text: &str) -> Option<String> {
 
 /// Markdown prose without its code: fenced blocks and `inline spans` are
 /// dropped. What sits in code is a literal - an exchange symbol, a test string
-/// a bug is about - and stays verbatim whatever its script.
+/// a bug is about - and stays verbatim whatever its script. A fence that is
+/// never closed exempts nothing: the lines after it are read as prose.
 fn prose(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut fenced = false;
-    for line in text.lines() {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut code = vec![false; lines.len()];
+    let mut open: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
+            match open.take() {
+                Some(start) => code[start..=i].iter_mut().for_each(|c| *c = true),
+                None => open = Some(i),
+            }
         }
-        if fenced {
-            continue;
-        }
+    }
+    let mut out = String::with_capacity(text.len());
+    for (line, _) in lines.iter().zip(&code).filter(|(_, c)| !**c) {
         // even segments between backticks are prose; an unmatched last one too
         let parts: Vec<&str> = line.split('`').collect();
         let closed = parts.len() % 2 == 1;
@@ -1181,6 +1185,7 @@ mod tests {
     #[case("a `code span` then Привет", "Привет")]
     #[case("an unclosed `span Привет", "Привет")]
     #[case("```\nfenced\n```\nthen Σ of all", "Σ")]
+    #[case("```\nПривет with no closing fence", "Привет")]
     fn prose_outside_code_is_still_checked(#[case] body: &str, #[case] word: &str) {
         let mut e = entry();
         e.body = body.into();
