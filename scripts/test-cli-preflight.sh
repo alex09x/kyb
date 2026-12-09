@@ -61,6 +61,10 @@ handlers = {
     # the released 0.2.1 shape: healthy, informative, and silent about capabilities
     5: lambda h: send(h, 200, "application/json", json.dumps(
         {"ok": True, "entries": 565, "open_incidents": 69, "open_tasks": 83}).encode()),
+    # a server that reports capabilities, from before `base` existed
+    6: lambda h: send(h, 200, "application/json", json.dumps(
+        {"ok": True, "capabilities": ["as_of", "brief", "changed_between", "confident",
+                                      "deadlines", "diff", "export", "lessons"]}).encode()),
 }
 for offset, fn in handlers.items():
     threading.Thread(target=serve, args=(offset, fn), daemon=True).start()
@@ -112,10 +116,12 @@ refuses "released 0.2.1, deadlines" 5 deadlines
 refuses "released 0.2.1, --due"    5 task --key task-x --title x --due 2026-01-01
 refuses "released 0.2.1, move due" 5 task-status task-x --due 2026-01-01
 refuses "released 0.2.1, --no-deadlines" 5 tasks --no-deadlines
+refuses "released 0.2.1, add --base" 5 add --key k --title t --base 0123abcd
+refuses "server before base, --base" 6 add --key k --title t --base 0123abcd
 
 echo "---"
 if [ "$failures" -ne 0 ]; then
   echo "$failures preflight case(s) did not fail closed"
   exit 1
 fi
-echo "CLI preflight fails closed in all 12 cases"
+echo "CLI preflight fails closed in all 14 cases"

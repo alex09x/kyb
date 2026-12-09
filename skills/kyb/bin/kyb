@@ -441,7 +441,8 @@ kyb — Know Your Business (our infrastructure knowledge base)
             [--kind knowledge|incident|task] [--status S] [--service X]
             [--priority P] [--assignee A] [--parent task-<slug>]
   kyb tags                                          (which topics the base covers)
-  kyb add --key <slug> --title "..." [--tags a,b] [--refs r1,r2]   (body on stdin)
+  kyb add --key <slug> --title "..." [--tags a,b] [--refs r1,r2] [--base <sha>]   (body on stdin;
+                                                    --base: the sha from kyb get, refused if the entry moved since)
   kyb get <key> [--at <sha>]
   kyb deadlines [--within 30d] [--overdue] [--hard] [--tag a,b] [--assignee A] [--json]
                                                     (open tasks with a due date: overdue / this week / later)
@@ -575,26 +576,31 @@ case "$cmd" in
     kyb_curl "$BASE/tags" | pretty
     ;;
   add)
-    key=""; title=""; tags=""; refs=""
+    key=""; title=""; tags=""; refs=""; base=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --key) key="$2"; shift 2 ;;
         --title) title="$2"; shift 2 ;;
         --tags) tags="$2"; shift 2 ;;
         --refs) refs="$2"; shift 2 ;;
+        --base) base="$2"; shift 2 ;;
         *) die "add: unknown flag $1" ;;
       esac
     done
     [ -n "$key" ] && [ -n "$title" ] || die "add: --key and --title are required (body comes from stdin)"
+    [ -z "$base" ] || require_capability base "--base" "An older server ignores a field it does not know, so the write would land even if someone changed the entry after you read it."
     body="$(cat)"
     payload="$(BODY="$body" python3 -c '
 import json, os, sys
-key, title, tags, refs = sys.argv[1:5]
-print(json.dumps({
+key, title, tags, refs, base = sys.argv[1:6]
+req = {
     "key": key, "title": title, "body": os.environ["BODY"],
     "tags": [t.strip() for t in tags.split(",") if t.strip()],
     "refs": [r.strip() for r in refs.split(",") if r.strip()],
-}))' "$key" "$title" "$tags" "$refs")"
+}
+if base:
+    req["base"] = base
+print(json.dumps(req))' "$key" "$title" "$tags" "$refs" "$base")"
     kyb_curl -X POST "$BASE/knowledge" -H 'content-type: application/json' -d "$payload" | pretty
     ;;
   incident)
