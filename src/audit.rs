@@ -16,8 +16,13 @@ pub struct Audit {
 
 impl Audit {
     pub fn open(path: &Path) -> anyhow::Result<Audit> {
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Audit { file: Mutex::new(file) })
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        Ok(Audit {
+            file: Mutex::new(file),
+        })
     }
 
     /// One write per record: `writeln!` on a File issues a write per formatted
@@ -59,16 +64,68 @@ pub async fn audit_mw(State(st): State<Arc<AppState>>, req: Request, next: Next)
         .unwrap_or_else(|| "-".into());
     let start = std::time::Instant::now();
     let resp = next.run(req).await;
-    st.audit.append(&serde_json::json!({
+    let ms = start.elapsed().as_millis() as u64;
+    let (resp, written) = if method == "GET" {
+        (resp, None)
+    } else {
+        written(resp).await
+    };
+    let mut line = serde_json::json!({
         "ts": ts,
         "ip": ip,
         "method": method,
         "path": path,
         "query": query,
         "status": resp.status().as_u16(),
-        "ms": start.elapsed().as_millis() as u64,
+        "ms": ms,
         "actor": resp.extensions().get::<crate::auth::ActorTag>().map(|t| t.0.clone()).unwrap_or_else(|| "-".into()),
         "by": resp.extensions().get::<crate::auth::ByTag>().and_then(|t| t.0.clone()),
-    }));
+    });
+    if let Some((key, sha)) = written {
+        line["key"] = key.into();
+        if let Some(sha) = sha {
+            line["sha"] = sha.into();
+        }
+    }
+    st.audit.append(&line);
     resp
+}
+
+/// Largest write answer read back for the audit line; the write routes answer
+/// with a few hundred bytes, and anything larger passes through untouched.
+const WRITTEN_MAX: u64 = 64 * 1024;
+
+/// Which entry a write changed and the commit that holds it, read from the
+/// answer: `POST /knowledge`, `/incidents` and `/tasks` carry the key in the
+/// body, so method and path alone do not say which entry changed. An unchanged
+/// write has a key and no sha; a refused one has neither.
+async fn written(resp: Response) -> (Response, Option<(String, Option<String>)>) {
+    use axum::body::{Body, HttpBody};
+    let json = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    let small = resp
+        .body()
+        .size_hint()
+        .exact()
+        .is_some_and(|n| n <= WRITTEN_MAX);
+    if !resp.status().is_success() || !json || !small {
+        return (resp, None);
+    }
+    let (parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, WRITTEN_MAX as usize).await else {
+        return (Response::from_parts(parts, Body::empty()), None);
+    };
+    let got = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| {
+            let key = v.get("key")?.as_str()?.to_string();
+            Some((
+                key,
+                v.get("sha").and_then(|s| s.as_str()).map(str::to_string),
+            ))
+        });
+    (Response::from_parts(parts, Body::from(bytes)), got)
 }

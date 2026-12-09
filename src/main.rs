@@ -2784,7 +2784,13 @@ mod api_tests {
     async fn audit_log_written() {
         let (app, _data, idx) = app_with_tmp();
         call(&app, "GET", "/healthz", None).await;
-        call(&app, "POST", "/knowledge", Some(upsert_body("k", "plain body"))).await;
+        let (_, wrote) = call(
+            &app,
+            "POST",
+            "/knowledge",
+            Some(upsert_body("k", "plain body")),
+        )
+        .await;
         call(&app, "GET", "/search?q=plain", None).await;
 
         let content = std::fs::read_to_string(idx.path().join("audit.jsonl")).unwrap();
@@ -2795,9 +2801,57 @@ mod api_tests {
         assert_eq!(first["path"], "/knowledge");
         assert_eq!(first["status"], 200);
         assert!(first["ts"].as_str().unwrap().contains('T'));
+        // the key sits in the body, so the line names it, with the commit
+        assert_eq!(first["key"], "k");
+        assert_eq!(first["sha"], wrote["sha"]);
+        assert_eq!(first["sha"].as_str().unwrap().len(), 40);
         let second: Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(second["path"], "/search");
         assert!(second["query"].as_str().unwrap().starts_with("q="));
+        assert!(
+            second.get("key").is_none(),
+            "a read names no entry: {second}"
+        );
+    }
+
+    // every body-keyed write route is audited with the entry it changed; an
+    // unchanged write keeps the key without a sha, a refused one has neither
+    #[tokio::test]
+    async fn audit_names_the_entry_and_commit_of_each_write() {
+        let (app, _data, idx) = app_with_tmp();
+        let runbook = || Some(upsert_body("redis-runbook", "How to restart redis."));
+        let (_, k) = call(&app, "POST", "/knowledge", runbook()).await;
+        call(&app, "POST", "/knowledge", runbook()).await;
+        let incident = json!({
+            "key": "inc-redis-oom", "title": "Redis OOM", "service": "redis", "severity": "high", "body": "out of memory"
+        });
+        let (_, i) = call(&app, "POST", "/incidents", Some(incident)).await;
+        let task =
+            json!({"key": "task-redis-limits", "title": "Raise redis limits", "body": "maxmemory"});
+        let (_, t) = call(&app, "POST", "/tasks", Some(task)).await;
+        let refused = json!({"key": "Bad Key", "title": "t", "body": "x"});
+        let (st, _) = call(&app, "POST", "/knowledge", Some(refused)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let content = std::fs::read_to_string(idx.path().join("audit.jsonl")).unwrap();
+        let got: Vec<(Value, Value, Value)> = content
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|v| (v["path"].clone(), v["key"].clone(), v["sha"].clone()))
+            .collect();
+        let line = |path: &str, key: &str, sha: &Value| (json!(path), json!(key), sha.clone());
+        assert_eq!(
+            got,
+            vec![
+                line("/knowledge", "redis-runbook", &k["sha"]),
+                line("/knowledge", "redis-runbook", &Value::Null),
+                line("/incidents", "inc-redis-oom", &i["sha"]),
+                line("/tasks", "task-redis-limits", &t["sha"]),
+                (json!("/knowledge"), Value::Null, Value::Null),
+            ]
+        );
+        let full_sha = |v: &Value| v["sha"].as_str().is_some_and(|s| s.len() == 40);
+        assert!([&k, &i, &t].into_iter().all(full_sha));
     }
 
     // --- traversal and garbage keys in path params: 400, not a filesystem walk ---
