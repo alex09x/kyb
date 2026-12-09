@@ -1118,6 +1118,14 @@ mod tests {
         let index = SearchIndex::open_or_create(idxd.path()).unwrap();
         store.upsert(entry("gone-note", "Wrong note", "a retracted statement"), "2026-07-20").unwrap();
         store.delete("gone-note").unwrap();
+        // the control: the same words in an entry that stays, so a search that
+        // returns nothing at all cannot pass the retraction check below
+        store
+            .upsert(
+                entry("kept-note", "Kept note", "quotes the retracted statement"),
+                "2026-07-20",
+            )
+            .unwrap();
         let mut inc = make_incident("inc-2026-07-20-oom", "svc", "resolved");
         inc.resolution = "raised the memory limit".into();
         store.upsert(inc, "2026-07-20").unwrap();
@@ -1133,9 +1141,16 @@ mod tests {
         assert_eq!(hits[0].status, "resolved");
         assert!(index.get_live("inc-2026-07-20-oom").unwrap().is_some());
 
-        // the retracted note is not; history still holds both
-        assert!(index.search("retracted statement", &o(false)).unwrap().is_empty());
-        assert_eq!(index.search("retracted statement", &o(true)).unwrap().len(), 1);
+        // the retracted note is not, while the kept one answers the same query;
+        // history still holds both
+        let keys = |hits: Vec<Hit>| hits.into_iter().map(|h| h.key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(index.search("retracted statement", &o(false)).unwrap()),
+            ["kept-note"]
+        );
+        let mut past = keys(index.search("retracted statement", &o(true)).unwrap());
+        past.sort();
+        assert_eq!(past, ["gone-note", "kept-note"]);
         assert!(index.get_live("gone-note").unwrap().is_none());
     }
 
