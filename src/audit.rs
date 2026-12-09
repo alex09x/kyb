@@ -116,6 +116,13 @@ async fn written(resp: Response) -> (Response, Option<(String, Option<String>)>)
     }
     let (parts, body) = resp.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, WRITTEN_MAX as usize).await else {
+        // the answer is gone: say so with a 500 rather than send a 2xx whose
+        // headers promise a body it no longer has; the extensions stay, so the
+        // line still names the actor
+        let mut parts = parts;
+        parts.status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        parts.headers.remove(axum::http::header::CONTENT_TYPE);
         return (Response::from_parts(parts, Body::empty()), None);
     };
     let got = serde_json::from_slice::<serde_json::Value>(&bytes)
