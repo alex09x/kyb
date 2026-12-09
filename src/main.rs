@@ -479,15 +479,17 @@ fn check_base(st: &AppState, key: &str, base: &str) -> Result<(), Reply> {
     if let Some(bad) = bad_key(key) {
         return Err(bad);
     }
-    if base.len() < 7 || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !(7..=40).contains(&base.len()) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
         return refuse(
             StatusCode::BAD_REQUEST,
             json!({"error": "base must be the sha of the version you read (7 to 40 hex characters)"}),
         );
     }
+    // git writes shas in lowercase; a sha copied in uppercase is the same version
+    let base = &base.to_ascii_lowercase();
     let versions = st.history_cached(key).map_err(err500)?;
     let head = versions.first().filter(|v| v.change != "deleted");
-    if head.is_some_and(|v| v.sha.starts_with(base)) {
+    if head.is_some_and(|v| v.sha.starts_with(base.as_str())) {
         return Ok(());
     }
     let read = st.store.get_at(key, base).ok().flatten();
@@ -2441,9 +2443,10 @@ mod api_tests {
         let kept = "Restart it, then check INFO.";
         assert_eq!(now["body"], kept, "a refused write writes nothing");
 
-        // merged onto the newest version, it lands
+        // merged onto the newest version, it lands; a sha copied in uppercase is the same sha
         let merged = format!("{kept} In Docker: restart the container.");
-        assert_eq!(post(with_base(&merged, &a["sha"])).await.0, StatusCode::OK);
+        let upper = json!(a["sha"].as_str().unwrap().to_ascii_uppercase());
+        assert_eq!(post(with_base(&merged, &upper)).await.0, StatusCode::OK);
 
         // without base, a write lands as before
         let plain = Some(upsert_body("redis-runbook", "Restart it."));
@@ -2453,8 +2456,10 @@ mod api_tests {
         fresh["base"] = base.clone();
         let (st, v) = post(Some(fresh)).await;
         assert_eq!((st, v["head"].clone()), (StatusCode::CONFLICT, Value::Null));
-        let (st, _) = post(with_base("x", &json!("main"))).await;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
+        for not_a_sha in ["main", "abc12", &"a".repeat(41)] {
+            let (st, _) = post(with_base("x", &json!(not_a_sha))).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{not_a_sha}");
+        }
     }
 
     /// The failure this prevents is not a crash - it is a plausible answer.
