@@ -449,6 +449,7 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb confident learn --key lesson-<slug> --title "<the lesson>" --scope all|here|<p,...> [--tags a,b]
                                                 (what the owner taught; body on stdin, --template)
   kyb confident lessons [--workspace W | --all] [--json]   (the lessons for this project)
+  kyb confident lint [--json]                       (lessons no brief shows, retired ones it still shows; exit 1 if any)
                                                     (call before infra work: deadlines, open incidents, active work,
                                                     recently retracted and changed knowledge, as pointers)
   kyb history <key>
@@ -1059,6 +1060,33 @@ if more:
     case "$sub" in
       learn) exec "$0" lesson "$@" ;;
       lessons) exec "$0" lessons "$@" ;;
+      lint)
+        require_capability confident_lint "kyb confident lint" "An older server would read lint as the id of a decision record and answer 404."
+        as_json=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --json) as_json=1; shift ;;
+            *) die "confident lint: unknown flag $1" ;;
+          esac
+        done
+        report="$(kyb_curl "$BASE/confident/lint")" || exit $?
+        LINT="$report" AS_JSON="$as_json" python3 -c '
+import json, os, sys
+r = json.loads(os.environ["LINT"])
+if os.environ["AS_JSON"]:
+    print(json.dumps(r, indent=2))
+else:
+    print("%d lessons; projects seen in writes: %s" % (r["lessons"], ", ".join(r["workspaces"]) or "none"))
+    for f in r["unreachable"]:
+        scope = ", ".join(t for t in f["tags"] if t != "lesson") or "no scope tag"
+        print("HIDDEN   %s: no brief shows it - no all, and no tag names a project (%s)" % (f["key"], scope))
+    for f in r["retired_visible"]:
+        print("RETIRED  %s: still tagged lesson, so every brief and check still shows it" % f["key"])
+    if r["ok"]:
+        print("ok: every lesson reaches a brief, and no retired one does")
+sys.exit(0 if r["ok"] else 1)'
+        exit $?
+        ;;
     esac
     require_capability confident "kyb confident" "An older server has no decision journal and would simply answer 404."
     as_json=""; id=""; gist=""; kind=""; target=""; question=""; situation=""; options=""; proposed=""
