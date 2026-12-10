@@ -464,6 +464,64 @@ struct UpsertReq {
     tags: Vec<String>,
     #[serde(default)]
     refs: Vec<String>,
+    /// The version the writer read: the `sha` from `GET /knowledge/<key>` or
+    /// from its own last write. When given, the write lands only if that is
+    /// still the newest version; left out, the write lands as it always did.
+    #[serde(default)]
+    base: Option<String>,
+}
+
+/// Refuses a write whose `base` is no longer the newest version of `key`:
+/// someone else wrote the entry after this writer read it, and landing the
+/// write would silently drop their change. The 409 carries the newest sha and
+/// what moved since `base`, so the writer can merge and write again. Runs under
+/// the writer lock, so no other write can land between this check and the commit.
+fn check_base(st: &AppState, key: &str, base: &str) -> Result<(), Reply> {
+    let refuse = |status: StatusCode, body: Value| Err((status, Json(body)));
+    if let Some(bad) = bad_key(key) {
+        return Err(bad);
+    }
+    if !(7..=40).contains(&base.len()) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "base must be the sha of the version you read (7 to 40 hex characters)"}),
+        );
+    }
+    // git writes shas in lowercase; a sha copied in uppercase is the same version
+    let base = &base.to_ascii_lowercase();
+    let versions = st.history_cached(key).map_err(err500)?;
+    let head = versions.first().filter(|v| v.change != "deleted");
+    if head.is_some_and(|v| v.sha.starts_with(base.as_str())) {
+        return Ok(());
+    }
+    let read = st.store.get_at(key, base).ok().flatten();
+    let now = st.store.get(key).map_err(err500)?;
+    let empty = || model::Entry {
+        key: key.into(),
+        ..Default::default()
+    };
+    let (fields, body) = model::diff_entries(
+        read.as_ref().unwrap_or(&empty()),
+        now.as_ref().unwrap_or(&empty()),
+    );
+    let error = match head {
+        Some(v) => format!(
+            "'{key}' changed after version {base}: the newest is {}. Read it, merge your change into it, \
+             and write again with base={}",
+            v.sha, v.sha
+        ),
+        None => format!("'{key}' has no current version to match base {base}; leave base out to create it"),
+    };
+    refuse(
+        StatusCode::CONFLICT,
+        json!({
+            "error": error,
+            "key": key,
+            "base": base,
+            "head": head.map(|v| v.sha.clone()),
+            "diff": {"fields": fields, "body": body},
+        }),
+    )
 }
 
 /// What a route hands to [`locked_write`]: the entry to commit plus the extra
@@ -589,7 +647,10 @@ fn commit_locked(
 }
 
 async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
-    locked_write(&st, move |_| {
+    locked_write(&st, move |st| {
+        if let Some(base) = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            check_base(st, &r.key, base)?;
+        }
         Ok((
             model::Entry {
                 key: r.key,
@@ -1358,7 +1419,17 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
     };
     match res {
         Err(e) => err500(e),
-        Ok(Some(e)) => (StatusCode::OK, Json(entry_json(&e, false))),
+        Ok(Some(e)) => {
+            let mut out = entry_json(&e, false);
+            // the version read, which a later write passes back as `base`
+            if q.at.is_none() {
+                match st.history_cached(&key) {
+                    Ok(versions) => out["sha"] = json!(versions.first().map(|v| v.sha.clone())),
+                    Err(e) => return err500(e),
+                }
+            }
+            (StatusCode::OK, Json(out))
+        }
         Ok(None) if q.at.is_none() => {
             // not in the tree — an archived incident/task is still readable
             // from history; deleted knowledge stays a 404 (retraction)
@@ -1920,8 +1991,9 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 9] = [
+const CAPABILITIES: [&str; 10] = [
     "as_of",
+    "base",
     "brief",
     "changed_between",
     "confident",
@@ -2344,8 +2416,58 @@ mod api_tests {
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
         let caps: Vec<&str> =
             v["capabilities"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
-        for want in ["as_of", "brief", "changed_between", "diff"] {
+        for want in ["as_of", "base", "brief", "changed_between", "diff"] {
             assert!(caps.contains(&want), "healthz must advertise {want}, got {caps:?}");
+        }
+    }
+
+    // A write that names the version it read lands only while that version is
+    // still the newest. Two agents read the same version: the first write lands,
+    // the second is refused with the newest sha and what moved, and nothing of
+    // it is written until it is merged onto the newest version.
+    #[tokio::test]
+    async fn a_write_on_a_stale_base_is_refused_with_what_moved() {
+        let (app, _data, _idx) = app_with_tmp();
+        let with_base = |body: &str, base: &Value| {
+            let mut v = upsert_body("redis-runbook", body);
+            v["base"] = base.clone();
+            Some(v)
+        };
+        let post = |body: Option<Value>| call(&app, "POST", "/knowledge", body);
+        let (_, first) = post(Some(upsert_body("redis-runbook", "Restart it."))).await;
+        let (_, read) = call(&app, "GET", "/knowledge/redis-runbook", None).await;
+        assert_eq!(read["sha"], first["sha"], "GET hands out the version: {read}");
+        let base = read["sha"].clone();
+
+        let (st, a) = post(with_base("Restart it, then check INFO.", &base)).await;
+        assert_eq!(st, StatusCode::OK, "{a}");
+
+        // the second agent, on the same version, with a short sha
+        let short = json!(&base.as_str().unwrap()[..12]);
+        let (st, v) = post(with_base("Restart the container.", &short)).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["head"], a["sha"]);
+        assert!(v["diff"]["body"].to_string().contains("check INFO"), "{v}");
+        let (_, now) = call(&app, "GET", "/knowledge/redis-runbook", None).await;
+        let kept = "Restart it, then check INFO.";
+        assert_eq!(now["body"], kept, "a refused write writes nothing");
+
+        // merged onto the newest version, it lands; a sha copied in uppercase is the same sha
+        let merged = format!("{kept} In Docker: restart the container.");
+        let upper = json!(a["sha"].as_str().unwrap().to_ascii_uppercase());
+        assert_eq!(post(with_base(&merged, &upper)).await.0, StatusCode::OK);
+
+        // without base, a write lands as before
+        let plain = Some(upsert_body("redis-runbook", "Restart it."));
+        assert_eq!(post(plain).await.0, StatusCode::OK);
+        // a base for a key that has no version, and a base that is not a sha
+        let mut fresh = upsert_body("never-written", "x");
+        fresh["base"] = base.clone();
+        let (st, v) = post(Some(fresh)).await;
+        assert_eq!((st, v["head"].clone()), (StatusCode::CONFLICT, Value::Null));
+        for not_a_sha in ["main", "abc12", &"a".repeat(41)] {
+            let (st, _) = post(with_base("x", &json!(not_a_sha))).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{not_a_sha}");
         }
     }
 
@@ -4252,6 +4374,8 @@ mod published_claims {
 
         let probes = [
             ("as_of", "/search?q=one&as_of=2999-01-01"),
+            // the read that hands out the sha a write passes back as base
+            ("base", "/knowledge/svc"),
             ("brief", "/brief"),
             ("changed_between", "/search?q=one&changed_between=2000-01-01,2999-01-01"),
             ("confident", "/confident/check?gist=release%20patch%20vs%20minor"),

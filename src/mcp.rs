@@ -734,6 +734,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                     "body": text_arg(args, "body"),
                     "tags": list_arg(args, "tags"),
                     "refs": list_arg(args, "refs"),
+                    "base": text_arg(args, "base"),
                 })),
             }
         }
@@ -1081,6 +1082,10 @@ Never secrets in the body; put a pointer in refs instead. Entries are written in
                 "title": str_t,
                 "body": {"type": "string", "description": "the entry itself, markdown"},
                 "tags": list_t, "refs": list_t,
+                "base": {"type": "string", "description": "the sha of the version you read (kyb_get \
+or your last write to this key). The write is then refused if someone changed the entry since, and \
+the answer shows the newest sha and what moved, so you can merge instead of overwriting. Leave it \
+out to create an entry."},
             }},
         }),
         json!({
@@ -1353,6 +1358,29 @@ mod mcp_tests {
         let history = rpc(&app, call("kyb_history", json!({"key": "orders-api"}))).await;
         let parsed: Value = serde_json::from_str(tool_body(&history)).unwrap();
         assert_eq!(parsed["versions"].as_array().unwrap().len(), 2);
+    }
+
+    // kyb_get hands out the version read; a kyb_add that passes it back as base
+    // is refused once someone else has written the entry in between
+    #[tokio::test]
+    async fn a_write_on_a_stale_base_is_refused() {
+        let (app, _d, _i, _a) = test_app();
+        let add = |body: &str, base: Option<&str>| {
+            call(
+                "kyb_add",
+                json!({"key": "orders-api", "title": "Orders API", "body": body, "base": base}),
+            )
+        };
+        rpc(&app, add("Runs on node-7.", None)).await;
+        let got = rpc(&app, call("kyb_get", json!({"key": "orders-api"}))).await;
+        let read: Value = serde_json::from_str(tool_body(&got)).unwrap();
+        let base = read["sha"].as_str().unwrap().to_string();
+
+        let fresh = rpc(&app, add("Runs on node-7, port 8080.", Some(&base))).await;
+        assert!(!errored(&fresh), "{}", tool_body(&fresh));
+        let stale = rpc(&app, add("Runs on node-9.", Some(&base))).await;
+        let said = tool_body(&stale);
+        assert!(errored(&stale) && said.contains("changed after version"), "{said}");
     }
 
     #[tokio::test]

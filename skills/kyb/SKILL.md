@@ -188,8 +188,11 @@ Body on stdin. Re-running with identical content is a safe no-op (`changed:false
 
 **Updating is the same `add` with the same key** — a wholesale replace; the old version stays
 in history. Send the whole body and pass `title`/`tags`/`refs` again or they are wiped: so
-`kyb get` first, keep what is still true, add your part. A fact that went stale but is useful
-as history → update it; `kyb rm` only for entries that were simply wrong.
+`kyb get` first, keep what is still true, add your part. Pass the `sha` that `kyb get` showed
+as `--base <sha>` (MCP: `base`): if another agent wrote the entry after you read it, the write
+is refused with 409, the newest sha and what changed, and nothing is written. Merge their change,
+then write again with the new sha. A fact that went stale but is useful as history → update it;
+`kyb rm` only for entries that were simply wrong.
 
 ---
 
