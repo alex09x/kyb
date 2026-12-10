@@ -120,8 +120,21 @@ lesson_rows() { awk '/^LESSONS FROM THE OWNER/ {on = 1; next} on && /^  / {n++; 
 grep -A2 "LESSONS FROM THE OWNER" "$work/many.txt" | tail -2 | grep -q "(all)" \
   && fail "the project's lessons do not lead: $(cat "$work/many.txt")"
 grep -qF "  lesson-e2e-long  $long (other-project)" "$work/many.txt" || fail "a long title was cut: $(cat "$work/many.txt")"
+
 KYB_WORKSPACE=other-project "$cli" brief --limit 1 | grep -qF "LESSONS FROM THE OWNER (37)" || fail "--limit shortened the lessons"
 KYB_WORKSPACE=other-project "$cli" confident lessons > "$work/other.txt"
 [ "$(grep -c '^  lesson-' "$work/other.txt")" = 37 ] || fail "confident lessons left some out: $(cat "$work/other.txt")"
+
+# a lesson that names what enforces it is marked, and the header counts it; the count is not a row
+echo "The hook refuses a merge from the web." | "$cli" add --key hook-no-web-merge --title "Hook: refuse gh pr merge" >/dev/null \
+  || fail "add the hook entry"
+echo "x" | "$cli" confident learn --key lesson-e2e-enforced --title "Merge locally" --scope all --enforced-by hook-no-web-merge >/dev/null \
+  || fail "confident learn --enforced-by"
+KYB_WORKSPACE=other-project "$cli" brief > "$work/enforced.txt"
+grep -qF "LESSONS FROM THE OWNER (38): how to work here - follow them; 1 enforced by a hook or check, the other 37 advice" "$work/enforced.txt" \
+  || fail "the header does not count the enforced lesson: $(cat "$work/enforced.txt")"
+grep -qF "  lesson-e2e-enforced  Merge locally (all) [enforced: hook-no-web-merge]" "$work/enforced.txt" \
+  || fail "the enforced lesson is not marked: $(cat "$work/enforced.txt")"
+[ "$(lesson_rows "$work/enforced.txt")" = 38 ] || fail "a line under the header is not a lesson: $(cat "$work/enforced.txt")"
 
 echo "kyb brief CLI tests passed"

@@ -946,10 +946,10 @@ def enforced(r):
     return " [enforced: %s]" % ", ".join(keys) if keys else ""
 
 if lessons["count"]:
-    print("LESSONS FROM THE OWNER (%d): how to work here - follow them" % lessons["count"])
-    if "enforced" in lessons:
-        print("  %d enforced by a hook or check; the other %d are advice nothing else stops you from skipping"
-              % (lessons["enforced"], lessons["count"] - lessons["enforced"]))
+    # the count sits in the header: every indented line under it is one lesson
+    held = ("; %d enforced by a hook or check, the other %d advice nothing else stops you from skipping"
+            % (lessons["enforced"], lessons["count"] - lessons["enforced"])) if "enforced" in lessons else ""
+    print("LESSONS FROM THE OWNER (%d): how to work here - follow them%s" % (lessons["count"], held))
     for r in lessons["items"]:
         # whole: the reason a lesson gives is usually at the end of its title
         print("  %s  %s (%s)%s" % (r["key"], " ".join(str(r["title"]).split()), r["scope"], enforced(r)))
