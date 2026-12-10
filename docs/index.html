@@ -626,7 +626,7 @@
     </div>
 
     <div style="margin-top: 14px; padding: 14px 18px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border); font-size: 13.5px; color: var(--muted); line-height: 1.6;">
-      <strong style="color: var(--text);">Documented measurement (2026-09-22):</strong> Measured over LAN against a 643-entry base with e5-small int8 using the 14 reference paraphrase questions in <code style="font-family: 'IBM Plex Mono'; font-size: 12px; color: var(--accent);">scripts/eval-search.sh</code>. The example queries were originally drafted against a different test base (three target keys are absent from this 643-entry corpus, capping the reachable score well below 14/14). On identical queries against the same corpus, hybrid vector fusion roughly doubles retrieval hit rate over lexical BM25 alone. Replace example queries and target keys with your own base before drawing production conclusions.
+      <strong style="color: var(--text);">Measured 2026-12-09:</strong> on the evaluation committed in <code style="font-family: 'IBM Plex Mono'; font-size: 12px; color: var(--accent);">eval/search</code>, 70 notes of an invented company and 85 questions with the keys that answer them. The shipped hybrid search puts the right entry first for 64 questions and in the top five for 76; BM25 alone, 50 and 64. Rerun it with <code style="font-family: 'IBM Plex Mono'; font-size: 12px; color: var(--accent);">scripts/eval-search.sh</code>, or score your own base with <code style="font-family: 'IBM Plex Mono'; font-size: 12px; color: var(--accent);">scripts/eval-search.sh --server</code>.
     </div>
   </section>
 

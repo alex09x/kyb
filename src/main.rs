@@ -26,11 +26,15 @@ mod index;
 mod links;
 mod mcp;
 mod model;
+#[cfg(test)]
+mod search_eval;
+#[cfg(test)]
+mod search_exact_tests;
 mod store;
-mod verify;
-mod web;
 #[cfg(test)]
 mod tag_regressions;
+mod verify;
+mod web;
 
 use anyhow::Result;
 use axum::extract::rejection::QueryRejection;
@@ -1825,6 +1829,11 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     if want_semantic {
         semantic_used = hybrid(&st, q, &opts, limit, &mut hits).await;
     }
+    // a query that is an entry's key or whole title is a lookup: that entry first.
+    // Only for the current state - a past version is found by its words.
+    if !recent && !history && as_of.is_none() && window.is_none() {
+        exact_first(&st, q, &opts, &mut hits);
+    }
     hits.truncate(limit);
     let count = hits.len();
     let mut hits = json!(hits);
@@ -1838,6 +1847,64 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         }
     }
     (StatusCode::OK, Json(json!({"count": count, "semantic": semantic_used, "hits": hits})))
+}
+
+/// Whether a hit found outside the lexical search (a vector-only candidate,
+/// an exact key) passes the filters the lexical side applied.
+fn passes_filters(opts: &index::SearchOpts, h: &index::Hit) -> bool {
+    opts.tags
+        .iter()
+        .all(|t| h.tags.iter().any(|x| x.eq_ignore_ascii_case(t)))
+        && opts.kind.as_deref().is_none_or(|k| h.kind == k)
+        && opts.status.as_deref().is_none_or(|s| h.status == s)
+        && opts.priority.as_deref().is_none_or(|p| h.priority == p)
+        && opts.assignee.as_deref().is_none_or(|a| h.assignee == a)
+        && opts
+            .parent_task
+            .as_deref()
+            .is_none_or(|p| h.parent_task == p)
+        && opts
+            .service
+            .as_deref()
+            .is_none_or(|s| h.service.eq_ignore_ascii_case(s))
+}
+
+/// Which of `candidates` (key, title) the query names exactly: its key, or
+/// failing that its whole title, case aside. Such a query is a lookup, and
+/// the entry it names goes first whatever the scores say.
+pub(crate) fn exact_match<'a>(
+    q: &str,
+    candidates: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Option<usize> {
+    let q = q.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let all: Vec<(&str, &str)> = candidates.collect();
+    all.iter().position(|(key, _)| *key == q).or_else(|| {
+        all.iter()
+            .position(|(_, title)| title.trim().eq_ignore_ascii_case(q))
+    })
+}
+
+/// Puts the entry a query names exactly at the top: from among the hits, or,
+/// when the query is a key the scores left out, fetched by that key.
+fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<index::Hit>) {
+    let named = exact_match(q, hits.iter().map(|h| (h.key.as_str(), h.title.as_str())));
+    match named {
+        Some(i) => {
+            let h = hits.remove(i);
+            hits.insert(0, h);
+        }
+        None if model::is_valid_key(q.trim()) => {
+            if let Ok(Some(h)) = st.index.get_live(q.trim()) {
+                if passes_filters(opts, &h) {
+                    hits.insert(0, h);
+                }
+            }
+        }
+        None => {}
+    }
 }
 
 /// Blend lexical hits with vector search over the whole base.
@@ -1866,29 +1933,15 @@ async fn hybrid(
     let mut by_key: std::collections::HashMap<String, index::Hit> =
         hits.drain(..).map(|h| (h.key.clone(), h)).collect();
 
-    for key in embed::fuse_lists(&lexical_keys, &scored, 0.6) {
+    let fused = embed::fuse_lists(&lexical_keys, &scored, embed::SEMANTIC_WEIGHT, embed::RRF_K);
+    for key in fused {
         let hit = match by_key.remove(&key) {
             Some(h) => Some(h),
             // semantic-only candidate: materialize its live doc (tree version
             // or archived latest), but only if it passes the same filters the
             // lexical side applied
             None => match st.index.get_live(&key) {
-                Ok(Some(h)) => {
-                    let keeps = opts
-                        .tags
-                        .iter()
-                        .all(|t| h.tags.iter().any(|x| x.eq_ignore_ascii_case(t)))
-                        && opts.kind.as_deref().is_none_or(|k| h.kind == k)
-                        && opts.status.as_deref().is_none_or(|s| h.status == s)
-                        && opts.priority.as_deref().is_none_or(|p| h.priority == p)
-                        && opts.assignee.as_deref().is_none_or(|a| h.assignee == a)
-                        && opts.parent_task.as_deref().is_none_or(|p| h.parent_task == p)
-                        && opts
-                            .service
-                            .as_deref()
-                            .is_none_or(|s| h.service.eq_ignore_ascii_case(s));
-                    keeps.then_some(h)
-                }
+                Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
                 _ => None,
             },
         };

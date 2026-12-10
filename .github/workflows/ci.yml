@@ -113,6 +113,10 @@ jobs:
             | sha256sum -c -
       - name: The embedding pipeline still produces the recorded vector
         run: mitts test --locked golden_vector --nocapture
+      # eval/search: fails when top-1 or recall@5 of the shipped search drops
+      # below the floors in src/search_eval.rs
+      - name: Search quality on the committed evaluation
+        run: mitts test --locked search_eval --nocapture
 
   # The installer from this checkout, run for real on clean runners:
   #   Linux amd64 and arm64 -> Docker; macOS -> Homebrew; macOS forced native -> the

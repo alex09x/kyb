@@ -1,58 +1,55 @@
 #!/usr/bin/env bash
-# Search quality harness: paraphrase questions that deliberately share few or
-# no tokens with the entries they should land on, paired with the keys a human
-# would expect. Reports top-1 / top-3 hit rate, so a change to the model, the
-# analyzer or the fusion weights is judged by measurement instead of a hunch.
+# Search quality, measured instead of guessed.
 #
-# The cases below are examples — replace them with real queries against your
-# own base. Queries are English, like the entries.
+#   scripts/eval-search.sh
+#       The committed evaluation: eval/search/base.jsonl (70 notes of an invented
+#       company) and eval/search/questions.tsv (85 questions with the keys that
+#       answer them). Prints top-1 and recall@5 for lexical, vector and fused
+#       search, then the fusion sweep the shipped constants were chosen from.
+#       Needs the embedding model: KYB_MODEL=<dir with model.onnx and
+#       tokenizer.json>, ./model by default.
 #
-#   scripts/eval-search.sh [addr] [--lexical]
-#   scripts/eval-search.sh 127.0.0.1:9310            # hybrid (default)
-#   scripts/eval-search.sh 127.0.0.1:9310 --lexical  # lexical baseline
+#   scripts/eval-search.sh --server ADDR QUESTIONS.tsv
+#       The same scores for your own base: questions in the same TSV format
+#       (kind<TAB>question<TAB>key[,key...]), asked of a running server, lexical
+#       against hybrid. Your numbers say nothing about the committed ones, and
+#       the other way round. KYB_TOKEN is sent when the server asks for one.
 set -euo pipefail
 
-ADDR="${1:-127.0.0.1:9310}"
-MODE="${2:-}"
-EXTRA=""
-[ "$MODE" = "--lexical" ] && EXTRA="&semantic=false"
+cd "$(dirname "$0")/.."
 
-# query | acceptable keys (any one counts as a hit)
-CASES=(
-  "why does the build fail at link time|onnx-runtime-glibc"
-  "which database holds the documents|orders-api-architecture,host-a-services"
-  "which signals does the daemon watch|web-app-daemon-watch,web-app-architecture"
-  "how do we ship the web app|web-app-deploy"
-  "what kind of server is atlas|atlas-server"
-  "how to roll a new image to the server|atlas-deploy,kyb-architecture,kyb-agents-install"
-  "where do we keep our knowledge|kyb-architecture,kyb-conventions"
-  "digging up old versions of entries|kyb-architecture,kyb-conventions"
-  "anomalies in incoming messages|web-app-daemon-watch,web-app-architecture"
-  "naming rules for keys|kyb-conventions"
-  "where does the agent skill get installed|kyb-agents-install"
-  "full text search over court cases|case-search-deploy"
-  "message bus streams|nats-streams"
-  "how is data replicated between hosts|host-a-services"
-)
-
-enc() { python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$1"; }
-
-top1=0; top3=0; total=0
-for case in "${CASES[@]}"; do
-  q="${case%%|*}"; want="${case##*|}"
-  hits=$(curl -s "http://$ADDR/search?q=$(enc "$q")&limit=3$EXTRA" | jq -r '.hits[].key' | tr '\n' ' ')
-  first=$(echo "$hits" | awk '{print $1}')
-  total=$((total + 1))
-  mark="MISS"
-  for w in ${want//,/ }; do
-    if [ "$first" = "$w" ]; then top1=$((top1 + 1)); top3=$((top3 + 1)); mark="top1"; break; fi
-  done
-  if [ "$mark" = "MISS" ]; then
-    for w in ${want//,/ }; do
-      case " $hits " in *" $w "*) top3=$((top3 + 1)); mark="top3"; break;; esac
-    done
+if [ "${1:-}" != "--server" ]; then
+  export KYB_MODEL="${KYB_MODEL:-$PWD/model}"
+  if [ ! -f "$KYB_MODEL/model.onnx" ]; then
+    echo "eval-search: no model.onnx in $KYB_MODEL; set KYB_MODEL" >&2
+    exit 2
   fi
-  printf "%-6s %-38s -> %s\n" "$mark" "$q" "${hits:-<none>}"
-done
-echo "---"
-echo "top1: $top1/$total   top3: $top3/$total   ($ADDR ${MODE:-hybrid})"
+  exec cargo test --release search_eval -- --nocapture
+fi
+
+ADDR="${2:?usage: scripts/eval-search.sh --server ADDR QUESTIONS.tsv}"
+FILE="${3:?usage: scripts/eval-search.sh --server ADDR QUESTIONS.tsv}"
+python3 -I - "$ADDR" "$FILE" <<'EOF'
+import json, os, sys, urllib.parse, urllib.request
+
+addr, path = sys.argv[1], sys.argv[2]
+rows = [l.rstrip("\n").split("\t") for l in open(path, encoding="utf-8")
+        if l.strip() and not l.startswith("#")]
+
+token = os.environ.get("KYB_TOKEN", "")
+headers = {"authorization": f"Bearer {token}"} if token else {}
+
+def keys(q, extra):
+    url = f"http://{addr}/search?q={urllib.parse.quote(q)}&limit=5{extra}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as r:
+        return [h["key"] for h in json.load(r)["hits"]]
+
+for name, extra in (("lexical", "&semantic=false"), ("hybrid", "")):
+    top1 = at5 = 0
+    for kind, q, want in rows:
+        want = {k.strip() for k in want.split(",")}
+        got = keys(q, extra)
+        top1 += bool(got) and got[0] in want
+        at5 += any(k in want for k in got)
+    print(f"{name:<8} top-1 {top1}/{len(rows)}   recall@5 {at5}/{len(rows)}   ({addr})")
+EOF
