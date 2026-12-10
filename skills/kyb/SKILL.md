@@ -498,7 +498,7 @@ ACTIVE WORK (2)
   in_progress task-raise-log-retention  Raise log retention to 30 days (agent-a)
   blocked     task-migrate-ch  Move ClickHouse to the new disks - waits on: disk delivery
 RECENTLY RETRACTED (1): rejected or wrong, do not bring these back unasked
-  orders-api-sharding-plan  Shard orders-api by tenant (2026-03-12, codex in btcr)
+  orders-api-sharding-plan  Shard orders-api by tenant (2026-03-12, codex in orders-api)
 RECENTLY CHANGED (1)
   clickhouse-disks  ClickHouse data disks (2026-03-15, claude in infra)
 ```

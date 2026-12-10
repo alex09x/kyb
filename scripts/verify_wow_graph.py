@@ -102,7 +102,7 @@ def main():
     client.call('type', {'tabId': tab_id, 'selector': '#topoSearchInput', 'text': '', 'clearFirst': True})
     time.sleep(0.5)
 
-    # Click on a node (e.g. RINGFIRE or CH_PROXY)
+    # Click on a node (e.g. ORDERS_API or BILLING_API)
     print("Clicking a node to trigger Neighborhood Spotlight & Interactive HUD...")
     client.call('click', {'tabId': tab_id, 'x': 450, 'y': 240})
     time.sleep(1.2)

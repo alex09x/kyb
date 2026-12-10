@@ -10,7 +10,7 @@
       return i >= 0 && i < h.length - 1 ? h[i + 1].sha : null;
     }
     function verWho(v) { return (v.author || '').replace(/\s*<[^>]*>/, '').trim(); }
-    // the agent and the workspace the write came from, when the client said: "claude · voiceofchain"
+    // the agent and the workspace the write came from, when the client said: "claude · billing-api"
     function verBy(v) { const b = v.by || {}; return [b.agent, b.workspace].filter(Boolean).join(' · '); }
     function verWhen(v) { return new Date(v.committed_at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }); }
 

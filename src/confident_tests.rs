@@ -37,7 +37,7 @@ fn kinds_are_derived_from_the_gist() {
     let cases = [
         ("mitts: release patch 0.3.29 vs minor 0.4.0 after a bug fix", "release_version"),
         ("Bump the major version to 2.0 for the breaking change", "release_version"),
-        ("Bump the bot-core dependency from 1.12.12 to 1.12.16", "dependency"),
+        ("Bump the orders-core dependency from 1.12.12 to 1.12.16", "dependency"),
         ("Deploy the KYB server and CLI to the fleet", "deploy"),
         ("Restart the backend while no tasks run", "restart"),
         ("Push 45 local commits to origin/main", "push_merge"),
