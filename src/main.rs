@@ -17,6 +17,7 @@ mod confident;
 mod confident_api;
 mod confident_index;
 mod confident_lint;
+mod confident_retire;
 mod deadline;
 mod deadline_api;
 mod embed;
@@ -358,6 +359,7 @@ fn api_router(state: Arc<AppState>) -> Router {
         .route("/confident", get(confident_api::list).post(confident_api::ask))
         .route("/confident/check", get(confident_api::check))
         .route("/confident/lint", get(confident_lint::handler))
+        .route("/confident/retire", post(confident_retire::handler))
         .route("/confident/{id}", get(confident_api::get_one))
         .route("/confident/{id}/decided", post(confident_api::decided))
         .route("/confident/{id}/outcome", post(confident_api::outcome))
@@ -647,7 +649,13 @@ fn commit_locked(
 }
 
 async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
-    locked_write(&st, move |st| {
+    // a new lesson is checked against the retired ones once the write is done
+    let lesson = r
+        .tags
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(brief::LESSON_TAG));
+    let probe = lesson.then(|| (r.key.clone(), r.title.clone()));
+    let mut reply = locked_write(&st, move |st| {
         if let Some(base) = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
             check_base(st, &r.key, base)?;
         }
@@ -663,7 +671,11 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
             Value::Null,
         ))
     })
-    .await
+    .await;
+    if let Some((key, title)) = probe.filter(|_| reply.1["action"] == "created") {
+        confident_retire::retired_like(&st, &key, &title, &mut reply.1 .0).await;
+    }
+    reply
 }
 
 fn default_status() -> String {
