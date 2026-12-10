@@ -2754,10 +2754,10 @@ mod api_tests {
         let ev = act["activity"].as_array().unwrap();
         assert_eq!(ev.iter().find(|e| e["key"] == "by-cli").unwrap()["by"]["agent"], "claude");
         // whoami echoes what a request claims
-        let req = Request::builder().method("GET").uri("/whoami").header("x-kyb-agent", "codex").header("x-kyb-workspace", "btcr").body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/whoami").header("x-kyb-agent", "codex").header("x-kyb-workspace", "orders-api").body(Body::empty()).unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         let me: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(me["by"], json!({"agent": "codex", "workspace": "btcr"}));
+        assert_eq!(me["by"], json!({"agent": "codex", "workspace": "orders-api"}));
         // a write without any of it: no trailer, no `by`
         call(&app, "POST", "/knowledge", Some(upsert_body("by-nobody", "plain"))).await;
         let (_, h) = call(&app, "GET", "/knowledge/by-nobody/history", None).await;
@@ -2770,11 +2770,11 @@ mod api_tests {
             json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params})
         };
         let (st, v) = call(&app, "POST", "/mcp", Some(rpc(1, "kyb_task", json!({"key": "task-by-hook", "title": "T", "body": "b",
-            "_ctx": {"agent": "claude", "session": "sess-9", "workspace": "voiceofchain"}}), None))).await;
+            "_ctx": {"agent": "claude", "session": "sess-9", "workspace": "billing-api"}}), None))).await;
         assert_eq!(st, StatusCode::OK, "{v}");
         assert_eq!(v["result"]["isError"], Value::Null, "{v}");
         let (_, h) = call(&app, "GET", "/knowledge/task-by-hook/history", None).await;
-        assert_eq!(h["versions"][0]["by"], json!({"agent": "claude", "session": "sess-9", "workspace": "voiceofchain", "via": "hook"}));
+        assert_eq!(h["versions"][0]["by"], json!({"agent": "claude", "session": "sess-9", "workspace": "billing-api", "via": "hook"}));
         // the client's own metadata: Antigravity names its conversation, Codex its session, Claude Code only the tool use
         let (_, v) = call(&app, "POST", "/mcp", Some(rpc(2, "kyb_task", json!({"key": "task-by-ag", "title": "T", "body": "b"}),
             Some(json!({"antigravity.google/conversation_id": "conv-42"}))))).await;
@@ -2795,10 +2795,10 @@ mod api_tests {
         let (_, h) = call(&app, "GET", "/knowledge/task-by-both/history", None).await;
         assert_eq!(h["versions"][0]["by"]["via"], "meta");
         // a partial _ctx (workspace only) is completed from the metadata: agent from there, via names the agent's source
-        call(&app, "POST", "/mcp", Some(rpc(6, "kyb_task", json!({"key": "task-by-part", "title": "T", "body": "b", "_ctx": {"workspace": "btcr"}}),
+        call(&app, "POST", "/mcp", Some(rpc(6, "kyb_task", json!({"key": "task-by-part", "title": "T", "body": "b", "_ctx": {"workspace": "orders-api"}}),
             Some(json!({"antigravity.google/conversation_id": "conv-9"}))))).await;
         let (_, h) = call(&app, "GET", "/knowledge/task-by-part/history", None).await;
-        assert_eq!(h["versions"][0]["by"], json!({"agent": "antigravity", "session": "conv-9", "workspace": "btcr", "via": "meta"}));
+        assert_eq!(h["versions"][0]["by"], json!({"agent": "antigravity", "session": "conv-9", "workspace": "orders-api", "via": "meta"}));
         // Codex may send its turn metadata JSON-encoded as a string
         call(&app, "POST", "/mcp", Some(rpc(7, "kyb_task", json!({"key": "task-by-cxs", "title": "T", "body": "b"}),
             Some(json!({"x-codex-turn-metadata": "{\"thread_id\": \"thr-s\"}"}))))).await;
@@ -2806,29 +2806,29 @@ mod api_tests {
         assert_eq!(h["versions"][0]["by"]["session"], "thr-s");
         // a client with neither hook nor metadata: the X-Kyb headers on the MCP request itself
         let req = Request::builder().method("POST").uri("/mcp").header("content-type", "application/json")
-            .header("x-kyb-agent", "cursor").header("x-kyb-workspace", "landing-rs")
+            .header("x-kyb-agent", "cursor").header("x-kyb-workspace", "ingest-rs")
             .body(Body::from(rpc(8, "kyb_task", json!({"key": "task-by-hdr", "title": "T", "body": "b"}), None).to_string())).unwrap();
         assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
         let (_, h) = call(&app, "GET", "/knowledge/task-by-hdr/history", None).await;
-        assert_eq!(h["versions"][0]["by"], json!({"agent": "cursor", "workspace": "landing-rs", "via": "headers"}));
+        assert_eq!(h["versions"][0]["by"], json!({"agent": "cursor", "workspace": "ingest-rs", "via": "headers"}));
         // and those headers only fill what the call itself did not say
         let req = Request::builder().method("POST").uri("/mcp").header("content-type", "application/json")
-            .header("x-kyb-agent", "cursor").header("x-kyb-workspace", "landing-rs")
+            .header("x-kyb-agent", "cursor").header("x-kyb-workspace", "ingest-rs")
             .body(Body::from(rpc(9, "kyb_task", json!({"key": "task-by-hdr2", "title": "T", "body": "b"}), Some(json!({"antigravity.google/conversation_id": "conv-h"}))).to_string())).unwrap();
         app.clone().oneshot(req).await.unwrap();
         let (_, h) = call(&app, "GET", "/knowledge/task-by-hdr2/history", None).await;
-        assert_eq!(h["versions"][0]["by"], json!({"agent": "antigravity", "session": "conv-h", "workspace": "landing-rs", "via": "meta"}));
+        assert_eq!(h["versions"][0]["by"], json!({"agent": "antigravity", "session": "conv-h", "workspace": "ingest-rs", "via": "meta"}));
         // a session is one agent's conversation: a source naming another agent never lends its session
         call(&app, "POST", "/mcp", Some(rpc(10, "kyb_task", json!({"key": "task-by-x1", "title": "T", "body": "b", "_ctx": {"agent": "claude"}}),
             Some(json!({"x-codex-turn-metadata": {"session_id": "cx-1"}}))))).await;
         let (_, h) = call(&app, "GET", "/knowledge/task-by-x1/history", None).await;
         assert_eq!(h["versions"][0]["by"], json!({"agent": "claude", "via": "hook"}));
         let req = Request::builder().method("POST").uri("/mcp").header("content-type", "application/json")
-            .header("x-kyb-agent", "cursor").header("x-kyb-session", "cursor-1").header("x-kyb-workspace", "landing-rs")
+            .header("x-kyb-agent", "cursor").header("x-kyb-session", "cursor-1").header("x-kyb-workspace", "ingest-rs")
             .body(Body::from(rpc(11, "kyb_task", json!({"key": "task-by-x2", "title": "T", "body": "b"}), Some(json!({"claudecode/toolUseId": "toolu_9"}))).to_string())).unwrap();
         app.clone().oneshot(req).await.unwrap();
         let (_, h) = call(&app, "GET", "/knowledge/task-by-x2/history", None).await;
-        assert_eq!(h["versions"][0]["by"], json!({"agent": "claude", "workspace": "landing-rs", "via": "meta"}), "the workspace is a place and may come from the headers; cursor's session may not");
+        assert_eq!(h["versions"][0]["by"], json!({"agent": "claude", "workspace": "ingest-rs", "via": "meta"}), "the workspace is a place and may come from the headers; cursor's session may not");
         // a session with no agent attached is taken by whichever agent is then named
         call(&app, "POST", "/mcp", Some(rpc(12, "kyb_task", json!({"key": "task-by-x3", "title": "T", "body": "b", "_ctx": {"session": "s-only"}}),
             Some(json!({"claudecode/toolUseId": "toolu_10"}))))).await;
