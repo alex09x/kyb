@@ -544,6 +544,13 @@ shows every session. English like every entry: translate the owner's words, keep
 and put the date they were said in the body. To change a lesson, write the same key again; to
 drop one, `kyb rm` it with the reason. Over MCP: `kyb_add` with that key and those tags.
 
+A lesson that only exists as text in the brief is advice: an agent can skip it, and nothing
+stops it. When a hook or a check enforces a lesson, write that hook down as an entry (what it
+blocks, where it is installed, a ref to its source) and name it: `--enforced-by
+hook-no-web-merge` (MCP: `enforced_by`). Brief marks those lessons `[enforced: ...]` and counts
+the rest as advice; `kyb confident lint` reports a name that points at no entry. A rewrite that
+leaves `--enforced-by` out keeps what the lesson already names; `--enforced-by ""` clears it.
+
 **Before you ask the owner to decide anything — check.** A release, a deploy, a push, a
 deletion, a public post, a design choice: `kyb confident check` shows the lessons about such a
 step and the decisions recorded before. **If a lesson already answers your question, follow it

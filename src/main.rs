@@ -464,6 +464,11 @@ struct UpsertReq {
     tags: Vec<String>,
     #[serde(default)]
     refs: Vec<String>,
+    /// The entries describing the hook or check that enforces this lesson.
+    /// Left out, the stored ones stay: rewording a lesson must not quietly
+    /// turn an enforced rule into advice. An empty list clears them.
+    #[serde(default)]
+    enforced_by: Option<Vec<String>>,
 }
 
 /// What a route hands to [`locked_write`]: the entry to commit plus the extra
@@ -589,13 +594,18 @@ fn commit_locked(
 }
 
 async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
-    locked_write(&st, move |_| {
+    locked_write(&st, move |st| {
+        let enforced_by = r.enforced_by.unwrap_or_else(|| {
+            let stored = st.store.get(&r.key).ok().flatten();
+            stored.map(|e| e.enforced_by).unwrap_or_default()
+        });
         Ok((
             model::Entry {
                 key: r.key,
                 title: r.title,
                 tags: r.tags,
                 refs: r.refs,
+                enforced_by,
                 body: r.body,
                 ..Default::default()
             },
@@ -1325,6 +1335,9 @@ fn entry_json(e: &model::Entry, archived: bool) -> Value {
         obj.insert("detected_at".into(), json!(e.detected_at));
         obj.insert("mitigated_at".into(), json!(e.mitigated_at));
     }
+    if !e.enforced_by.is_empty() {
+        obj.insert("enforced_by".into(), json!(e.enforced_by));
+    }
     if e.is_task() {
         obj.insert("priority".into(), json!(e.priority));
         obj.insert("blocked_reason".into(), json!(e.blocked_reason));
@@ -1920,7 +1933,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 9] = [
+const CAPABILITIES: [&str; 10] = [
     "as_of",
     "brief",
     "changed_between",
@@ -1928,6 +1941,7 @@ const CAPABILITIES: [&str; 9] = [
     "confident_lint",
     "deadlines",
     "diff",
+    "enforced_by",
     "export",
     "lessons",
 ];
@@ -4258,6 +4272,7 @@ mod published_claims {
             ("confident_lint", "/confident/lint"),
             ("deadlines", "/deadlines"),
             ("diff", "/knowledge/svc/diff"),
+            ("enforced_by", "/knowledge/svc"),
             ("export", "/export"),
             ("lessons", "/brief?workspace=orders-api"),
         ];

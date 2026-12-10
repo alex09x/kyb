@@ -15,7 +15,8 @@
 //! project. A scope that names no project agents work in hides the lesson from
 //! every brief, and nothing else would say so. A retired lesson that kept its
 //! `lesson` tag is the opposite failure: withdrawn, and still shown as binding
-//! in every brief and every `confident check`.
+//! in every brief and every `confident check`. A lesson marked enforced by an
+//! entry that is not there is the third: brief calls it enforced, and nothing is.
 
 use crate::brief::{lesson_scope, LESSON_TAG};
 use crate::{model, Reply, St};
@@ -46,7 +47,21 @@ pub struct Report {
     pub unreachable: Vec<Finding>,
     /// Retired lessons still tagged `lesson`, so brief and check still show them.
     pub retired_visible: Vec<Finding>,
+    /// How many lessons name what enforces them; the rest are advice.
+    pub enforced: usize,
+    /// Lessons whose `enforced_by` names an entry that is not there: the hook
+    /// or check was never written down, or its entry was retracted. Brief
+    /// still marks such a lesson enforced, so nobody looks at it again.
+    pub enforcement_missing: Vec<Unenforced>,
     pub ok: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Unenforced {
+    pub key: String,
+    pub title: String,
+    /// The keys in `enforced_by` that name no live entry.
+    pub missing: Vec<String>,
 }
 
 /// The project a `Kyb-Workspace` trailer names: `kyb/ui` is project `kyb`.
@@ -82,12 +97,32 @@ pub fn lint(heads: &[model::Entry], workspaces: &BTreeSet<String>) -> Report {
             unreachable.push(finding(e));
         }
     }
-    let ok = unreachable.is_empty() && retired_visible.is_empty();
+    let live: BTreeSet<&str> = heads.iter().map(|e| e.key.as_str()).collect();
+    let enforced = lessons.iter().filter(|e| !e.enforced_by.is_empty()).count();
+    let enforcement_missing: Vec<Unenforced> = lessons
+        .iter()
+        .filter_map(|e| {
+            let missing: Vec<String> = e
+                .enforced_by
+                .iter()
+                .filter(|k| !live.contains(k.as_str()))
+                .cloned()
+                .collect();
+            (!missing.is_empty()).then(|| Unenforced {
+                key: e.key.clone(),
+                title: e.title.clone(),
+                missing,
+            })
+        })
+        .collect();
+    let ok = unreachable.is_empty() && retired_visible.is_empty() && enforcement_missing.is_empty();
     Report {
         workspaces: workspaces.iter().cloned().collect(),
         lessons: lessons.len(),
         unreachable,
         retired_visible,
+        enforced,
+        enforcement_missing,
         ok,
     }
 }

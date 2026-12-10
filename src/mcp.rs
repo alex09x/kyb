@@ -728,13 +728,20 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 method: "POST",
                 path: "/knowledge".into(),
                 query: Vec::new(),
-                body: Some(json!({
-                    "key": text_arg(args, "key"),
-                    "title": text_arg(args, "title"),
-                    "body": text_arg(args, "body"),
-                    "tags": list_arg(args, "tags"),
-                    "refs": list_arg(args, "refs"),
-                })),
+                body: Some({
+                    let mut body = json!({
+                        "key": text_arg(args, "key"),
+                        "title": text_arg(args, "title"),
+                        "body": text_arg(args, "body"),
+                        "tags": list_arg(args, "tags"),
+                        "refs": list_arg(args, "refs"),
+                    });
+                    // left out, the server keeps what the lesson already names
+                    if args.get("enforced_by").is_some_and(|v| !v.is_null()) {
+                        body["enforced_by"] = json!(list_arg(args, "enforced_by"));
+                    }
+                    body
+                }),
             }
         }
         "kyb_incident" => {
@@ -1081,6 +1088,9 @@ Never secrets in the body; put a pointer in refs instead. Entries are written in
                 "title": str_t,
                 "body": {"type": "string", "description": "the entry itself, markdown"},
                 "tags": list_t, "refs": list_t,
+                "enforced_by": {"type": "array", "items": {"type": "string"}, "description":
+                    "lessons only: keys of the entries describing the hook or check that \
+enforces this lesson. Left out keeps the stored ones; [] clears them"},
             }},
         }),
         json!({

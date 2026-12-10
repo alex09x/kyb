@@ -447,6 +447,7 @@ kyb — Know Your Business (our infrastructure knowledge base)
                                                     (open tasks with a due date: overdue / this week / later)
   kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--workspace W] [--json]
   kyb confident learn --key lesson-<slug> --title "<the lesson>" --scope all|here|<p,...> [--tags a,b]
+                      [--enforced-by <key,...>]   (the entries describing the hook or check enforcing it)
                                                 (what the owner taught; body on stdin, --template)
   kyb confident lessons [--workspace W | --all] [--json]   (the lessons for this project)
   kyb confident lint [--json]                       (lessons no brief shows, retired ones it still shows; exit 1 if any)
@@ -576,26 +577,33 @@ case "$cmd" in
     kyb_curl "$BASE/tags" | pretty
     ;;
   add)
-    key=""; title=""; tags=""; refs=""
+    key=""; title=""; tags=""; refs=""; enforced_by=""; enforced_set=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --key) key="$2"; shift 2 ;;
         --title) title="$2"; shift 2 ;;
         --tags) tags="$2"; shift 2 ;;
         --refs) refs="$2"; shift 2 ;;
+        --enforced-by) enforced_by="$2"; enforced_set=1; shift 2 ;;
         *) die "add: unknown flag $1" ;;
       esac
     done
     [ -n "$key" ] && [ -n "$title" ] || die "add: --key and --title are required (body comes from stdin)"
+    # an older server would drop the field without a word and keep the lesson advisory
+    [ -z "$enforced_set" ] || require_capability enforced_by "--enforced-by" "An older server would store the lesson and silently drop what enforces it."
     body="$(cat)"
     payload="$(BODY="$body" python3 -c '
 import json, os, sys
-key, title, tags, refs = sys.argv[1:5]
-print(json.dumps({
+key, title, tags, refs, enforced_by, enforced_set = sys.argv[1:7]
+req = {
     "key": key, "title": title, "body": os.environ["BODY"],
     "tags": [t.strip() for t in tags.split(",") if t.strip()],
     "refs": [r.strip() for r in refs.split(",") if r.strip()],
-}))' "$key" "$title" "$tags" "$refs")"
+}
+# left out, the server keeps what the entry already names; "" clears it
+if enforced_set:
+    req["enforced_by"] = [k.strip() for k in enforced_by.split(",") if k.strip()]
+print(json.dumps(req))' "$key" "$title" "$tags" "$refs" "$enforced_by" "$enforced_set")"
     kyb_curl -X POST "$BASE/knowledge" -H 'content-type: application/json' -d "$payload" | pretty
     ;;
   incident)
@@ -932,11 +940,19 @@ if not any(s["count"] for s in (d, inc, work, gone, changed, lessons)):
     raise SystemExit(0)
 print("KYB brief, today %s, changes since %s. Pointers only: kyb get <key> for details." % (b["today"], since))
 print("Context for your current task, not a to-do list: act on an item only if the task concerns it.")
+def enforced(r):
+    # a hook or check stops the step; an unmarked lesson is advice only you keep
+    keys = r.get("enforced_by") or []
+    return " [enforced: %s]" % ", ".join(keys) if keys else ""
+
 if lessons["count"]:
     print("LESSONS FROM THE OWNER (%d): how to work here - follow them" % lessons["count"])
+    if "enforced" in lessons:
+        print("  %d enforced by a hook or check; the other %d are advice nothing else stops you from skipping"
+              % (lessons["enforced"], lessons["count"] - lessons["enforced"]))
     for r in lessons["items"]:
         # whole: the reason a lesson gives is usually at the end of its title
-        print("  %s  %s (%s)" % (r["key"], " ".join(str(r["title"]).split()), r["scope"]))
+        print("  %s  %s (%s)%s" % (r["key"], " ".join(str(r["title"]).split()), r["scope"], enforced(r)))
     more(lessons, ": kyb confident lessons")
 if d["count"]:
     soon = d["count"] - d["overdue"]
@@ -1002,7 +1018,7 @@ if changed["count"]:
 TPL
       exit 0
     fi
-    key=""; title=""; scope=""; tags=""; refs=""
+    key=""; title=""; scope=""; tags=""; refs=""; enforced=()
     while [ $# -gt 0 ]; do
       case "$1" in
         --key) key="$2"; shift 2 ;;
@@ -1010,6 +1026,7 @@ TPL
         --scope) scope="$2"; shift 2 ;;
         --tags) tags="$2"; shift 2 ;;
         --refs) refs="$2"; shift 2 ;;
+        --enforced-by) enforced=(--enforced-by "$2"); shift 2 ;;
         *) die "confident learn: unknown flag $1" ;;
       esac
     done
@@ -1017,7 +1034,7 @@ TPL
       "confident learn: --key lesson-<slug>, --title \"<the lesson>\" and --scope all|here|<project,...> are required (body from stdin; kyb confident learn --template)"
     case "$key" in lesson-?*) ;; *) die "confident learn: the key starts with lesson- (got '$key')" ;; esac
     [ "$scope" = "here" ] && scope="$(kyb_workspace)"
-    exec "$0" add --key "$key" --title "$title" --tags "lesson,$scope${tags:+,$tags}" --refs "$refs"
+    exec "$0" add --key "$key" --title "$title" --tags "lesson,$scope${tags:+,$tags}" --refs "$refs" ${enforced[@]+"${enforced[@]}"}
     ;;
   lessons)
     workspace=""; all=""; as_json=""
@@ -1050,7 +1067,8 @@ else:
     raise SystemExit(1)
 print("%d lesson%s from the owner" % (len(rows) + more, "" if len(rows) + more == 1 else "s"))
 for r in rows:
-    print("  %s  %s (%s)" % (r["key"], r["title"], r["scope"]))
+    keys = r.get("enforced_by") or []
+    print("  %s  %s (%s)%s" % (r["key"], r["title"], r["scope"], " [enforced: %s]" % ", ".join(keys) if keys else ""))
 if more:
     print("  +%d more: kyb confident lessons --all" % more)
 '
@@ -1082,6 +1100,10 @@ else:
         print("HIDDEN   %s: no brief shows it - no all, and no tag names a project (%s)" % (f["key"], scope))
     for f in r["retired_visible"]:
         print("RETIRED  %s: still tagged lesson, so every brief and check still shows it" % f["key"])
+    for f in r.get("enforcement_missing", []):
+        print("UNENFORCED %s: enforced_by names %s, and no such entry exists" % (f["key"], ", ".join(f["missing"])))
+    if "enforced" in r:
+        print("%d of %d lessons name what enforces them; the rest are advice" % (r["enforced"], r["lessons"]))
     if r["ok"]:
         print("ok: every lesson reaches a brief, and no retired one does")
 sys.exit(0 if r["ok"] else 1)'

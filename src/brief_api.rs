@@ -242,6 +242,14 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
                 key: h.key.clone(),
                 title: h.title.clone(),
                 scope,
+                // the index does not carry it; a brief holds a few dozen lessons
+                enforced_by: st
+                    .store
+                    .get(&h.key)
+                    .ok()
+                    .flatten()
+                    .map(|e| e.enforced_by)
+                    .unwrap_or_default(),
                 at: instant(&h.committed_at),
             })
         })
@@ -257,6 +265,10 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
         }
     }
 
+    // how many of them a hook or check enforces; the rest are advice
+    let enforced = lessons.iter().filter(|l| !l.enforced_by.is_empty()).count();
+    let mut lessons = brief::section(lessons, usize::MAX);
+    lessons["enforced"] = json!(enforced);
     let body: Value = json!({
         "today": clock.today.to_string(),
         "since": since.to_rfc3339(),
@@ -265,7 +277,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
         "work": brief::section(work_rows, cap(brief::CAP_WORK)),
         "retracted": brief::section(retracted, cap(brief::CAP_RETRACTED)),
         "changed": brief::section(changed, changed_cap),
-        "lessons": brief::section(lessons, usize::MAX),
+        "lessons": lessons,
     });
     (StatusCode::OK, Json(body))
 }

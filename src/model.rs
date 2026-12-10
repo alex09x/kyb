@@ -109,6 +109,8 @@ struct Meta {
     tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    enforced_by: Vec<String>,
     #[serde(default)]
     updated_at: String,
 }
@@ -162,6 +164,11 @@ pub struct Entry {
     pub resolved_at: String,
     pub tags: Vec<String>,
     pub refs: Vec<String>,
+    /// Knowledge-only, optional: keys of the entries that describe the hook or
+    /// check enforcing this lesson. Empty means the lesson is advice an agent
+    /// can skip; brief marks which is which, and the lint reports a key here
+    /// that names no live entry.
+    pub enforced_by: Vec<String>,
     /// YYYY-MM-DD; set by the server, and only when content actually changes.
     pub updated_at: String,
     pub body: String,
@@ -206,6 +213,7 @@ impl Entry {
             resolved_at: meta.resolved_at,
             tags: meta.tags,
             refs: meta.refs,
+            enforced_by: meta.enforced_by,
             updated_at: meta.updated_at,
             body,
         })
@@ -239,6 +247,7 @@ impl Entry {
             resolved_at: self.resolved_at.clone(),
             tags: self.tags.clone(),
             refs: self.refs.clone(),
+            enforced_by: self.enforced_by.clone(),
             updated_at: self.updated_at.clone(),
         };
         let yaml = serde_yaml::to_string(&meta).expect("meta always serializes");
@@ -270,6 +279,7 @@ impl Entry {
             && self.resolved_at == other.resolved_at
             && self.tags == other.tags
             && self.refs == other.refs
+            && self.enforced_by == other.enforced_by
             && self.body.trim_end() == other.body.trim_end()
     }
 
@@ -441,6 +451,20 @@ impl Entry {
             }
         }
         self.deadline.validate(&self.kind, self.is_task())?;
+        if !self.enforced_by.is_empty() && self.kind != KIND_KNOWLEDGE {
+            bail!(
+                "enforced_by is for lessons, which are knowledge entries (kind '{}')",
+                self.kind
+            );
+        }
+        for k in &self.enforced_by {
+            if !is_valid_key(k) || *k == self.key {
+                bail!(
+                    "enforced_by must name other entries by key: the hook or check that enforces \
+                     this lesson, written down as an entry (got '{k}')"
+                );
+            }
+        }
         if let Some(hit) = find_secret(&self.body) {
             bail!("body looks like a secret ({hit}…) — store secrets as pointers in refs");
         }
@@ -479,6 +503,7 @@ impl Default for Entry {
             resolved_at: String::new(),
             tags: vec![],
             refs: vec![],
+            enforced_by: vec![],
             updated_at: String::new(),
             body: String::new(),
         }
@@ -1092,6 +1117,44 @@ mod tests {
     }
 
     #[test]
+    fn what_enforces_a_lesson_is_kept_and_must_name_other_entries() {
+        let mut e = entry();
+        let md = e.to_markdown();
+        assert!(
+            !md.contains("enforced_by"),
+            "an advisory lesson writes no field: {md}"
+        );
+        e.enforced_by = vec!["hook-no-web-merge".into(), "ci-english-only".into()];
+        let back = Entry::from_markdown(&e.to_markdown()).unwrap();
+        assert_eq!(back.enforced_by, e.enforced_by);
+        assert!(e.validate().is_ok());
+        assert!(
+            !e.same_content(&entry()),
+            "dropping enforcement is a change"
+        );
+        let (fields, _) = diff_entries(&entry(), &e);
+        assert!(fields
+            .iter()
+            .any(|f| f.field == "enforced_by" && f.to == "hook-no-web-merge, ci-english-only"));
+
+        for bad in ["Hook With Spaces", "", &e.key.clone()] {
+            let mut b = e.clone();
+            b.enforced_by = vec![bad.to_string()];
+            let err = b.validate().unwrap_err().to_string();
+            assert!(err.contains("enforced_by"), "{bad}: {err}");
+        }
+        let mut task = e.clone();
+        task.kind = KIND_TASK.into();
+        task.key = "task-x".into();
+        task.status = "open".into();
+        assert!(task
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("enforced_by is for lessons"));
+    }
+
+    #[test]
     fn body_with_dashes_survives() {
         let mut e = entry();
         e.body = "before\n---\nafter".into();
@@ -1587,6 +1650,7 @@ pub fn diff_entries(from: &Entry, to: &Entry) -> (Vec<FieldChange>, BodyDiff) {
     scalar("hosts", &join(&from.hosts), &join(&to.hosts));
     scalar("tags", &join(&from.tags), &join(&to.tags));
     scalar("refs", &join(&from.refs), &join(&to.refs));
+    scalar("enforced_by", &join(&from.enforced_by), &join(&to.enforced_by));
     scalar("knowledge", &join(&from.knowledge), &join(&to.knowledge));
     (fields, line_diff(&from.body, &to.body))
 }
