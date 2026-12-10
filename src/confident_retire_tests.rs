@@ -144,8 +144,27 @@ async fn a_retirement_that_cannot_be_right_is_refused() {
     learn(&app, "orders-api", "lesson-a", &["lesson", "all"]).await;
     learn(&app, "orders-api", "lesson-b", &["lesson", "all"]).await;
     learn(&app, "orders-api", "orders-api-hosts", &["hosts"]).await;
+    // a task tagged lesson is not a lesson: brief and lint only count knowledge
+    let task = json!({"key": "task-lesson-tagged", "title": "A task", "status": "open",
+                      "body": "b", "tags": ["lesson", "all"]});
+    assert_eq!(
+        call(&app, "POST", "/tasks", Some(task)).await.0,
+        StatusCode::OK
+    );
     let cases = [
         (json!({"key": "lesson-a"}), StatusCode::BAD_REQUEST),
+        (
+            json!({"key": "lesson-a", "into": "../README"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"key": "lesson-a", "withdrawn_by": "Bad Key"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"key": "lesson-a", "into": "task-lesson-tagged"}),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             json!({"key": "lesson-a", "into": "lesson-b", "withdrawn_by": "orders-api-hosts"}),
             StatusCode::BAD_REQUEST,

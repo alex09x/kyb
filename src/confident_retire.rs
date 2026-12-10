@@ -73,6 +73,10 @@ fn retired(st: &AppState, r: RetireReq) -> Built {
             ))
         }
     };
+    // the target is a key too: never a path to walk
+    if let Some(bad) = crate::bad_key(&target) {
+        return Err(bad);
+    }
     if target == r.key {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
@@ -104,7 +108,10 @@ fn retired(st: &AppState, r: RetireReq) -> Built {
             format!("no entry '{target}' to point to"),
         ));
     };
-    if merged && (!has(&to.tags, LESSON_TAG) || has(&to.tags, RETIRED_TAG)) {
+    let live_lesson = to.kind == model::KIND_KNOWLEDGE
+        && has(&to.tags, LESSON_TAG)
+        && !has(&to.tags, RETIRED_TAG);
+    if merged && !live_lesson {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
             format!("into must name a live lesson, and '{target}' is not one"),

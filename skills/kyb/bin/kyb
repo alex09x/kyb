@@ -1111,10 +1111,12 @@ req["into" if into else "withdrawn_by"] = into or by
 print(json.dumps(req))' "$key" "$into" "$withdrawn_by" "$why")"
         rc=0
         out="$(kyb_curl_raw -X POST "$BASE/confident/retire" -H 'content-type: application/json' -d "$payload")" || rc=$?
-        if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+        # a 4xx with no body is the router of a server without the route; unreachable (3)
+        # and a server error (2) keep their own exit codes
+        if [ "$rc" -eq 1 ] && [ -z "$out" ]; then
           die "the server at $ADDR does not know confident retire: it predates this CLI and needs an update"
         fi
-        printf '%s\n' "$out" | pretty
+        [ -n "$out" ] && printf '%s\n' "$out" | pretty
         exit "$rc"
         ;;
     esac
