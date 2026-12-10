@@ -1,0 +1,88 @@
+# kind	question	expected keys (any one counts)
+# paraphrase: shares few or no words with the entry; keyword: names a rare term in it;
+# exact: the entry's key or its whole title, which must come first
+paraphrase	where do customer purchases get stored	orders-api-architecture
+paraphrase	how do I ship a new version of the purchase service	orders-api-deploy
+paraphrase	which machines run the purchase service	orders-api-hosts,host-quill,host-basalt
+paraphrase	what happens if the main database machine dies	postgres-primary
+paraphrase	how far back can we restore the database	postgres-backups
+paraphrase	who handles https certificates	gateway-config,tls-expiry-runbook
+paraphrase	why do clients get too many requests errors	gateway-rate-limits
+paraphrase	which service keeps track of money	ledger-service
+paraphrase	how do we know our books match the bank	ledger-reconciliation
+paraphrase	what returns money to customers	refunds-worker
+paraphrase	how are emails to customers sent	mailer-service
+paraphrase	where do analysts get yesterday's sales	nightly-export,warehouse-access
+paraphrase	who gets woken up at night when something breaks	on-call-rotation,monitoring-stack
+paraphrase	what to do when a server runs out of space	disk-full-runbook
+paraphrase	can I release on a friday evening	deploy-freeze
+paraphrase	where should passwords and api keys be kept	secrets-management
+paraphrase	how do engineers log into the machines	ssh-access
+paraphrase	which machine is exposed to the internet	host-quill
+paraphrase	how to turn a feature on for some customers without a release	feature-flags
+paraphrase	how much traffic can the purchase service take	load-test-results
+paraphrase	how long do we keep logs	log-retention
+paraphrase	what we check before trusting a callback from the card company	webhook-signatures
+paraphrase	where are product prices changed	catalog-service
+paraphrase	how is the shop search kept up to date	search-service
+paraphrase	how do I release the product listing service	catalog-deploy
+paraphrase	who has to sign off before the money service is shipped	ledger-deploy
+paraphrase	is it safe to wipe the in-memory cache	redis-cache
+paraphrase	the purchase service is waiting on the database, what do I tune first	pgbouncer,load-test-results
+paraphrase	moving the database to a new major version	postgres-upgrade
+paraphrase	services cannot read their passwords after a reboot	vault-unseal
+paraphrase	how often do database passwords change	credential-rotation
+paraphrase	what happens if the jump box is down	bastion-host
+paraphrase	can I reach production servers from the office network	vpn-access
+paraphrase	where do we define when monitoring should page someone	alert-rules
+paraphrase	how do we notice the shop is unreachable from outside	uptime-checks
+paraphrase	messages pile up and nothing consumes them	queue-backlog-runbook
+paraphrase	how long are built images kept	container-registry
+paraphrase	how do we prove a backup can actually be restored	restore-drill
+paraphrase	which bucket holds what	object-store
+paraphrase	what columns do the analytics tables have	warehouse-schema
+paraphrase	what do we prepare before the busy holiday season	capacity-plan
+paraphrase	why does an updated product photo still show the old picture	cdn
+paraphrase	why can a partner's web page not call our api directly	cors-policy
+paraphrase	what went wrong the time checkout went down because of https	postmortem-cert-expiry
+paraphrase	why were refunds not processed for hours	postmortem-queue-stall
+paraphrase	where can I try a change before it reaches customers	staging-environment
+paraphrase	how do I run the whole system on my laptop	local-dev-setup
+paraphrase	a customer wants their account erased	customer-data-deletion
+paraphrase	where do staff issue a refund	admin-screen
+paraphrase	what time zone do scheduled jobs use	cron-conventions
+paraphrase	where do we tell customers about an outage	status-page
+paraphrase	when do we delete an old toggle from the code	flag-cleanup
+paraphrase	who changed the price of a product	price-change-audit
+paraphrase	what happens to a photo after staff upload it	image-pipeline
+paraphrase	how do outside companies connect to us	partner-api
+keyword	pgBackRest retention	postgres-backups
+keyword	Caddyfile	gateway-config,gateway-rate-limits
+keyword	dead-letter queue	refunds-worker
+keyword	RabbitMQ management port	message-queue
+keyword	Parquet	nightly-export
+keyword	Alertmanager	monitoring-stack
+keyword	Hugo	static-site
+keyword	OpenSearch reindex	search-service
+keyword	pg_ctl promote	postgres-primary
+keyword	Loki	log-retention
+keyword	PgBouncer transaction mode	pgbouncer
+keyword	logical replication	postgres-upgrade
+keyword	key holders	vault-unseal
+keyword	make dev	local-dev-setup
+keyword	fernhill-assets	image-pipeline,object-store
+keyword	poison message	queue-backlog-runbook
+exact	orders-api-hosts	orders-api-hosts
+exact	postgres-backups	postgres-backups
+exact	gateway-config	gateway-config
+exact	Runbook: a disk is filling up	disk-full-runbook
+exact	Secrets live in the vault, never in the repo	secrets-management
+exact	host-tamarack	host-tamarack
+exact	Ledger: the double-entry accounting service	ledger-service
+exact	mailer-templates	mailer-templates
+exact	pgbouncer	pgbouncer
+exact	Runbook: a queue keeps growing	queue-backlog-runbook
+exact	staging-environment	staging-environment
+exact	Postmortem: refunds stuck for six hours behind one bad message	postmortem-queue-stall
+exact	cdn	cdn
+exact	The bastion is a small VM that only forwards SSH	bastion-host

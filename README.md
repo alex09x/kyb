@@ -523,28 +523,43 @@ method, path, query, status, duration.
 
 ## Search quality
 
-`scripts/eval-search.sh [addr] [--lexical]` measures retrieval: paraphrase questions that
-share few or no tokens with the entries they should land on, scored top-1 / top-3.
+`scripts/eval-search.sh` scores search on a base committed to this repository, so anyone can
+rerun it. `eval/search/base.jsonl` holds 70 notes of an invented company, with deploy notes,
+runbooks and hosts that are easy to confuse, and `eval/search/questions.tsv` holds 85
+questions with the keys that answer them: 55 paraphrases that share few words with their
+entry, 16 that name a rare term from it, and 14 that are an entry's key or whole title. The
+script needs the model (`KYB_MODEL`, `./model` by default) and prints top-1 (the right entry
+comes first) and recall@5 (it is among the first five).
 
-Measured 2026-09-22 against a 643-entry base, e5-small int8, round trip over LAN:
+Measured 2026-12-09 with the pinned multilingual-e5-small int8, each cell top-1 / recall@5:
 
-| setup | top-1 | top-3 | latency |
-|---|:---:|:---:|:---:|
-| lexical only | 1/14 | 2/14 | ~7 ms |
-| **+ e5-small int8** (118 MB, shipped) | **3/14** | **4/14** | ~9 ms |
+| search | paraphrase | keyword | exact | all 85 |
+|---|:---:|:---:|:---:|:---:|
+| lexical only (BM25) | 25 / 34 | 11 / 16 | 14 / 14 | 50 / 64 |
+| vector only | 32 / 47 | 12 / 16 | 11 / 14 | 55 / 77 |
+| fused, as shipped | 36 / 46 | 14 / 16 | 14 / 14 | 64 / 76 |
 
-Read the absolute numbers with care and the comparison as the point. **The fourteen
-questions that ship in the script are examples written against a different base** — three
-of the keys they expect do not exist in the base measured above, so those cases cannot be
-hit by either mode and the ceiling is well under 14/14. What the run does establish, on
-identical cases against an identical base, is that the vector side roughly doubles the hit
-rate over BM25 alone.
+The fusion constants come from the sweep the script prints. With the vector list weighted 0.8
+against BM25, the right entry came first more often than at 0.4 to 0.7 for every rank constant
+from 10 up, and k=10 scored best: 64 first, against 61 at the usual k=60. Rank constants from
+10 to 60 differ by three questions or fewer, so here the weight matters more than k. The
+server used k=60 and weight 0.6 before this evaluation, which scores 58 / 75.
 
-Replace `CASES` in the script with questions and keys from your own base before drawing any
-conclusion about your own setup. An earlier edition of this table reported 9/14 and 12/14
-for the hybrid row; those numbers came from the base the example questions were written
-for and do not reproduce elsewhere, which is exactly the trap this paragraph exists to
-flag.
+A query equal to an entry's key or whole title puts that entry first. The fused search already
+did that for all 14 such questions on this base; the rule is for a base where another entry
+repeats the key often enough to outscore it on words, and a test covers that case.
+
+e5-small-v2, an English-only model of the same size, does no better: 56 / 76 alone and 55 / 75
+fused at the old constants, against 55 / 77 and 58 / 75 for multilingual-e5-small, and 60
+first at its best constants against 64. KYB keeps multilingual-e5-small, although the
+English-only model is a third of the size (34 MB against 118 MB).
+
+The CI job that downloads the model runs the evaluation and fails when the shipped search
+drops below 61 first or 74 in the top five.
+
+`scripts/eval-search.sh --server ADDR QUESTIONS.tsv` asks your own questions, in the same TSV
+format, of a running server and scores lexical against hybrid search. Numbers from one base
+say little about another, so score your own before drawing conclusions about it.
 
 e5-small ships in the Docker image (`MODEL_REPO` build arg to swap). Without a model on
 disk the service degrades to lexical-only by design.

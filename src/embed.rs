@@ -513,6 +513,15 @@ impl Semantic {
     }
 }
 
+/// The rank constant of reciprocal rank fusion. Chosen on the committed
+/// evaluation in eval/search (scripts/eval-search.sh) rather than taken from
+/// the literature's default of 60: k=10 put the right entry first most often
+/// there, though k from 10 to 60 differ by a few questions only.
+pub const RRF_K: f64 = 10.0;
+/// How much the vector list counts against the lexical one in the fusion. On
+/// the same evaluation 0.8 beat 0.4 to 0.7 at every k from 10 up.
+pub const SEMANTIC_WEIGHT: f64 = 0.8;
+
 /// Reciprocal rank fusion across two candidate lists that need not agree on
 /// membership: a key present in only one list still scores from that list.
 /// This is what lets a semantic-only hit enter results that lexical search
@@ -521,14 +530,14 @@ pub fn fuse_lists(
     lexical: &[String],
     semantic: &[(String, f32)],
     semantic_weight: f64,
+    k: f64,
 ) -> Vec<String> {
-    const K: f64 = 60.0;
     let mut scores: std::collections::HashMap<&str, f64> = std::collections::HashMap::new();
     for (i, key) in lexical.iter().enumerate() {
-        *scores.entry(key.as_str()).or_default() += (1.0 - semantic_weight) / (K + (i + 1) as f64);
+        *scores.entry(key.as_str()).or_default() += (1.0 - semantic_weight) / (k + (i + 1) as f64);
     }
     for (i, (key, _)) in semantic.iter().enumerate() {
-        *scores.entry(key.as_str()).or_default() += semantic_weight / (K + (i + 1) as f64);
+        *scores.entry(key.as_str()).or_default() += semantic_weight / (k + (i + 1) as f64);
     }
     let mut keys: Vec<(&str, f64)> = scores.into_iter().collect();
     keys.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
@@ -546,7 +555,8 @@ mod tests {
     #[test]
     fn fusion_admits_semantic_only_candidates() {
         // "c" was never found lexically; semantics rank it first
-        let order = fuse_lists(&keys(&["a", "b"]), &[("c".into(), 0.9), ("a".into(), 0.4)], 0.6);
+        let semantic = [("c".into(), 0.9), ("a".into(), 0.4)];
+        let order = fuse_lists(&keys(&["a", "b"]), &semantic, SEMANTIC_WEIGHT, RRF_K);
         assert!(order.contains(&"c".to_string()), "semantic-only hit must enter results");
         assert_eq!(order[0], "a", "agreed-on hit outranks a single-list hit");
         assert!(order.iter().position(|k| k == "c") < order.iter().position(|k| k == "b"));
@@ -555,13 +565,15 @@ mod tests {
     #[test]
     fn fusion_keeps_lexical_only_hits() {
         // an exact lexical match the model does not rate must survive
-        let order = fuse_lists(&keys(&["exact"]), &[("other".into(), 0.8)], 0.6);
+        let semantic = [("other".into(), 0.8)];
+        let order = fuse_lists(&keys(&["exact"]), &semantic, SEMANTIC_WEIGHT, RRF_K);
         assert!(order.contains(&"exact".to_string()));
     }
 
     #[test]
     fn fusion_without_semantics_preserves_lexical_order() {
-        assert_eq!(fuse_lists(&keys(&["a", "b", "c"]), &[], 0.6), keys(&["a", "b", "c"]));
+        let order = fuse_lists(&keys(&["a", "b", "c"]), &[], SEMANTIC_WEIGHT, RRF_K);
+        assert_eq!(order, keys(&["a", "b", "c"]));
     }
 
     /// A recorded vector for a fixed string, compared on every run.
