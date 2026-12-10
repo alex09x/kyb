@@ -18,7 +18,7 @@ truth that survives between sessions and across machines.
 
 [![crates.io](https://img.shields.io/crates/v/knowyourbusiness?color=00b3c4&labelColor=1a1d24)](https://crates.io/crates/knowyourbusiness)
 [![license](https://img.shields.io/badge/license-MIT-00b3c4?labelColor=1a1d24)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-421_cases-2ea043?labelColor=1a1d24)](#stack--tests)
+[![tests](https://img.shields.io/badge/tests-547_cases-2ea043?labelColor=1a1d24)](#stack--tests)
 [![build](https://img.shields.io/badge/build-passing-2ea043?labelColor=1a1d24)](#stack--tests)
 [![rust](https://img.shields.io/badge/rust-edition_2021-dea584?labelColor=1a1d24)](Cargo.toml)
 [![search](https://img.shields.io/badge/search-hybrid_·_~6ms-00b3c4?labelColor=1a1d24)](#search-quality)
@@ -214,7 +214,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.3.4 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.4.0 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io: the kyb-server binary only, lexical search until KYB_MODEL is set
 cargo install knowyourbusiness --locked && kyb-server
@@ -577,7 +577,7 @@ Rust: **axum** + **tantivy 0.22** + **git2** + **ort** (ONNX Runtime). A single 
 (Tantivy allows one `IndexWriter` and git commits are sequential anyway); reads are lock-free.
 
 ```bash
-mitts test -c     # 463 cases, each in its own process
+mitts test -c     # 547 cases, each in its own process
 ```
 
 Builds and tests go through [Mitts](https://github.com/alex09x/mitts), in CI and in the Docker image;
