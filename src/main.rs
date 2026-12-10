@@ -596,7 +596,10 @@ fn commit_locked(
 async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
     locked_write(&st, move |st| {
         let enforced_by = r.enforced_by.unwrap_or_else(|| {
-            let stored = st.store.get(&r.key).ok().flatten();
+            // an invalid key is refused by validate; it must not reach the disk first
+            let stored = model::is_valid_key(&r.key)
+                .then(|| st.store.get(&r.key).ok().flatten())
+                .flatten();
             stored.map(|e| e.enforced_by).unwrap_or_default()
         });
         Ok((
