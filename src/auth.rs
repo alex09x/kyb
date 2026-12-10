@@ -776,7 +776,8 @@ mod tests {
         }
         let reachable = [
             "0.0.0.0:9310",
-            "192.168.7.20:9310",
+            // a documentation address (RFC 5737) standing in for a LAN one
+            "198.51.100.20:9310",
             "[::]:9310",
             "kyb.internal:9310",
         ];
