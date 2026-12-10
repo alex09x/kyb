@@ -306,7 +306,8 @@ def run(base, headed, coverage=None):
         # Records the test invents (made-up keys and shas) have nothing on the server. A 404 for
         # exactly such a path is the test's own doing; any other status on it, or a 404 anywhere
         # else, is reported like every other error.
-        synthetic = ("e" * 40, "f" * 40, "a" * 40, "/knowledge/k-two-authors", "/knowledge/bare-incident", "/knowledge/inc-nodate", "/knowledge/g-plain", "/knowledge/nh", "/knowledge/k-anon", "/knowledge/k-mail")
+        synthetic = ("e" * 40, "f" * 40, "a" * 40, "/knowledge/k-two-authors", "/knowledge/bare-incident", "/knowledge/inc-nodate", "/knowledge/g-plain", "/knowledge/nh", "/knowledge/k-anon", "/knowledge/k-mail",
+                     "/knowledge/vrf-synthetic-")
         expected_404 = set()
         page.on("response", lambda r: expected_404.add(r.url) if r.status == 404 and any(x in r.url for x in synthetic) else None)
         # The ledger check invents an event for key k1 at sha s2; a diff fetch the ledger's observer
@@ -995,6 +996,44 @@ def run(base, headed, coverage=None):
         check("a resolved incident without a check gets no such callout but shows its resolution", "No detection" not in cal["resolved"] and cal["resolvedCallout"] == ["Resolved", "r"], cal["resolved"][:200])
         check("an incident with a check shows it with a Copy button and names its hosts", "Is it still happening? true" in cal["det"] and cal["copy"] == ["Copy"] and "h1, h2" in cal["det"], cal["det"][:200])
         check("a blocked task shows the reason in a callout; Unblock sits with the other actions in the header", cal["blockedCallout"] == ["Blocked", "vendor"] and cal["unblock"] == [] and cal["headUnblock"] and cal["mailOnly"] and cal["pills"] == ["crit", "amber", "amber", "crit", "amber", "", "ok"] and cal["unknown"] == "", cal)
+
+        # A receipt of `kyb verify`: every state the card can be in, with and without who checked and how
+        vrf = ev("""(() => { const out = {}; const now = new Date().toISOString();
+          const txt = () => document.getElementById('detailView').textContent.replace(/\\s+/g, ' ');
+          const pills = () => [...document.querySelectorAll('.dh-pills .pill')].map(p => p.textContent.trim());
+          const callout = () => [...document.querySelectorAll('#detailView .callout')].map(c => c.textContent.replace(/\\s+/g, ' ').trim());
+          const show = (key, verification) => { renderDetailView({key: 'vrf-synthetic-' + key, kind: 'knowledge', title: 'V', verification}, []); return {pills: pills(), text: txt(), callout: callout()}; };
+          out.ok = show('ok', {status: 'verified', how: 'curl -sf host/healthz answered ok', at: now, actor: 'Vera Check <vera@example.com>'});
+          out.okTitle = document.querySelector('.dh-pills .pill.ok').title;
+          out.anon = show('anon', {status: 'verified', at: now});
+          out.stale = show('stale', {status: 'stale', how: 'ran the restore', at: now});
+          out.staleBare = show('stale-bare', {status: 'stale', at: now});
+          out.unchecked = show('unchecked', {status: 'unchecked'});
+          out.none = show('none', undefined);
+          return out; })()""")
+        check("a verified entry carries a verified pill that says how, and when and by whom it was checked",
+              vrf["ok"]["pills"] == ["knowledge", "verified"] and vrf["okTitle"] == "curl -sf host/healthz answered ok" and "checked " in vrf["ok"]["text"] and "by Vera Check" in vrf["ok"]["text"] and vrf["ok"]["callout"] == [], vrf["ok"])
+        check("a receipt without a name or a method names nobody and prints no 'undefined'",
+              vrf["anon"]["pills"] == ["knowledge", "verified"] and " by " not in vrf["anon"]["text"].split("checked", 1)[-1][:40] and "undefined" not in vrf["anon"]["text"] + vrf["staleBare"]["text"], vrf["anon"]["text"][:300])
+        check("a stale receipt says the check predates the last change and how to check again",
+              vrf["stale"]["pills"] == ["knowledge", "check stale"] and len(vrf["stale"]["callout"]) == 1 and "Checked before the last change" in vrf["stale"]["callout"][0]
+              and "ran the restore" in vrf["stale"]["callout"][0] and "kyb verify vrf-synthetic-stale" in vrf["stale"]["callout"][0], vrf["stale"])
+        check("an unchecked entry says so; an answer without the field shows no pill",
+              vrf["unchecked"]["pills"] == ["knowledge", "unchecked"] and vrf["none"]["pills"] == ["knowledge"] and "checked" not in vrf["none"]["text"], (vrf["unchecked"], vrf["none"]))
+        # the same through the server: a receipt, then a change to the entry makes it stale
+        VK = f"verify-ui-{stamp}"
+        s, _ = api(base, "POST", "/knowledge", {"key": VK, "title": "Checked runbook", "body": "Restart the worker.", "tags": ["ops"]})
+        s2, r = api(base, "POST", "/verify", {"key": VK, "how": "restarted the worker on staging, it came back"})
+        check("a receipt is accepted for the head version", s == 200 and s2 == 200, (s, s2, r))
+        ev(f"selectEntry('{VK}')")
+        page.wait_for_function(f"App.selectedKey === '{VK}' && [...document.querySelectorAll('.dh-pills .pill')].some(p => p.textContent.trim() === 'verified')", timeout=8000)
+        check("the card of a just-verified entry shows it verified", "checked " in ev("document.querySelector('.dh-words').textContent"))
+        s, _ = api(base, "POST", "/knowledge", {"key": VK, "title": "Checked runbook", "body": "Restart the worker, then drain the queue.", "tags": ["ops"]})
+        # the change came from another client, not this page: forget the card this page cached
+        ev(f"App.detailCache.delete('{VK}'); selectEntry('{VK}')")
+        page.wait_for_function(f"App.selectedKey === '{VK}' && [...document.querySelectorAll('.dh-pills .pill')].some(p => p.textContent.trim() === 'check stale')", timeout=8000)
+        check("after the entry changes the card says the check is stale and how to redo it",
+              s == 200 and f"kyb verify {VK}" in ev("[...document.querySelectorAll('#detailView .callout')].map(c => c.textContent).join(' ')"))
         ev(f"selectEntry('{N}')")
         page.wait_for_function(f"App.selectedKey === '{N}' && document.getElementById('verList') !== null", timeout=5000)
 
