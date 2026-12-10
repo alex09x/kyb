@@ -242,6 +242,22 @@ kyb export --out kyb.jsonl        # the whole base as of one commit, active + ar
 
 What moved where: `kyb query "old term" --history` → take the hit's `sha` → `kyb get <key> --at <sha>`.
 
+### Checked against the real system
+
+When you checked an entry against the system it describes (ran the command, read the config
+or the commit), record it with how:
+
+```bash
+kyb verify orders-api-hosts --how "curl -s orders-a:8080/health and orders-b: both ok" --sha <sha from kyb get>
+kyb verify orders-api-hosts --status    # verified | stale | unchecked
+```
+
+The receipt names the version you checked. `kyb get`, `kyb query` and the brief's changed list
+show `verified` while the entry is still that version, and `stale` once someone changes it: a
+stale check says nothing about the current text. `--how` is required and in English; `--sha`
+(the `verification.sha` that `kyb get` shows) makes the server refuse if the entry changed after
+you read it. Over MCP: `kyb_verify`. Only after a real check, never from memory.
+
 ---
 
 ## 7. Incident reports

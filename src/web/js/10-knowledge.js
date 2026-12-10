@@ -222,12 +222,21 @@
       }
 
       const changed = lastVer && lastVer.author && lastVer.author !== creator ? ` · last changed by ${who(lastVer.author)}` : '';
+      // a receipt vouches for the version it names: once the entry changes, the check is stale
+      const ver = e.verification || null;
+      const verPill = !ver ? ''
+        : ver.status === 'verified' ? `<span class="pill ok" title="${escapeHtml(ver.how || '')}">verified</span>`
+        : ver.status === 'stale' ? '<span class="pill amber">check stale</span>'
+        : '<span class="pill">unchecked</span>';
+      const verWords = ver && ver.status === 'verified' ? ` · checked ${timeAgo(ver.at)}${ver.actor ? ` by ${who(ver.actor)}` : ''}` : '';
+      const verCallout = ver && ver.status === 'stale'
+        ? `<div class="callout"><b>Checked before the last change</b><span>${escapeHtml(ver.how || '')} <span class="muted">· ${timeAgo(ver.at)}</span>. The entry has changed since: check it again, then <code>kyb verify ${escapeHtml(e.key)}</code>.</span></div>` : '';
       return {
         hero: '',
-        pills: `<span class="pill">${escapeHtml(e.kind)}</span>`,
-        words: `Written ${when}${by}${changed}${(e.refs && e.refs.length) ? ` · refs: ${e.refs.map(r => `<span class="mono">${escapeHtml(r)}</span>`).join(', ')}` : ''}${versions}`,
+        pills: `<span class="pill">${escapeHtml(e.kind)}</span>${verPill}`,
+        words: `Written ${when}${by}${changed}${verWords}${(e.refs && e.refs.length) ? ` · refs: ${e.refs.map(r => `<span class="mono">${escapeHtml(r)}</span>`).join(', ')}` : ''}${versions}`,
         acts: '',
-        body: '',
+        body: verCallout,
       };
     }
 

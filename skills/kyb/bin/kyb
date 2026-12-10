@@ -443,6 +443,9 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb tags                                          (which topics the base covers)
   kyb add --key <slug> --title "..." [--tags a,b] [--refs r1,r2]   (body on stdin)
   kyb get <key> [--at <sha>]
+  kyb verify <key> --how "<command and result, commit or file read>" [--sha <version checked>]
+                                                    (a receipt for this version; it reads stale once the entry changes)
+  kyb verify <key> --status                         (verified | stale | unchecked)
   kyb deadlines [--within 30d] [--overdue] [--hard] [--tag a,b] [--assignee A] [--json]
                                                     (open tasks with a due date: overdue / this week / later)
   kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--workspace W] [--json]
@@ -977,7 +980,9 @@ if gone["count"]:
 if changed["count"]:
     print("RECENTLY CHANGED (%d)" % changed["count"])
     for r in changed["items"]:
-        print("  %s  %s (%s%s)" % (r["key"], short(r["title"]), r["at"][:10], ", " + who(r) if who(r) else ""))
+        # a check made before this change no longer vouches for it
+        mark = " [check is stale]" if r.get("verification") == "stale" else ""
+        print("  %s  %s (%s%s)%s" % (r["key"], short(r["title"]), r["at"][:10], ", " + who(r) if who(r) else "", mark))
     more(changed, ": kyb brief --limit N")
 '
     ;;
@@ -1333,6 +1338,33 @@ PY
     ;;
   reindex)
     kyb_curl -X POST "$BASE/reindex" | pretty
+    ;;
+  verify)
+    key="${1:-}"; { [ -n "$key" ] && [ "${key#-}" = "$key" ]; } || die "verify: the key of the entry you checked comes first"
+    shift
+    how=""; sha=""; status_only=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --how) how="$2"; shift 2 ;;
+        --sha) sha="$2"; shift 2 ;;
+        --status) status_only=1; shift ;;
+        *) die "verify: unknown flag $1" ;;
+      esac
+    done
+    require_capability verify "kyb verify" "An older server keeps no receipts and would answer 404."
+    if [ -n "$status_only" ]; then
+      kyb_curl "$BASE/knowledge/$(urlenc "$key")/verification" | pretty
+      exit 0
+    fi
+    [ -n "$(printf '%s' "$how" | tr -d '[:space:]')" ] || die "verify: --how \"<the command you ran and what it returned, or the commit or file you read>\" is required"
+    payload="$(python3 -c '
+import json, sys
+key, how, sha = sys.argv[1:4]
+req = {"key": key, "how": how}
+if sha:
+    req["sha"] = sha
+print(json.dumps(req))' "$key" "$how" "$sha")"
+    kyb_curl -X POST "$BASE/verify" -H 'content-type: application/json' -d "$payload" | pretty
     ;;
   health)
     kyb_curl "$BASE/healthz" | pretty

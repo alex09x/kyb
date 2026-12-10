@@ -169,6 +169,10 @@ pub struct ChangeRow {
     pub author: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<crate::auth::By>,
+    /// `verified`, `stale` or `unchecked`: whether a check of the entry still
+    /// holds after this change. Set on the rows shown; a retraction has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<String>,
 }
 
 /// Newest first.

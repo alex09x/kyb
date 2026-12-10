@@ -520,6 +520,12 @@ pub fn find_secret(text: &str) -> Option<String> {
         .find_map(|re| re.find(text).map(|m| m.as_str().chars().take(20).collect()))
 }
 
+/// The first non-English word of `text` outside its code (fenced blocks and
+/// backtick spans), by the rule entries are written under.
+pub fn non_english_prose(text: &str) -> Option<String> {
+    non_english(&prose(text))
+}
+
 /// The first word written in a script other than Latin, if any. Latin letters
 /// with accents (a name like `Müller`, a word like `café`), Latin sub- and
 /// superscripts, ligatures and the Latin-1 signs `ª µ º` pass; Cyrillic,

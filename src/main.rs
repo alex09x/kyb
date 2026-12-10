@@ -26,6 +26,7 @@ mod links;
 mod mcp;
 mod model;
 mod store;
+mod verify;
 mod web;
 #[cfg(test)]
 mod tag_regressions;
@@ -345,6 +346,8 @@ fn api_router(state: Arc<AppState>) -> Router {
         .route("/knowledge/{key}/history", get(history))
         .route("/knowledge/{key}/diff", get(diff))
         .route("/knowledge/{key}/related", get(related))
+        .route("/knowledge/{key}/verification", get(verify::get_one))
+        .route("/verify", post(verify::handler))
         .route("/places", get(places))
         .route("/impact", get(impact))
         .route("/incidents", get(list_incidents).layer(deadlines()).post(upsert_incident))
@@ -1358,7 +1361,14 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
     };
     match res {
         Err(e) => err500(e),
-        Ok(Some(e)) => (StatusCode::OK, Json(entry_json(&e, false))),
+        Ok(Some(e)) => {
+            let mut out = entry_json(&e, false);
+            // a read of the past is not what a receipt speaks about
+            if q.at.is_none() {
+                out["verification"] = verify::current(&st, &key);
+            }
+            (StatusCode::OK, Json(out))
+        }
         Ok(None) if q.at.is_none() => {
             // not in the tree — an archived incident/task is still readable
             // from history; deleted knowledge stays a 404 (retraction)
@@ -1723,6 +1733,16 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     }
     hits.truncate(limit);
     let count = hits.len();
+    let mut hits = json!(hits);
+    // the current version of an entry says whether its check still holds
+    for h in hits.as_array_mut().into_iter().flatten() {
+        if h["is_head"] == true {
+            let key = h["key"].as_str().unwrap_or_default().to_string();
+            let sha = h["sha"].as_str().unwrap_or_default().to_string();
+            h["verification"] =
+                verify::status(verify::receipt(&st, &key).as_ref(), &sha)["status"].clone();
+        }
+    }
     (StatusCode::OK, Json(json!({"count": count, "semantic": semantic_used, "hits": hits})))
 }
 
@@ -1920,7 +1940,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 9] = [
+const CAPABILITIES: [&str; 10] = [
     "as_of",
     "brief",
     "changed_between",
@@ -1930,6 +1950,7 @@ const CAPABILITIES: [&str; 9] = [
     "diff",
     "export",
     "lessons",
+    "verify",
 ];
 
 async fn healthz(State(st): St) -> Reply {
@@ -4260,6 +4281,7 @@ mod published_claims {
             ("diff", "/knowledge/svc/diff"),
             ("export", "/export"),
             ("lessons", "/brief?workspace=orders-api"),
+            ("verify", "/knowledge/svc/verification"),
         ];
         assert_eq!(probes.len(), super::CAPABILITIES.len(), "a capability was added without a probe");
 
