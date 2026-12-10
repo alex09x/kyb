@@ -728,14 +728,21 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 method: "POST",
                 path: "/knowledge".into(),
                 query: Vec::new(),
-                body: Some(json!({
-                    "key": text_arg(args, "key"),
-                    "title": text_arg(args, "title"),
-                    "body": text_arg(args, "body"),
-                    "tags": list_arg(args, "tags"),
-                    "refs": list_arg(args, "refs"),
-                    "base": text_arg(args, "base"),
-                })),
+                body: Some({
+                    let mut body = json!({
+                        "key": text_arg(args, "key"),
+                        "title": text_arg(args, "title"),
+                        "body": text_arg(args, "body"),
+                        "tags": list_arg(args, "tags"),
+                        "refs": list_arg(args, "refs"),
+                        "base": text_arg(args, "base"),
+                    });
+                    // left out, the server keeps what the lesson already names
+                    if args.get("enforced_by").is_some_and(|v| !v.is_null()) {
+                        body["enforced_by"] = json!(list_arg(args, "enforced_by"));
+                    }
+                    body
+                }),
             }
         }
         "kyb_incident" => {
@@ -1086,6 +1093,9 @@ Never secrets in the body; put a pointer in refs instead. Entries are written in
 or your last write to this key). The write is then refused if someone changed the entry since, and \
 the answer shows the newest sha and what moved, so you can merge instead of overwriting. Leave it \
 out to create an entry."},
+                "enforced_by": {"type": "array", "items": {"type": "string"}, "description":
+                    "lessons only: keys of the entries describing the hook or check that \
+enforces this lesson. Left out keeps the stored ones; [] clears them"},
             }},
         }),
         json!({

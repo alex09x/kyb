@@ -184,6 +184,9 @@ pub struct LessonRow {
     pub title: String,
     /// `all`, or the project names among its tags.
     pub scope: String,
+    /// The entries describing the hook or check that enforces it; empty means
+    /// the lesson is advice, which an agent can skip without anything stopping it.
+    pub enforced_by: Vec<String>,
     /// When the lesson was last written; it orders the rows and is not shown.
     #[serde(skip)]
     pub at: Option<DateTime<Utc>>,

@@ -122,7 +122,7 @@ fn age_is_whole_days_and_never_negative() {
 }
 
 fn lesson(key: &str, scope: &str, at: Option<DateTime<Utc>>) -> LessonRow {
-    LessonRow { key: key.into(), title: format!("Title of {key}"), scope: scope.into(), at }
+    LessonRow { key: key.into(), title: format!("Title of {key}"), scope: scope.into(), enforced_by: vec![], at }
 }
 
 #[test]

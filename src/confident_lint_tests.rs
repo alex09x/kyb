@@ -112,6 +112,59 @@ async fn a_clean_base_lints_ok() {
     );
 }
 
+/// A lesson names what enforces it; brief says which lessons are enforced, a
+/// rewording keeps the enforcement, and the lint finds one whose hook is gone.
+#[tokio::test]
+async fn brief_and_lint_tell_enforced_lessons_from_advice() {
+    let (app, _data, _idx) = app_with_tmp();
+    let add = |body: Value| call(&app, "POST", "/knowledge", Some(body));
+    let hook = json!({"key": "hook-no-web-merge", "title": "A hook refuses gh pr merge",
+                      "body": "Installed in the agents' settings; blocks the command.", "tags": ["hooks"]});
+    assert_eq!(add(hook).await.0, StatusCode::OK);
+    let lesson = |body: &str, enforced: Option<Value>| {
+        let mut v = json!({"key": "lesson-merge-locally", "title": "Merge pull requests locally",
+                           "body": body, "tags": ["lesson", "all"]});
+        if let Some(e) = enforced {
+            v["enforced_by"] = e;
+        }
+        v
+    };
+    let enforced = json!(["hook-no-web-merge", "check-merge-author"]);
+    let (st, v) = add(lesson("Never with the web button.", Some(enforced.clone()))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    learn(&app, "orders-api", "lesson-advice", &["lesson", "all"]).await;
+
+    let (_, brief) = call(&app, "GET", "/brief?workspace=orders-api", None).await;
+    let rows = brief["lessons"]["items"].as_array().unwrap();
+    let of = |k: &str| rows.iter().find(|r| r["key"] == k).unwrap()["enforced_by"].clone();
+    assert_eq!(of("lesson-merge-locally"), enforced, "{brief}");
+    assert_eq!(of("lesson-advice"), json!([]));
+    assert_eq!(brief["lessons"]["enforced"], 1);
+
+    // a rewording that does not name enforcement keeps it; [] clears it
+    add(lesson("Never with the web button or gh pr merge.", None)).await;
+    let (_, e) = call(&app, "GET", "/knowledge/lesson-merge-locally", None).await;
+    assert_eq!(e["enforced_by"], enforced, "{e}");
+
+    // one of the two was never written down
+    let (_, v) = call(&app, "GET", "/confident/lint", None).await;
+    assert_eq!(v["enforced"], 1);
+    let missing = &v["enforcement_missing"];
+    assert_eq!(missing[0]["key"], "lesson-merge-locally", "{v}");
+    assert_eq!(missing[0]["missing"], json!(["check-merge-author"]));
+    assert_eq!(v["ok"], false);
+
+    add(lesson("Never with the web button.", Some(json!([])))).await;
+    let (_, e) = call(&app, "GET", "/knowledge/lesson-merge-locally", None).await;
+    assert!(e.get("enforced_by").is_none(), "{e}");
+    let (_, v) = call(&app, "GET", "/confident/lint", None).await;
+    assert_eq!(
+        (v["enforced"].clone(), v["ok"].clone()),
+        (json!(0), json!(true)),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_workspace_names_its_project_by_the_first_part() {
     assert_eq!(project_of("kyb/ui").as_deref(), Some("kyb"));
