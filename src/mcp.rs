@@ -86,7 +86,7 @@ a step and earlier decisions - if a lesson already answers, act and report inste
 /// Deliberately not exposed: `rm` and `reindex`. Retracting an entry and
 /// rebuilding the index should not be something an agent reaches for mid-thought,
 /// and both stay one CLI command away for a person who means it.
-const WRITE_TOOLS: [&str; 9] = [
+const WRITE_TOOLS: [&str; 10] = [
     "kyb_add",
     "kyb_incident",
     "kyb_resolve",
@@ -96,6 +96,7 @@ const WRITE_TOOLS: [&str; 9] = [
     "kyb_confident_ask",
     "kyb_confident_decided",
     "kyb_confident_outcome",
+    "kyb_verify",
 ];
 
 pub struct McpState {
@@ -842,6 +843,19 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 })),
             }
         }
+        "kyb_verify" => {
+            require(args, &["key", "how"])?;
+            let mut body = json!({"key": text_arg(args, "key"), "how": text_arg(args, "how")});
+            if let Some(sha) = text_arg(args, "sha") {
+                body["sha"] = json!(sha);
+            }
+            Call {
+                method: "POST",
+                path: "/verify".into(),
+                query: Vec::new(),
+                body: Some(body),
+            }
+        }
         other => return Err(format!("no such tool: {other}")),
     };
     Ok(call)
@@ -1190,6 +1204,20 @@ working set and stays searchable.",
                 "status": {"type": "string", "enum": ["done", "dropped"]},
             }},
         }),
+        json!({
+            "name": "kyb_verify",
+            "description": "Record that you checked an entry against the real system, and how. \
+The receipt names the version you checked: the entry reads as verified until someone changes it, \
+then as stale. Only after a real check - a command run, a config or commit read - never from \
+memory.",
+            "inputSchema": {"type": "object", "required": ["key", "how"], "properties": {
+                "key": str_t,
+                "how": {"type": "string", "description": "what you did to check it: the command and \
+what it returned, the commit or file you read"},
+                "sha": {"type": "string", "description": "the version you checked (kyb_get returns \
+it); refused if the entry changed since"},
+            }},
+        }),
     ];
 
     if readonly {
@@ -1302,7 +1330,7 @@ mod mcp_tests {
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
 
-        assert_eq!(names.len(), 21, "got {names:?}");
+        assert_eq!(names.len(), 22, "got {names:?}");
         let unique: HashSet<&&str> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "duplicate tool name in {names:?}");
         for tool in tools {

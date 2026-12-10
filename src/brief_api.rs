@@ -195,6 +195,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
                 at: at.to_rfc3339(),
                 author: None,
                 by: None,
+                verification: None,
             })
         })
         .collect();
@@ -225,6 +226,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
                 at: at.to_rfc3339(),
                 author: v.author.clone(),
                 by: v.by.clone(),
+                verification: None,
             })
         })
         .collect();
@@ -256,10 +258,14 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
         .collect();
     brief::sort_lessons(&mut lessons);
 
-    // who wrote it, looked up only for the rows that are shown
+    // who wrote it, and whether a check still holds after it, looked up only
+    // for the rows that are shown
     let changed_cap = cap(brief::CAP_CHANGED);
     for row in changed.iter_mut().take(changed_cap) {
         if let Some(v) = history.versions(&row.key).into_iter().next() {
+            let receipt = crate::verify::receipt(&st, &row.key);
+            let status = crate::verify::status(receipt.as_ref(), &v.sha);
+            row.verification = status["status"].as_str().map(str::to_string);
             row.author = v.author;
             row.by = v.by;
         }

@@ -438,6 +438,24 @@ impl Store {
         self.commit_path(rel, msg, false)
     }
 
+    /// Read a file written by [`Store::write_file`], as it is now; `None` when
+    /// there is none. The same paths are allowed as for writing.
+    pub fn read_file(&self, rel: &str) -> Result<Option<String>> {
+        let ok = rel.split('/').count() == 2
+            && !rel.contains("..")
+            && !KIND_DIRS.contains(&rel.split('/').next().unwrap_or(""))
+            && !rel.ends_with(".md");
+        anyhow::ensure!(
+            ok,
+            "refusing to read '{rel}': not a plain <dir>/<file> outside the entry folders"
+        );
+        match fs::read_to_string(self.root.join(rel)) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn remove_file(&self, key: &str, msg: &str) -> Result<Option<String>> {
         let Some(rel) = self.existing_rel(key) else {
             return Ok(None);
