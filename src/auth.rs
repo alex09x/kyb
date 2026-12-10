@@ -454,8 +454,10 @@ impl Auth {
     /// `KYB_AUTH` = off | compat | required (default off), `KYB_AUTH_FILE`
     /// (default ./auth.json - beside the data, never inside it),
     /// `KYB_ANON` = read (required mode only: what a caller without a token may do).
-    pub fn from_env() -> anyhow::Result<Auth> {
-        let mode = match std::env::var("KYB_AUTH").unwrap_or_default().trim() {
+    pub fn from_env(addr: &str) -> anyhow::Result<Auth> {
+        let set = std::env::var("KYB_AUTH").unwrap_or_default();
+        refuse_open_lan(addr, &set)?;
+        let mode = match set.trim() {
             "" | "off" => Mode::Off,
             "compat" => Mode::Compat,
             "required" => Mode::Required,
@@ -609,6 +611,32 @@ pub fn book_path() -> PathBuf {
     std::env::var("KYB_AUTH_FILE").unwrap_or_else(|_| "./auth.json".into()).into()
 }
 
+/// Whether the server would listen only on this machine: a loopback IP, or
+/// `localhost`. A host name it cannot judge counts as reachable from outside.
+fn loopback_only(addr: &str) -> bool {
+    if let Ok(sock) = addr.parse::<std::net::SocketAddr>() {
+        return sock.ip().is_loopback();
+    }
+    let host = addr.rsplit_once(':').map_or(addr, |(h, _)| h);
+    host.eq_ignore_ascii_case("localhost")
+}
+
+/// `KYB_AUTH` unset means off, and off makes every caller an admin. That is
+/// the right default on loopback; on an address other hosts can reach it would
+/// make each of them an admin without anyone having chosen it. Such a start is
+/// refused until `KYB_AUTH` is set: `required`, or `off` on purpose.
+/// Containers are not affected: compose and the image set `KYB_AUTH`, and
+/// there the published port, not the bind address, decides who can reach it.
+fn refuse_open_lan(addr: &str, kyb_auth: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !kyb_auth.trim().is_empty() || loopback_only(addr),
+        "KYB_ADDR {addr} can be reached from other hosts, and KYB_AUTH is not set, which would make \
+         every one of them an admin. Set KYB_AUTH=required and give each client a token \
+         (kyb-server auth add), or set KYB_AUTH=off to keep the network open on purpose."
+    );
+    Ok(())
+}
+
 /// Who made the request, for the audit log (set on the response by the middleware).
 #[derive(Clone)]
 pub struct ActorTag(pub String);
@@ -732,6 +760,40 @@ mod tests {
         let path = dir.path().join("auth.json");
         book.save(&path).unwrap();
         (Auth::new(mode, anon, path), dir)
+    }
+
+    #[test]
+    fn an_unset_kyb_auth_is_refused_only_where_other_hosts_reach_the_server() {
+        let loopback = [
+            "127.0.0.1:9310",
+            "127.8.0.1:9310",
+            "[::1]:9310",
+            "localhost:9310",
+            "LOCALHOST:9310",
+        ];
+        for addr in loopback {
+            assert!(refuse_open_lan(addr, "").is_ok(), "{addr}");
+        }
+        let reachable = [
+            "0.0.0.0:9310",
+            // a documentation address (RFC 5737) standing in for a LAN one
+            "198.51.100.20:9310",
+            "[::]:9310",
+            "kyb.internal:9310",
+        ];
+        for addr in reachable {
+            let err = refuse_open_lan(addr, "  ").unwrap_err().to_string();
+            assert!(
+                err.contains(addr)
+                    && err.contains("KYB_AUTH=required")
+                    && err.contains("KYB_AUTH=off"),
+                "{err}"
+            );
+            // any explicit choice is the operator's
+            for set in ["off", "compat", "required"] {
+                assert!(refuse_open_lan(addr, set).is_ok(), "{addr} {set}");
+            }
+        }
     }
 
     #[test]

@@ -1212,7 +1212,8 @@ mod mcp_tests {
             model_dir: idx.path().join("no-model"),
             addr: String::new(),
         };
-        let state = crate::build_state(&cfg).unwrap();
+        // the tests must not depend on what KYB_AUTH happens to be in the environment
+        let state = crate::build_state_with(&cfg, crate::auth::Auth::off()).unwrap();
         (crate::build_app(state), data, idx, audit_path)
     }
 

@@ -47,6 +47,10 @@ ENV KYB_DATA=/data/kyb-data \
     KYB_AUDIT=/data/audit.jsonl \
     KYB_MODEL=/model \
     KYB_ADDR=0.0.0.0:9310
+# Inside a container the server always binds 0.0.0.0, and the published port
+# decides who reaches it (compose: loopback). Set here so the server's refusal
+# of an unset KYB_AUTH on a reachable address leaves container access as it was.
+ENV KYB_AUTH=off
 VOLUME /data
 EXPOSE 9310
 CMD ["kyb-server"]
