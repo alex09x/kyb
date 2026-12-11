@@ -24,6 +24,8 @@ truth that survives between sessions and across machines.
 [![search](https://img.shields.io/badge/search-hybrid_·_~6ms-00b3c4?labelColor=1a1d24)](#search-quality)
 [![skills.sh](https://skills.sh/b/alex09x/kyb/kyb)](https://skills.sh/alex09x/kyb/kyb)
 [![alex09x/kyb MCP server](https://glama.ai/mcp/servers/alex09x/kyb/badges/score.svg)](https://glama.ai/mcp/servers/alex09x/kyb)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-alex09x-kyb-f75716d1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-alex09x-kyb-f75716d1)
+
 
 <br/>
 
