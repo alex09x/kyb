@@ -1,19 +1,33 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
+#
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kyb-skill-install.XXXXXX")"
 trap 'rm -rf "$TEST_ROOT"' EXIT
+# the runner's own agent must not leak in: QWEN_HOME would point the installer at a
+# real Qwen home, and QWEN_PROJECT_DIR / KYB_* change what the hook records
+unset QWEN_HOME QWEN_PROJECT_DIR KYB_AGENT KYB_SESSION KYB_WORKSPACE
 
 make_home() {
   local home="$1"
   mkdir -p \
     "$home/.claude/skills" \
     "$home/.codex/skills" \
-    "$home/.gemini/config/skills"
+    "$home/.gemini/config/skills" \
+    "$home/.qwen"
   : > "$home/.claude/CLAUDE.md"
   : > "$home/.codex/AGENTS.md"
   : > "$home/.gemini/GEMINI.md"
+  : > "$home/.qwen/QWEN.md"
+  # Qwen Code keeps its own settings in the same file the hook goes into ($version is its key)
+  # shellcheck disable=SC2016
+  printf '%s\n' '{"$version": 4, "mcpServers": {"kyb": {"httpUrl": "http://kyb.example:9310/mcp"}}}' > "$home/.qwen/settings.json"
 }
 
 stub="$TEST_ROOT/kyb"
@@ -27,7 +41,8 @@ HOME="$valid_home" KYB_INSTALL_BINARY="$stub" bash "$REPO/skills/install.sh" >/d
 for installed in \
   "$valid_home/.claude/skills/kyb/SKILL.md" \
   "$valid_home/.codex/skills/kyb/SKILL.md" \
-  "$valid_home/.gemini/config/skills/kyb/SKILL.md"; do
+  "$valid_home/.gemini/config/skills/kyb/SKILL.md" \
+  "$valid_home/.qwen/skills/kyb/SKILL.md"; do
   cmp "$REPO/skills/kyb/SKILL.md" "$installed"
   python3 "$REPO/skills/validate-frontmatter.py" --require-yaml-parser "$installed" >/dev/null
 done
@@ -60,6 +75,20 @@ assert [h["matcher"] for h in pre] == ["Bash", "mcp__.*", "mcp__kyb__.*"], pre
 assert [c["command"] for c in pre[1]["hooks"]] == ["/opt/other/kyb-hook-lookalike"], pre[1]
 assert len(pre[2]["hooks"]) == 1, pre[2]
 PY
+# Qwen Code reads the same hook format from its own settings.json: ours is there once after
+# two installs, beside Qwen's own settings, and the KYB section points at Qwen's copy
+python3 - "$valid_home/.qwen/settings.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["$version"] == 4 and s["mcpServers"]["kyb"]["httpUrl"] == "http://kyb.example:9310/mcp", s
+mine = [h for h in s["hooks"]["PreToolUse"] if h.get("matcher") == "mcp__kyb__.*"]
+assert len(mine) == 1 and len(mine[0]["hooks"]) == 1, s
+h = mine[0]["hooks"][0]
+assert h["command"].endswith("/.local/bin/kyb-hook") and h["type"] == "command" and h["timeout"] == 5, h
+PY
+[ "$(grep -c '<!-- kyb:begin -->' "$valid_home/.qwen/QWEN.md")" = 1 ] || { echo "QWEN.md: want one kyb section" >&2; exit 1; }
+grep -q 'Full manual .*: ~/.qwen/skills/kyb/SKILL.md' "$valid_home/.qwen/QWEN.md" \
+  || { echo "QWEN.md: the section does not point at Qwen's skill" >&2; exit 1; }
 # the hook itself: a kyb tool call gets its context, any other tool is left alone
 out="$(printf '%s' '{"session_id":"s1","cwd":"/","tool_name":"mcp__kyb__kyb_add","tool_input":{"key":"k"}}' | python3 "$valid_home/.local/bin/kyb-hook")"
 python3 - "$out" <<'PY'
@@ -69,6 +98,23 @@ assert o["updatedInput"]["key"] == "k" and o["updatedInput"]["_ctx"]["session"] 
 assert "permissionDecision" not in o, "the hook must not decide permissions: " + str(o)
 PY
 [ -z "$(printf '%s' '{"tool_name":"Bash","tool_input":{}}' | python3 "$valid_home/.local/bin/kyb-hook")" ] || { echo "the hook touched a foreign tool" >&2; exit 1; }
+# run by Qwen Code (which sets QWEN_PROJECT_DIR for hooks): the agent is qwen, and Qwen's
+# auto mode takes the changed input, so the context goes in there too
+for mode in yolo auto; do
+  out="$(printf '{"session_id":"q1","cwd":"/","permission_mode":"%s","tool_name":"mcp__kyb__kyb_add","tool_input":{"key":"k"}}' "$mode" \
+    | env QWEN_PROJECT_DIR=/ python3 "$valid_home/.local/bin/kyb-hook")"
+  python3 - "$out" "$mode" <<'PY'
+import json, sys
+o = json.loads(sys.argv[1])["hookSpecificOutput"]
+ctx = o["updatedInput"]["_ctx"]
+assert ctx["agent"] == "qwen" and ctx["session"] == "q1" and o["updatedInput"]["key"] == "k", (sys.argv[2], o)
+assert "permissionDecision" not in o, o
+PY
+done
+# KYB_AGENT still names the agent under Qwen, and Qwen's auto mode is still Qwen's
+out="$(printf '%s' '{"session_id":"q1","cwd":"/","permission_mode":"auto","tool_name":"mcp__kyb__kyb_add","tool_input":{}}' \
+  | env QWEN_PROJECT_DIR=/ KYB_AGENT=qwen-reviewer python3 "$valid_home/.local/bin/kyb-hook")"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["hookSpecificOutput"]["updatedInput"]["_ctx"]["agent"] == "qwen-reviewer"' "$out"
 # auto mode reviews the call before the hook runs and refuses one whose input a hook changed
 # afterwards, so there the hook leaves the call as it is
 [ -z "$(printf '%s' '{"session_id":"s1","cwd":"/","permission_mode":"auto","tool_name":"mcp__kyb__kyb_brief","tool_input":{"limit":5}}' | python3 "$valid_home/.local/bin/kyb-hook")" ] \
@@ -90,6 +136,24 @@ for f in "$fresh_home/.claude/CLAUDE.md" "$fresh_home/.codex/AGENTS.md"; do
   [ ! -e "$f.bak-kyb" ] || { echo "$f: backup of a file that did not exist" >&2; exit 1; }
 done
 [ ! -e "$fresh_home/.gemini" ] || { echo "created ~/.gemini for an agent that is not installed" >&2; exit 1; }
+[ ! -e "$fresh_home/.qwen" ] || { echo "created ~/.qwen for an agent that is not installed" >&2; exit 1; }
+
+# QWEN_HOME moves Qwen Code's home, as it does for Qwen itself: everything goes there and
+# the section names that path; ~/.qwen is not created
+moved_home="$TEST_ROOT/moved-home"
+moved_qwen="$TEST_ROOT/qwen-elsewhere"
+mkdir -p "$moved_home" "$moved_qwen"
+for _ in 1 2; do HOME="$moved_home" QWEN_HOME="$moved_qwen" KYB_INSTALL_BINARY="$stub" bash "$REPO/skills/install.sh" >/dev/null; done
+cmp "$REPO/skills/kyb/SKILL.md" "$moved_qwen/skills/kyb/SKILL.md"
+[ "$(grep -c '<!-- kyb:begin -->' "$moved_qwen/QWEN.md")" = 1 ] || { echo "QWEN_HOME: want one kyb section" >&2; exit 1; }
+grep -qF "Full manual — data model, response fields, naming conventions: $moved_qwen/skills/kyb/SKILL.md" "$moved_qwen/QWEN.md" \
+  || { echo "QWEN_HOME: the section does not point at the moved skill" >&2; exit 1; }
+python3 - "$moved_qwen/settings.json" <<'PY'
+import json, sys
+pre = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+assert [h["matcher"] for h in pre] == ["mcp__kyb__.*"] and len(pre[0]["hooks"]) == 1, pre
+PY
+[ ! -e "$moved_home/.qwen" ] || { echo "QWEN_HOME set, but ~/.qwen was created" >&2; exit 1; }
 
 cp -R "$REPO/skills" "$TEST_ROOT/invalid-skills"
 python3 - "$TEST_ROOT/invalid-skills/kyb/SKILL.md" <<'PY'

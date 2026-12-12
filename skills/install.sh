@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
+#
 # Installs the kyb skill for every agent on this machine.
 # This repo is the source of truth; agents only get copies.
 #   CLI         -> ~/.local/bin/kyb            (single copy, referenced via PATH)
 #   Claude Code -> ~/.claude/skills/kyb/SKILL.md         + pointer in ~/.claude/CLAUDE.md
 #   Codex       -> ~/.codex/skills/kyb/SKILL.md          + pointer in ~/.codex/AGENTS.md
 #   Antigravity -> ~/.gemini/config/skills/kyb/SKILL.md  + pointer in ~/.gemini/GEMINI.md
+#   Qwen Code   -> ~/.qwen/skills/kyb/SKILL.md           + pointer in ~/.qwen/QWEN.md
+#                  ($QWEN_HOME instead of ~/.qwen when it is set, as Qwen Code itself does)
 #
 # The pointer goes into the always-loaded global instructions: a skill the agent
 # never opens is a skill it never uses. Sections are delimited by kyb:begin/kyb:end
@@ -25,16 +33,18 @@ install -d "$HOME/.local/bin"
 install -m 755 "$cli_bin" "$HOME/.local/bin/kyb"
 echo "✓ CLI      ~/.local/bin/kyb"
 
-# Claude Code reaches the server over HTTP, so its session never reaches the
-# server by itself: a PreToolUse hook on the kyb tools adds the agent, session
-# and workspace to each call (recorded as `by` on the version). Codex and
-# Antigravity go through the CLI, which reads the same from its environment.
+# Claude Code and Qwen Code reach the server over HTTP, so their session never
+# reaches the server by itself: a PreToolUse hook on the kyb tools adds the agent,
+# session and workspace to each call (recorded as `by` on the version). Both read
+# the same hook format from their settings.json. Codex and Antigravity go through
+# the CLI, which reads the same from its environment.
 hook_bin="$SRC/kyb/bin/kyb-hook"
 install -m 755 "$hook_bin" "$HOME/.local/bin/kyb-hook"
 echo "✓ HOOK     ~/.local/bin/kyb-hook"
-claude_settings="$HOME/.claude/settings.json"
-if [ -d "$HOME/.claude" ]; then
-  python3 - "$claude_settings" "$HOME/.local/bin/kyb-hook" <<'PY'
+qwen_home="${QWEN_HOME:-$HOME/.qwen}"
+
+register_hook() { # register_hook <settings.json>
+  python3 - "$1" "$HOME/.local/bin/kyb-hook" <<'PY'
 import json, pathlib, sys
 path, hook = pathlib.Path(sys.argv[1]), sys.argv[2]
 try:
@@ -56,8 +66,10 @@ tmp = path.with_name(path.name + ".kyb-tmp")
 tmp.write_text(json.dumps(settings, indent=2) + "\n")
 tmp.replace(path)
 PY
-  echo "✓ HOOKREG  $claude_settings (PreToolUse mcp__kyb__.*)"
-fi
+  echo "✓ HOOKREG  $1 (PreToolUse mcp__kyb__.*)"
+}
+if [ -d "$HOME/.claude" ]; then register_hook "$HOME/.claude/settings.json"; fi
+if [ -d "$qwen_home" ]; then register_hook "$qwen_home/settings.json"; fi
 
 # The server address is deployment-specific and never lives in this repo:
 # the deployer passes KYB_SERVER (from its own gitignored fleet config) and
@@ -68,7 +80,7 @@ if [ -n "${KYB_SERVER:-}" ]; then
   echo "✓ HOST     ~/.config/kyb/host -> $KYB_SERVER"
 fi
 
-for agent in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills"; do
+for agent in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills" "$qwen_home/skills"; do
   if [ -d "$(dirname "$agent")" ]; then
     install -d "$agent/kyb"
     install -m 644 "$skill_file" "$agent/kyb/SKILL.md"
@@ -112,7 +124,7 @@ agent on every machine, and it is reached through the `kyb` CLI.
   release", "never deploy prod unasked"), write it right away: `kyb confident learn --key
   lesson-<slug> --title "<the lesson in one line>" --scope all|here` (body on stdin: the
   owner's words translated, why, how to apply; `kyb confident learn --template`). Your
-  provider's own memory (Claude's memory folder, Codex, Gemini) is read by that provider in that
+  provider's own memory (Claude's memory folder, Codex, Gemini, Qwen) is read by that provider in that
   folder only; keep at most a pointer to the lesson's key there. A plain "yes" teaches nothing:
   record nothing for it.
 - **Notes already in your local memory: check them against KYB.** When you read your memory
@@ -164,6 +176,9 @@ inject "$HOME/.claude/CLAUDE.md" "~/.claude/skills/kyb/SKILL.md"
 inject "$HOME/.codex/AGENTS.md"  "~/.codex/skills/kyb/SKILL.md"
 # shellcheck disable=SC2088
 inject "$HOME/.gemini/GEMINI.md" "~/.gemini/config/skills/kyb/SKILL.md"
+# shellcheck disable=SC2088
+if [ -n "${QWEN_HOME:-}" ]; then qwen_manual="$qwen_home/skills/kyb/SKILL.md"; else qwen_manual="~/.qwen/skills/kyb/SKILL.md"; fi
+inject "$qwen_home/QWEN.md" "$qwen_manual"
 
 echo
 "$HOME/.local/bin/kyb" health >/dev/null 2>&1 \

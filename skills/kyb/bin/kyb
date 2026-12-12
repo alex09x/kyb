@@ -266,13 +266,17 @@ agent_of() { # agent_of <pid> <comm> <ps_cmd>
         break
       done ;;
   esac
+  # Qwen Code is node running .../qwen-code/lib/cli-entry.js (its own installer)
+  # or .../@qwen-code/qwen-code/cli.js (npm), or the `qwen` bin link itself
   case "$prog" in
     *[Aa]ntigravity.app/*)       AGENT_OF=antigravity ;;
     *[Cc]odex[Cc][Ll][Ii].app/*) AGENT_OF=codex ;;
+    */qwen-code/*)               AGENT_OF=qwen ;;
     *)
       case "${prog##*/}" in
         claude|claude.js)    AGENT_OF=claude ;;
         codex|codex.js)      AGENT_OF=codex ;;
+        qwen|qwen.js)        AGENT_OF=qwen ;;
         [Aa]ntigravity*|agy) AGENT_OF=antigravity ;;
       esac ;;
   esac
@@ -322,6 +326,7 @@ by_context() { # sets BY_AGENT, BY_SESSION, and optionally BY_NESTED_IN
   if [ -z "$BY_AGENT" ]; then
     if [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}" ]; then BY_AGENT=codex
     elif [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}${ANTIGRAVITY_AGENT:-}" ]; then BY_AGENT=antigravity
+    elif [ -n "${QWEN_CODE_SESSION_ID:-}${QWEN_CODE:-}" ]; then BY_AGENT=qwen
     elif [ -n "${CLAUDECODE:-}${CLAUDE_CODE_SESSION_ID:-}" ]; then BY_AGENT=claude
     elif [ -n "${PROD_PROVIDER:-}" ]; then BY_AGENT="$PROD_PROVIDER"; from_prod=1
     else BY_AGENT=shell
@@ -333,6 +338,7 @@ by_context() { # sets BY_AGENT, BY_SESSION, and optionally BY_NESTED_IN
     codex)       BY_SESSION="${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}" ;;
     antigravity) BY_SESSION="${ANTIGRAVITY_CONVERSATION_ID:-}" ;;
     claude)      BY_SESSION="${CLAUDE_CODE_SESSION_ID:-}" ;;
+    qwen)        BY_SESSION="${QWEN_CODE_SESSION_ID:-}" ;;
     *)           BY_SESSION=""; [ -n "$from_prod" ] && BY_SESSION="${PROD_PRIMARY_SESSION_KEY:-}" ;;
   esac
   BY_SESSION="${KYB_SESSION:-$BY_SESSION}"

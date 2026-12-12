@@ -535,7 +535,7 @@ Confident is what the owner wants from agents, kept where every agent sees it. I
 **Lessons — the main part.** When the owner corrects you, refuses, redirects, explains why, or
 says how agents should work ("stop asking, just release after a green gate", "never deploy prod
 unasked"), write it **right away**, here and **not in your provider's local memory**. Claude's
-memory folder, Codex's and Gemini's notes are read by that one provider in that one folder;
+memory folder, Codex's, Gemini's and Qwen's notes are read by that one provider in that one folder;
 nobody else ever sees them. Keep at most a pointer to the lesson's key there. **A plain "yes"
 teaches nothing: record nothing for it.**
 
@@ -644,6 +644,7 @@ kyb health         # {"ok","entries","open_incidents","open_tasks","index_docs",
 For a client that speaks MCP, the server serves it directly — nothing to install:
 
     claude mcp add --transport http kyb http://<host>:9310/mcp
+    qwen mcp add -t http kyb http://<host>:9310/mcp
 
 The tool list comes from the server, so it always matches the routes that actually exist, and
 upgrading the server is how agents get new tools. `?readonly=1` drops the writing tools.
@@ -720,11 +721,12 @@ ran in, as far as the client could tell. `kyb history <key>` shows them as `by`:
   nearest agent ancestor (the inner agent) and records that agent and its own session
   variable. When an agent runs inside another agent's terminal, the inner agent decides attribution,
   and any outer agent is noted in `X-Kyb-Nested-In`. If no agent ancestor is found, it falls back
-  to environment variables (`CODEX_*`, `ANTIGRAVITY_*`, `CLAUDE_*`, `PROD_PROVIDER`). The workspace
+  to environment variables (`CODEX_*`, `ANTIGRAVITY_*`, `QWEN_CODE_*`, `CLAUDE_*`, `PROD_PROVIDER`). The workspace
   comes from the git repository the command ran in (`<repo>/<path inside it>`), never an absolute path.
-- `via: hook` — Claude Code calls the kyb MCP tools over HTTP, so a PreToolUse hook
-  (`~/.local/bin/kyb-hook`, registered by the installer) adds the same three to each call. It
-  changes only the call's input; whether the call may run stays with your permission policy.
+- `via: hook` — Claude Code and Qwen Code call the kyb MCP tools over HTTP, so a PreToolUse hook
+  (`~/.local/bin/kyb-hook`, registered by the installer in each one's `settings.json`) adds the
+  same three to each call. It changes only the call's input; whether the call may run stays with
+  your permission policy.
   In Claude Code's auto permission mode the hook leaves the call unchanged, because auto mode
   refuses a call whose input a hook changed after its review. Those writes are recorded as
   `agent: claude` from the call's metadata, with no session or workspace.

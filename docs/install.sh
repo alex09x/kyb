@@ -16,7 +16,7 @@
 #   a server already answering :9310 here  -> leaves it alone (one this script
 #                                             installed is upgraded instead)
 # and then installs the kyb CLI (~/.local/bin/kyb) and the skill for Claude Code,
-# Codex and Antigravity (whichever are present), pointed at that server.
+# Codex, Antigravity and Qwen Code (whichever are present), pointed at that server.
 #
 # Settings (environment, all optional):
 #   KYB_MODE=auto|brew|native|docker|client

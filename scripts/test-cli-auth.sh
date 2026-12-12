@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
+#
 # The CLI against a server that asks for tokens: it sends the token it was given,
 # says what the server said when it is refused, and keeps the token out of the
 # process list and out of anything it prints.
@@ -76,11 +82,12 @@ expect "the same holds for the token file" "$(bash -x "$cli" whoami 2>&1 | grep 
 expect "KYB_URL is used as given" "$(KYB_ADDR=192.0.2.1:9 KYB_URL="http://127.0.0.1:$port/" KYB_TOKEN="$t_write" "$cli" whoami 2>&1)" "Agent W"
 
 # attribution: the agent and its own session, decided together; the workspace inside the repository
-by_of() { env -u KYB_AGENT -u KYB_SESSION -u KYB_WORKSPACE -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u PROD_PROVIDER -u PROD_PRIMARY_SESSION_KEY \
+by_of() { env -u KYB_AGENT -u KYB_SESSION -u KYB_WORKSPACE -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_AGENT -u PROD_PROVIDER -u PROD_PRIMARY_SESSION_KEY -u QWEN_CODE -u QWEN_CODE_SESSION_ID \
   "$@" KYB_TOKEN="$t_read" "$cli" whoami 2>&1 | python3 -c 'import json,sys; b=json.load(sys.stdin).get("by") or {}; print(b.get("agent",""), b.get("session",""), b.get("workspace",""), b.get("via",""))'; }
 expect "a Claude Code session is claude with its own session id" "$(by_of env CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=cc-1)" "claude cc-1"
 expect "a Codex started from a Claude shell is codex with the codex thread, not the inherited claude session" "$(by_of env CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=cc-1 PROD_PROVIDER=claude CODEX_THREAD_ID=thr-1)" "codex thr-1"
 expect "an Antigravity conversation inside a Claude shell is antigravity with its conversation" "$(by_of env CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=cc-1 ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=conv-1)" "antigravity conv-1"
+expect "a Qwen Code started from a Claude shell is qwen with its own session" "$(by_of env CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=cc-1 QWEN_CODE=1 QWEN_CODE_SESSION_ID=qw-1)" "qwen qw-1"
 expect "KYB_AGENT=claude under an inherited codex thread keeps claude's own session, never codex's" "$(by_of env KYB_AGENT=claude CLAUDE_CODE_SESSION_ID=cc-1 CODEX_THREAD_ID=thr-1)" "claude cc-1"
 refuse "an agent named by KYB_AGENT with no session of its own borrows nobody's" "$(by_of env KYB_AGENT=cursor CODEX_THREAD_ID=thr-1 CLAUDE_CODE_SESSION_ID=cc-1)" "thr-1"
 refuse "nor the enclosing prod session when prod named a different agent" "$(by_of env KYB_AGENT=cursor PROD_PROVIDER=claude PROD_PRIMARY_SESSION_KEY=outer-1)" "outer-1"
