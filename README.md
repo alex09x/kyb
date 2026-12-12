@@ -179,7 +179,7 @@ which status, at any point in time.
 curl -fsSL https://kybmemory.com/install.sh | bash
 ```
 
-Or let an agent do it. Paste this into Claude Code, Codex or Antigravity:
+Or let an agent do it. Paste this into Claude Code, Codex, Antigravity or Qwen Code:
 
 ```text
 Install KYB on this machine: read https://kybmemory.com/install.md and follow it step by step. Show me the plan before you install, and report what you verified.
@@ -189,8 +189,8 @@ It walks the agent through [install.md](docs/install.md): show the plan, install
 server, the skill and a write, then report.
 
 [`install.sh`](docs/install.sh) looks at the machine and picks how to run the server. Then it
-installs the `kyb` CLI (`~/.local/bin/kyb`) and the agent skill for Claude Code, Codex and
-Antigravity, pointed at that server. Run it again to upgrade. `KYB_DRY_RUN=1` prints the plan and
+installs the `kyb` CLI (`~/.local/bin/kyb`) and the agent skill for Claude Code, Codex,
+Antigravity and Qwen Code, pointed at that server. Run it again to upgrade. `KYB_DRY_RUN=1` prints the plan and
 changes nothing.
 
 | Machine | Server | Also installed |
@@ -328,6 +328,7 @@ kyb confident outcome <id> --result reverted --ref "PR #61"   # later, by anyone
 | Claude Code | `~/.claude/skills/kyb` | `CLAUDE.md` |
 | Codex | `~/.codex/skills/kyb` | `AGENTS.md` |
 | Antigravity | `~/.gemini/config/skills/kyb` | `GEMINI.md` |
+| Qwen Code | `~/.qwen/skills/kyb` (`$QWEN_HOME/skills/kyb` when set) | `QWEN.md` |
 
 Idempotent: sections are delimited by markers and updated in place. The skill encodes the
 governance that keeps a shared base alive — always query before adding, overwrite the same
@@ -351,6 +352,7 @@ claude mcp add --transport http kyb http://<host>:9310/mcp   # Claude Code
 codex mcp add kyb --url http://<host>:9310/mcp              # Codex
 agy mcp add -t http kyb http://<host>:9310/mcp              # Antigravity
 gemini mcp add -t http kyb http://<host>:9310/mcp           # Gemini CLI
+qwen mcp add -t http kyb http://<host>:9310/mcp             # Qwen Code
 ```
 
 Cursor, Windsurf, VS Code and any other client that speaks MCP over HTTP take the same URL in
@@ -445,8 +447,9 @@ token's role would be refused.
 Every write is committed with trailers (`Kyb-Agent`, `Kyb-Session`, `Kyb-Workspace`, `Kyb-Via`)
 naming the agent, its session and the workspace it ran in, as far as the client could tell; the
 history and activity endpoints return them as `by`, and the console shows them on each version.
-The CLI reads them from the environment the agent runs it in; for the MCP endpoint a Claude Code
-hook adds them to each call as `_ctx` (taken out of the arguments before the API sees them), and
+The CLI reads them from the environment the agent runs it in; for the MCP endpoint a hook that the
+installer registers for Claude Code and Qwen Code adds them to each call as `_ctx` (taken out of
+the arguments before the API sees them), and
 Antigravity's and Codex's own call metadata is read when there is no hook. Headers for any
 client: `X-Kyb-Agent`, `X-Kyb-Session`, `X-Kyb-Workspace`, `X-Kyb-Via`. Workspaces are a
 repository name and a path inside it, never an absolute path. Attribution is forensics, not

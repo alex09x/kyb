@@ -11,7 +11,7 @@
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#131720">
 <meta name="author" content="Alexander Panasenko">
-<meta name="keywords" content="AI agent memory, agent knowledge base, incident tracker, hybrid search, BM25, vector search, git-backed, Rust, Claude Code, Codex, Antigravity, MCP, Model Context Protocol, infrastructure knowledge base">
+<meta name="keywords" content="AI agent memory, agent knowledge base, incident tracker, hybrid search, BM25, vector search, git-backed, Rust, Claude Code, Codex, Antigravity, Qwen Code, MCP, Model Context Protocol, infrastructure knowledge base">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="KYB — Know Your Business">
@@ -43,7 +43,7 @@
 {"@type":"Question","name":"What is KYB?","acceptedAnswer":{"@type":"Answer","text":"KYB is a git-backed, searchable knowledge base and incident tracker for fleets of AI agents. It stores which servers exist, how services are wired, what broke and how it ended, and what work is still in flight — so the operational truth survives between agent sessions and across machines."}},
 {"@type":"Question","name":"Does KYB need a database?","acceptedAnswer":{"@type":"Answer","text":"No. Git is the canon: one markdown file per entry, one commit per change, and a commit sha is a version id. The Tantivy search index is a disposable cache rebuilt from git on every start."}},
 {"@type":"Question","name":"How does KYB search work?","acceptedAnswer":{"@type":"Answer","text":"Hybrid search: BM25 lexical scoring fused by reciprocal rank with vector search over every entry, using a multilingual e5-small int8 ONNX model on CPU. In a 2026-09-22 benchmark against a 643-entry base, round-trip LAN queries completed in ~7–9 ms. Without the model on disk the service degrades to lexical-only."}},
-{"@type":"Question","name":"Which AI agents does KYB support?","acceptedAnswer":{"@type":"Answer","text":"The installer wires the KYB skill into every agent it finds on a machine: Claude Code, Codex and Antigravity. It writes a pointer into each agent's always-loaded global instructions, so the skill is discovered without being asked for. In addition, KYB serves native Model Context Protocol (MCP) over HTTP at POST /mcp."}},
+{"@type":"Question","name":"Which AI agents does KYB support?","acceptedAnswer":{"@type":"Answer","text":"The installer wires the KYB skill into every agent it finds on a machine: Claude Code, Codex, Antigravity and Qwen Code. It writes a pointer into each agent's always-loaded global instructions, so the skill is discovered without being asked for. In addition, KYB serves native Model Context Protocol (MCP) over HTTP at POST /mcp."}},
 {"@type":"Question","name":"How do I install KYB?","acceptedAnswer":{"@type":"Answer","text":"One command: curl -fsSL https://kybmemory.com/install.sh | bash. It uses Homebrew on Apple Silicon macOS and Docker (ghcr.io/alex09x/kyb, linux/amd64 and arm64) elsewhere, then installs the kyb CLI and the agent skill. KYB_MODE=client KYB_SERVER=host installs only the CLI and skill. By hand: brew install alex09x/apps/kyb and brew services start kyb; or docker compose up -d with https://kybmemory.com/docker-compose.yml; or cargo install knowyourbusiness --locked for the server binary alone."}}]}]}
 </script>
 
@@ -491,6 +491,10 @@
           <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 6px;">Antigravity</h3>
           <p style="margin: 0; font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--muted); line-height: 1.7;">~/.gemini/…/skills/kyb<br>+ GEMINI.md</p>
         </div>
+        <div style="border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 18px;">
+          <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 6px;">Qwen Code</h3>
+          <p style="margin: 0; font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--muted); line-height: 1.7;">~/.qwen/skills/kyb<br>+ QWEN.md</p>
+        </div>
       </div>
 
       <div style="border-radius: 11px; background: var(--bg); border: 1px solid var(--border); padding: 16px 18px; font-family: 'IBM Plex Mono'; font-size: 14px; overflow-x: auto; margin-bottom: 12px;"><span style="color: var(--good);">$</span> curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client KYB_SERVER=your-server bash</div>
@@ -522,6 +526,7 @@
         <span style="display:block;"><span style="color: var(--good);">$</span> codex mcp add kyb --url http://&lt;host&gt;:9310/mcp             <span style="color: var(--faint);"># Codex</span></span>
         <span style="display:block;"><span style="color: var(--good);">$</span> agy mcp add -t http kyb http://&lt;host&gt;:9310/mcp             <span style="color: var(--faint);"># Antigravity</span></span>
         <span style="display:block;"><span style="color: var(--good);">$</span> gemini mcp add -t http kyb http://&lt;host&gt;:9310/mcp          <span style="color: var(--faint);"># Gemini CLI</span></span>
+        <span style="display:block;"><span style="color: var(--good);">$</span> qwen mcp add -t http kyb http://&lt;host&gt;:9310/mcp            <span style="color: var(--faint);"># Qwen Code</span></span>
         <span style="display:block;"><span style="color: var(--faint);"># Cursor, Windsurf, VS Code and any other client that speaks MCP over HTTP: the same URL, in that client&#8217;s own configuration file and schema</span></span>
       </div>
 
@@ -536,7 +541,7 @@
         </div>
         <div style="border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 18px 20px;">
           <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 6px;">Agent skills or MCP</h3>
-          <p style="margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6;">Both reach the same server. The agent skill (<span style="font-family: 'IBM Plex Mono'; font-size: 12.5px;">skills/install.sh</span>) gives Claude Code, Codex and Antigravity the <span style="font-family: 'IBM Plex Mono'; font-size: 12.5px;">kyb</span> command and the rules for using it; MCP is for any client that would rather call tools than run a shell — IDEs, desktop apps, or those same agents. Either path records attribution when the client supplies it: the CLI reads its environment, MCP needs the hook, the client&#8217;s metadata or the headers described under <a href="#attribution" style="color: var(--accent); text-decoration: none;">Attribution</a>; a client registered with nothing but the URL writes unattributed.</p>
+          <p style="margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6;">Both reach the same server. The agent skill (<span style="font-family: 'IBM Plex Mono'; font-size: 12.5px;">skills/install.sh</span>) gives Claude Code, Codex, Antigravity and Qwen Code the <span style="font-family: 'IBM Plex Mono'; font-size: 12.5px;">kyb</span> command and the rules for using it; MCP is for any client that would rather call tools than run a shell — IDEs, desktop apps, or those same agents. Either path records attribution when the client supplies it: the CLI reads its environment, MCP needs the hook, the client&#8217;s metadata or the headers described under <a href="#attribution" style="color: var(--accent); text-decoration: none;">Attribution</a>; a client registered with nothing but the URL writes unattributed.</p>
         </div>
       </div>
     </div>
@@ -562,7 +567,7 @@
         </div>
         <div style="border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 18px 20px;">
           <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 6px;">via: hook</h3>
-          <p style="margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6;">Claude Code calls the MCP tools over HTTP; a decision-free PreToolUse hook adds the record to each call, and the server takes it out of the arguments before the API sees them.</p>
+          <p style="margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6;">Claude Code and Qwen Code call the MCP tools over HTTP; a decision-free PreToolUse hook adds the record to each call, and the server takes it out of the arguments before the API sees them.</p>
         </div>
         <div style="border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 18px 20px;">
           <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 6px;">via: meta</h3>
@@ -683,11 +688,11 @@
   <section id="install" style="max-width: 1120px; margin: 90px auto 0; padding: 0 28px;">
     <div style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--accent); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;">// Install</div>
     <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 14px;">Up in one command.</h2>
-    <p style="font-size: 17px; color: var(--muted); max-width: 64ch; margin: 0 0 22px; text-wrap: pretty;">The installer looks at the machine and picks the way to run the server: Homebrew on Apple Silicon, or the checked release archive under launchd where there is no Homebrew; Docker on Linux. Then it installs the <span style="font-family: 'IBM Plex Mono'; font-size: 14px; color: var(--accent);">kyb</span> CLI and wires the skill into Claude Code, Codex and Antigravity. Run it again to upgrade.</p>
+    <p style="font-size: 17px; color: var(--muted); max-width: 64ch; margin: 0 0 22px; text-wrap: pretty;">The installer looks at the machine and picks the way to run the server: Homebrew on Apple Silicon, or the checked release archive under launchd where there is no Homebrew; Docker on Linux. Then it installs the <span style="font-family: 'IBM Plex Mono'; font-size: 14px; color: var(--accent);">kyb</span> CLI and wires the skill into Claude Code, Codex, Antigravity and Qwen Code. Run it again to upgrade.</p>
     <div style="border-radius: 14px; border: 1px solid var(--border); overflow: hidden; margin-bottom: 16px;">
       <div style="padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); font-family: 'Space Grotesk'; font-weight: 600; font-size: 15px;">Or paste this into your agent</div>
       <pre role="region" tabindex="0" aria-label="Prompt that makes an AI agent install KYB" style="margin: 0; padding: 20px; font-family: 'IBM Plex Mono'; font-size: 13.5px; line-height: 1.7; color: var(--text); background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere;">Install KYB on this machine: read https://kybmemory.com/install.md and follow it step by step. Show me the plan before you install, and report what you verified.</pre>
-      <div style="padding: 14px 18px; background: var(--bg2); color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--border);">Claude Code, Codex or Antigravity reads <a href="/install.md" style="color: var(--accent); text-decoration: underline;">install.md</a>, shows you the plan, installs, checks the server, the skill and a write, and reports.</div>
+      <div style="padding: 14px 18px; background: var(--bg2); color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--border);">Claude Code, Codex, Antigravity or Qwen Code reads <a href="/install.md" style="color: var(--accent); text-decoration: underline;">install.md</a>, shows you the plan, installs, checks the server, the skill and a write, and reports.</div>
     </div>
     <div style="border-radius: 14px; border: 1px solid var(--accent-dim); overflow: hidden; margin-bottom: 16px;">
       <pre role="region" tabindex="0" aria-label="One-line installer" style="margin: 0; padding: 20px; font-family: 'IBM Plex Mono'; font-size: 14px; line-height: 1.85; color: var(--text); background: var(--bg); overflow-x: auto;"><span style="display:block;"><span style="color: var(--good);">$</span> curl -fsSL https://kybmemory.com/install.sh | bash</span><span style="display:block;"><span style="color: var(--faint);"># only the CLI and skill, for a server elsewhere:</span></span><span style="display:block;"><span style="color: var(--good);">$</span> curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client KYB_SERVER=your-server bash</span></pre>

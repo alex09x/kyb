@@ -7,16 +7,17 @@
 # Project: https://github.com/alex09x/kyb
 # SPDX-License-Identifier: MIT
 #
-# A Claude Code PreToolUse hook for the kyb MCP tools. Claude Code talks to the
-# server over HTTP, so nothing of the session reaches it by itself; this hook
+# A PreToolUse hook for the kyb MCP tools, for Claude Code and Qwen Code. Both talk
+# to the server over HTTP, so nothing of the session reaches it by itself; this hook
 # puts the session id, the agent and the workspace into the tool call as `_ctx`,
 # which the server takes out of the arguments and records as trailers on the
 # commit (`kyb history <key>` shows them as `by`). Nothing else changes: the
 # model's arguments pass through untouched, the hook never blocks a call and
 # never allows one - the permission decision stays with the person's policy.
-# In auto permission mode it changes nothing at all (see main).
+# In Claude Code's auto permission mode it changes nothing at all (see main).
 #
-# Registered by skills/install.sh in ~/.claude/settings.json:
+# Registered by skills/install.sh in ~/.claude/settings.json and in Qwen Code's
+# settings.json (~/.qwen, or $QWEN_HOME):
 #   PreToolUse, matcher "mcp__kyb__.*", command ~/.local/bin/kyb-hook
 #
 # The workspace is a name and a path inside the repository, never an absolute
@@ -54,6 +55,14 @@ def workspace(cwd):
     return os.environ.get("PROD_WORKSPACE_NAME") or os.path.basename(cwd.rstrip("/")) or ""
 
 
+def run_by_qwen():
+    """Qwen Code sets QWEN_PROJECT_DIR for its hooks only (its shell tools get
+    QWEN_CODE_* instead), so a Claude Code started from a Qwen shell is still
+    Claude. The CLAUDE_PROJECT_DIR that Qwen also sets for compatibility proves
+    nothing either way."""
+    return bool(os.environ.get("QWEN_PROJECT_DIR"))
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -64,14 +73,16 @@ def main():
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return
-    # Auto mode reviews the call before this hook runs and refuses a call whose
-    # input a hook changed afterwards, so the call would not run the first time.
-    # There the call goes as the model wrote it: the server still learns the
-    # agent from the call's metadata, and only the session and workspace are lost.
-    if event.get("permission_mode") == "auto":
+    qwen = run_by_qwen()
+    # Claude Code's auto mode reviews the call before this hook runs and refuses a
+    # call whose input a hook changed afterwards, so the call would not run the
+    # first time. There the call goes as the model wrote it: the server still
+    # learns the agent from the call's metadata, and only the session and workspace
+    # are lost. Qwen Code's auto mode takes the changed input, so it gets the record.
+    if event.get("permission_mode") == "auto" and not qwen:
         return
     ctx = {
-        "agent": os.environ.get("KYB_AGENT") or "claude",
+        "agent": os.environ.get("KYB_AGENT") or ("qwen" if qwen else "claude"),
         "session": os.environ.get("KYB_SESSION") or str(event.get("session_id") or ""),
         "workspace": workspace(str(event.get("cwd") or os.getcwd())),
     }

@@ -1,6 +1,6 @@
 # Install KYB on this machine (instructions for an AI coding agent)
 
-You are an AI coding agent (Claude Code, Codex, Antigravity or similar) and the user
+You are an AI coding agent (Claude Code, Codex, Antigravity, Qwen Code or similar) and the user
 asked you to install KYB (Know Your Business): a self-hosted, git-backed knowledge base
 that AI agents share. Follow these steps in order. Run every command yourself, and show
 the user what each one printed. Stop and ask the user whenever a step says so.
@@ -40,11 +40,11 @@ The installer writes to these places, and nothing else:
 
 - `~/.local/bin/kyb` and `~/.local/bin/kyb-hook`;
 - `~/.config/kyb/host`;
-- the skill in `~/.claude/skills/kyb`, `~/.codex/skills/kyb` and `~/.gemini/config/skills/kyb`, for
-  each agent present;
-- a marked kyb section in `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`. It
-  keeps a backup of each file as `<file>.bak-kyb`;
-- a PreToolUse hook in `~/.claude/settings.json`;
+- the skill in `~/.claude/skills/kyb`, `~/.codex/skills/kyb`, `~/.gemini/config/skills/kyb` and
+  `~/.qwen/skills/kyb`, for each agent present;
+- a marked kyb section in `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` and
+  `~/.qwen/QWEN.md`. It keeps a backup of each file as `<file>.bak-kyb`;
+- a PreToolUse hook in `~/.claude/settings.json` and `~/.qwen/settings.json`;
 - the server: a brew service, the launchd agent `com.kybmemory.kyb-server`, or a container in `~/kyb`.
 
 It does not use sudo. If it fails, show the last lines of output and stop. Do not try a different
@@ -63,10 +63,10 @@ kyb query "install check"
 Then check the skill for each agent:
 
 ```bash
-for f in ~/.claude/skills/kyb/SKILL.md ~/.codex/skills/kyb/SKILL.md ~/.gemini/config/skills/kyb/SKILL.md; do
+for f in ~/.claude/skills/kyb/SKILL.md ~/.codex/skills/kyb/SKILL.md ~/.gemini/config/skills/kyb/SKILL.md ~/.qwen/skills/kyb/SKILL.md; do
   [ -f "$f" ] && echo "skill: $f"
 done
-grep -l 'kyb:begin' ~/.claude/CLAUDE.md ~/.codex/AGENTS.md ~/.gemini/GEMINI.md 2>/dev/null
+grep -l 'kyb:begin' ~/.claude/CLAUDE.md ~/.codex/AGENTS.md ~/.gemini/GEMINI.md ~/.qwen/QWEN.md 2>/dev/null
 ```
 
 ## 4. Report to the user

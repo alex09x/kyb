@@ -161,6 +161,8 @@ check_attribution() {
         -u ANTIGRAVITY_AGENTAPI_EXE \
         -u PROD_PROVIDER \
         -u PROD_PRIMARY_SESSION_KEY \
+        -u QWEN_CODE \
+        -u QWEN_CODE_SESSION_ID \
         PATH="$tmpdir/bin:$PATH" \
         KYB_ADDR="127.0.0.1:$port" \
         KYB_TEST_PROC_TABLE_FILE="$table_file" \
@@ -303,6 +305,55 @@ check_attribution \
   "9101:9102:/bin/zsh:/bin/zsh -c claude --version && kyb add --body /Applications/Antigravity.app/x
 9102:1:/Users/alex/.local/bin/claude:claude" \
   CLAUDE_CODE_SESSION_ID=claude-shell-121
+
+# Qwen Code: node running its own installer's cli-entry.js, with its session in the shell
+check_attribution \
+  "Qwen Code (its own installer's layout)" \
+  "qwen" "qwen-sess-131" "" \
+  "9201:9202:/bin/zsh:/bin/zsh -c kyb add
+9202:1:/Users/alex/.local/lib/qwen-code/node/bin/node:/Users/alex/.local/lib/qwen-code/node/bin/node /Users/alex/.local/lib/qwen-code/lib/cli-entry.js --approval-mode yolo" \
+  QWEN_CODE=1 \
+  QWEN_CODE_SESSION_ID=qwen-sess-131
+
+check_attribution \
+  "Qwen Code (npm package)" \
+  "qwen" "qwen-sess-132" "" \
+  "9301:1:node:node --no-warnings /opt/homebrew/lib/node_modules/@qwen-code/qwen-code/cli.js" \
+  QWEN_CODE_SESSION_ID=qwen-sess-132
+
+check_attribution \
+  "Qwen Code through its bin link" \
+  "qwen" "qwen-sess-133" "" \
+  "9351:1:node:node /opt/homebrew/bin/qwen" \
+  QWEN_CODE_SESSION_ID=qwen-sess-133
+
+# Claude Code started from a Qwen shell inherits QWEN_CODE_*; the nearest agent is Claude
+check_attribution \
+  "Claude Code inside Qwen Code" \
+  "claude" "claude-sess-134" "qwen" \
+  "9401:9402:/Users/alex/.local/bin/claude:claude
+9402:1:/Users/alex/.local/lib/qwen-code/node/bin/node:/Users/alex/.local/lib/qwen-code/node/bin/node /Users/alex/.local/lib/qwen-code/lib/cli-entry.js" \
+  QWEN_CODE=1 \
+  QWEN_CODE_SESSION_ID=qwen-sess-000 \
+  CLAUDE_CODE_SESSION_ID=claude-sess-134
+
+check_attribution \
+  "Qwen Code inside Claude Code" \
+  "qwen" "qwen-sess-135" "claude" \
+  "9501:9502:/Users/alex/.local/lib/qwen-code/node/bin/node:/Users/alex/.local/lib/qwen-code/node/bin/node /Users/alex/.local/lib/qwen-code/lib/cli-entry.js
+9502:1:/Users/alex/.local/bin/claude:claude" \
+  CLAUDE_CODE_SESSION_ID=claude-sess-111 \
+  QWEN_CODE_SESSION_ID=qwen-sess-135
+
+# no agent in the process tree: Qwen's own variables decide, before Claude's
+check_attribution \
+  "No-ancestor fallback (Qwen over Claude)" \
+  "qwen" "qwen-fallback-136" "" \
+  "5001:5002:/bin/bash:/bin/bash
+5002:1:/bin/bash:/bin/bash" \
+  QWEN_CODE=1 \
+  QWEN_CODE_SESSION_ID=qwen-fallback-136 \
+  CLAUDE_CODE_SESSION_ID=claude-fallback-555
 
 echo "---"
 if [ "$failures" -ne 0 ]; then
