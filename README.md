@@ -204,7 +204,7 @@ changes nothing.
 The settings are environment variables passed to `bash`: `KYB_MODE`, `KYB_SERVER`, `KYB_VERSION`,
 `KYB_DIR` and `KYB_PORT`, documented at the top of the script. On Linux the installer needs
 Docker Engine with the Compose plugin, usable by your user. Rootless Docker is detected and handled. `KYB_MODE=native` uses the archive on a Mac that has Homebrew too.
-CI runs every path for real on clean runners. It checks that the skill landed for Claude Code, Codex and Antigravity, and that a rerun upgrades from the previous release.
+CI runs every path for real on clean runners. It checks that the skill landed for Claude Code, Codex and Antigravity, and that a rerun upgrades from the previous release and sets up Qwen Code when it appeared in between.
 
 ### By hand
 
