@@ -171,6 +171,9 @@ jobs:
       - name: Running it again upgrades to the latest release and keeps everything
         run: |
           set -euo pipefail
+          # Qwen Code appears between the two installs: the upgrade must set up an agent
+          # the first install did not see (Qwen support ships from v0.4.1)
+          mkdir -p ~/.qwen
           bash docs/install.sh | tee rerun.log
           grep -q "server=${{ matrix.rerun }}" rerun.log
           curl -fsS 127.0.0.1:9310/healthz | grep -q "\"version\":\"${LATEST#v}\""
