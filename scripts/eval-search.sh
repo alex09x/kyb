@@ -24,7 +24,7 @@ if [ "${1:-}" != "--server" ]; then
     echo "eval-search: no model.onnx in $KYB_MODEL; set KYB_MODEL" >&2
     exit 2
   fi
-  exec cargo test --release search_eval -- --nocapture
+  exec mitts test --release search_eval --nocapture
 fi
 
 ADDR="${2:?usage: scripts/eval-search.sh --server ADDR QUESTIONS.tsv}"

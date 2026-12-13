@@ -39,7 +39,7 @@ RUN mkdir -p /model \
 # --- build, with Mitts (https://github.com/alex09x/mitts) at a pinned version ---
 FROM rust:1-trixie AS builder
 ARG MITTS_VERSION=0.5.12
-RUN cargo install mitts --locked --version "${MITTS_VERSION}"
+RUN curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION="v${MITTS_VERSION}" sh
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src

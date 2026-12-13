@@ -216,11 +216,11 @@ brew install alex09x/apps/kyb && brew services start kyb
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
 KYB_VERSION=v0.4.1 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
-# crates.io: the kyb-server binary only, lexical search until KYB_MODEL is set
-cargo install knowyourbusiness --locked && kyb-server
+# crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
+mitts install knowyourbusiness --locked && kyb-server
 ```
 
-The [compose file](docs/docker-compose.yml) lists its settings. `cargo install` gives no `kyb` CLI
+The [compose file](docs/docker-compose.yml) lists its settings. `mitts install` gives no `kyb` CLI
 and no skill; add them with the installer in client mode or `bash skills/install.sh` from a
 checkout (see [CLI](#cli), [The agent skill](#the-agent-skill) and
 [Search quality](#search-quality)).
@@ -583,8 +583,8 @@ Rust: **axum** + **tantivy 0.22** + **git2** + **ort** (ONNX Runtime). A single 
 mitts test -c     # 547 cases, each in its own process
 ```
 
-Builds and tests go through [Mitts](https://github.com/alex09x/mitts), in CI and in the Docker image;
-the Cargo CLI is not used. CI builds the image and smoke-tests that the container starts and answers
+Builds and tests go through [Mitts](https://github.com/alex09x/mitts), in CI and in the Docker image.
+CI builds the image and smoke-tests that the container starts and answers
 `/healthz`, and runs the installer for real on clean Ubuntu (Docker) and macOS (Homebrew) runners.
 
 ---

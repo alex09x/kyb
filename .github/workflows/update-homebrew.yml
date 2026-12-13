@@ -8,7 +8,7 @@ name: update-homebrew-formula
 #   The release ships exactly one asset for the one supported platform:
 #     kyb-${TAG}-aarch64-apple-darwin.tar.gz
 #   The formula installs that prebuilt archive, so nothing here builds from
-#   source: no rust dependency, no cargo, no Intel fallback.
+#   source: no rust dependency, no Intel fallback.
 #
 # RACE AVOIDANCE
 #   ci.yml uploads the asset to a draft release and publishes only afterwards,
@@ -175,4 +175,4 @@ jobs:
             --head "$branch" \
             --base "$TAP_DEFAULT_BRANCH" \
             --title "kyb ${RELEASE_TAG}" \
-            --body "Point Formula/kyb.rb at the prebuilt kyb ${RELEASE_TAG} asset for aarch64-apple-darwin (Apple Silicon only, no cargo build)."
+            --body "Point Formula/kyb.rb at the prebuilt kyb ${RELEASE_TAG} asset for aarch64-apple-darwin (Apple Silicon only, prebuilt binary)."

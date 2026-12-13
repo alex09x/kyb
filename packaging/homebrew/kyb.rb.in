@@ -3,7 +3,7 @@
 # ARTIFACT CONTRACT
 #   This formula installs the prebuilt release asset produced by
 #   scripts/package-macos-arm64.sh — it never builds from source, so it declares
-#   no "rust" dependency and never invokes cargo. The archive holds a single
+#   no "rust" dependency. The archive holds a single
 #   top-level directory with bin/kyb, bin/kyb-server, the complete skills/ tree
 #   (including skills/install.sh), LICENSE, README.md and MANIFEST.txt; the
 #   install block below depends on exactly those paths.

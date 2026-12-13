@@ -598,7 +598,7 @@ mod tests {
     /// The norm is therefore checked separately.
     ///
     /// Regenerate deliberately, never casually:
-    ///     KYB_GOLDEN_REGEN=1 cargo test golden_vector -- --nocapture
+    ///     KYB_GOLDEN_REGEN=1 mitts test golden_vector --nocapture
     #[test]
     fn golden_vector_is_stable() {
         // Deliberately longer than MAX_TOKENS. A short string would embed
