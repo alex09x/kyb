@@ -16,10 +16,14 @@ Connects [Hermes Agent](https://github.com/NousResearch/hermes-agent) directly t
    curl -fsSLO https://kybmemory.com/docker-compose.yml
    KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
    ```
-2. Install and enable the plugin in Hermes:
+2. Install and enable the plugin in Hermes directly from GitHub:
+   ```bash
+   hermes plugins install alex09x/kyb/plugins/hermes --enable
+   hermes memory setup
+   ```
+   Once listed in the official Hermes plugin catalog, it can also be installed by name:
    ```bash
    hermes plugins install kyb --enable
-   hermes memory setup
    ```
    Or set `memory.provider: kyb` in `$HERMES_HOME/config.yaml` and configure `$HERMES_HOME/kyb/config.json`:
    ```json
