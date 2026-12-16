@@ -1557,10 +1557,15 @@ mod mcp_tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 12, "{names:?}");
-        // the deadline listing, the brief and the decision check only read, so a
+        assert_eq!(names.len(), 13, "{names:?}");
+        // the deadline listing, the brief, context and the decision check only read, so a
         // read-only client keeps them
-        assert!(names.contains(&"kyb_deadlines") && names.contains(&"kyb_brief"), "{names:?}");
+        assert!(
+            names.contains(&"kyb_deadlines")
+                && names.contains(&"kyb_brief")
+                && names.contains(&"kyb_context"),
+            "{names:?}"
+        );
         assert!(names.contains(&"kyb_confident_check") && names.contains(&"kyb_confident_open"), "{names:?}");
         for write in WRITE_TOOLS {
             assert!(!names.contains(&write), "{write} must not be advertised read-only");
