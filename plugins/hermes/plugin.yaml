@@ -1,0 +1,11 @@
+name: kyb
+version: "0.4.1"
+description: "Git-backed knowledge base and memory provider powered by KYB (Know Your Business)"
+author: "Alexander Panasenko"
+license: "MIT"
+requires_hermes: ">=0.21.6"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
