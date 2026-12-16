@@ -216,6 +216,15 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
     }
 
     // 3. Build structured items with verification receipts and render bounded text.
+    // Priority order when project facts exist:
+    //   1) workspace-scoped lessons (capped to at most 1/3 of max_chars so they
+    //      cannot starve project knowledge),
+    //   2) project knowledge facts (guaranteed budget, never starved by fleet-wide
+    //      global lessons),
+    //   3) global (`all`) lessons using whatever character budget remains.
+    let (ws_lessons, global_lessons): (Vec<&LessonRow>, Vec<&LessonRow>) =
+        lessons.iter().partition(|l| l.scope != "all");
+
     let mut lesson_json: Vec<Value> = Vec::new();
     let mut fact_json: Vec<Value> = Vec::new();
     let mut sources: Vec<String> = Vec::new();
@@ -229,29 +238,36 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
     lines.push(header);
     let mut used_chars = lines[0].len();
 
-    let push_line = |line: String, lines: &mut Vec<String>, used: &mut usize, trunc: &mut bool| -> bool {
-        let needed = line.len() + 1;
-        if *used + needed > max_chars {
-            *trunc = true;
-            return false;
-        }
-        *used += needed;
-        lines.push(line);
-        true
-    };
+    let push_line_under =
+        |line: String, cap: usize, lines: &mut Vec<String>, used: &mut usize, trunc: &mut bool| -> bool {
+            let needed = line.len() + 1;
+            if *used + needed > cap {
+                *trunc = true;
+                return false;
+            }
+            *used += needed;
+            lines.push(line);
+            true
+        };
 
-    if !lessons.is_empty() {
+    // 3a. Workspace-specific lessons first (bounded when facts exist).
+    if !ws_lessons.is_empty() {
+        let ws_lesson_cap = if selected.is_empty() {
+            max_chars
+        } else {
+            (used_chars + (max_chars / 3).max(240)).min(max_chars)
+        };
         let mut added_header = false;
-        for l in &lessons {
+        for l in &ws_lessons {
             let badge = if l.enforced_by.is_empty() { "" } else { " [enforced]" };
             let line = format!("  - [{}] ({}){} {}", l.key, l.scope, badge, l.title);
             if !added_header {
-                if !push_line("Rules/lessons:".into(), &mut lines, &mut used_chars, &mut truncated) {
+                if !push_line_under("Workspace rules:".into(), ws_lesson_cap, &mut lines, &mut used_chars, &mut truncated) {
                     break;
                 }
                 added_header = true;
             }
-            if !push_line(line, &mut lines, &mut used_chars, &mut truncated) {
+            if !push_line_under(line, ws_lesson_cap, &mut lines, &mut used_chars, &mut truncated) {
                 break;
             }
             sources.push(l.key.clone());
@@ -264,6 +280,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
         }
     }
 
+    // 3b. Project knowledge facts next — never starved by global `all` lessons.
     if !selected.is_empty() {
         let mut added_header = false;
         for h in &selected {
@@ -273,12 +290,12 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
             let snip = snippet_of(&h.body);
             let line = format!("  - [{}] ({}) {}: {}", h.key, vlabel, h.title, snip);
             if !added_header {
-                if !push_line("Project knowledge:".into(), &mut lines, &mut used_chars, &mut truncated) {
+                if !push_line_under("Project knowledge:".into(), max_chars, &mut lines, &mut used_chars, &mut truncated) {
                     break;
                 }
                 added_header = true;
             }
-            if !push_line(line, &mut lines, &mut used_chars, &mut truncated) {
+            if !push_line_under(line, max_chars, &mut lines, &mut used_chars, &mut truncated) {
                 break;
             }
             sources.push(h.key.clone());
@@ -290,6 +307,31 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                 "sha": h.sha,
                 "updated_at": h.updated_at,
                 "verification": vlabel,
+            }));
+        }
+    }
+
+    // 3c. Global (`all`) lessons fill any remaining character budget.
+    if !global_lessons.is_empty() {
+        let mut added_header = false;
+        for l in &global_lessons {
+            let badge = if l.enforced_by.is_empty() { "" } else { " [enforced]" };
+            let line = format!("  - [{}] ({}){} {}", l.key, l.scope, badge, l.title);
+            if !added_header {
+                if !push_line_under("Rules/lessons:".into(), max_chars, &mut lines, &mut used_chars, &mut truncated) {
+                    break;
+                }
+                added_header = true;
+            }
+            if !push_line_under(line, max_chars, &mut lines, &mut used_chars, &mut truncated) {
+                break;
+            }
+            sources.push(l.key.clone());
+            lesson_json.push(json!({
+                "key": l.key,
+                "title": l.title,
+                "scope": l.scope,
+                "enforced": !l.enforced_by.is_empty(),
             }));
         }
     }
@@ -444,5 +486,85 @@ mod tests {
         let (st, after) = call(&app, "GET", "/context?workspace=proj-alpha", None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(after["facts"][0]["verification"], "stale");
+    }
+
+    #[tokio::test]
+    async fn many_global_lessons_never_starve_project_facts() {
+        let (_dir, app) = test_app();
+        // Seed 30 long global lessons (>3500 chars total, exceeding default 2400 max_chars).
+        for i in 0..30 {
+            let (st, _) = call(
+                &app,
+                "POST",
+                "/knowledge",
+                Some(json!({
+                    "key": format!("lesson-global-rule-{i:02}"),
+                    "title": format!("Global standing guidance rule number {i:02} covering fleet release discipline and safety"),
+                    "body": "Standing rule body for every workspace.",
+                    "tags": ["lesson", "all"]
+                })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+        }
+        // Workspace-scoped lesson + target project fact + unrelated project fact.
+        let (st, _) = call(
+            &app,
+            "POST",
+            "/knowledge",
+            Some(json!({
+                "key": "lesson-proj-alpha-only",
+                "title": "Proj-alpha specific rule",
+                "body": "Applies only to proj-alpha.",
+                "tags": ["lesson", "proj-alpha"]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = call(
+            &app,
+            "POST",
+            "/knowledge",
+            Some(json!({
+                "key": "proj-alpha-radar",
+                "title": "Proj-alpha radar scanner",
+                "body": "Radar scanner runs hourly and writes digest reports to the queue.",
+                "tags": ["proj-alpha", "radar"]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = call(
+            &app,
+            "POST",
+            "/knowledge",
+            Some(json!({
+                "key": "proj-beta-radar",
+                "title": "Proj-beta radar scanner",
+                "body": "Unrelated project beta entry.",
+                "tags": ["proj-beta", "radar"]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, body) = call(
+            &app,
+            "GET",
+            "/context?workspace=proj-alpha&topic=radar%20scanner&limit=6&max_chars=2400",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let facts = body["facts"].as_array().unwrap();
+        assert_eq!(facts.len(), 1, "project fact must not be starved by global lessons: {body}");
+        assert_eq!(facts[0]["key"], "proj-alpha-radar");
+        let lessons = body["lessons"].as_array().unwrap();
+        assert!(lessons.iter().any(|l| l["key"] == "lesson-proj-alpha-only"), "{lessons:?}");
+        let text = body["text"].as_str().unwrap();
+        assert!(text.len() <= 2400, "text exceeded max_chars: {}", text.len());
+        assert!(text.contains("proj-alpha-radar"));
+        assert!(!text.contains("proj-beta-radar"), "cross-project leak");
+        assert_eq!(body["truncated"], json!(true));
     }
 }
