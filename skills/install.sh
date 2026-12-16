@@ -19,6 +19,14 @@
 # markers, so re-running updates them in place instead of appending copies.
 set -euo pipefail
 
+enable_context_push="${KYB_CONTEXT_HOOK:-}"
+for arg in "$@"; do
+  case "$arg" in
+    --enable-context-push) enable_context_push=1 ;;
+    *) echo "kyb install.sh: unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
+
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 skill_file="$SRC/kyb/SKILL.md"
 validator="$SRC/validate-frontmatter.py"
@@ -41,6 +49,9 @@ echo "✓ CLI      ~/.local/bin/kyb"
 hook_bin="$SRC/kyb/bin/kyb-hook"
 install -m 755 "$hook_bin" "$HOME/.local/bin/kyb-hook"
 echo "✓ HOOK     ~/.local/bin/kyb-hook"
+context_hook_bin="$SRC/kyb/bin/kyb-context-hook"
+install -m 755 "$context_hook_bin" "$HOME/.local/bin/kyb-context-hook"
+echo "✓ CTXHOOK  ~/.local/bin/kyb-context-hook"
 qwen_home="${QWEN_HOME:-$HOME/.qwen}"
 
 register_hook() { # register_hook <settings.json>
@@ -70,6 +81,33 @@ PY
 }
 if [ -d "$HOME/.claude" ]; then register_hook "$HOME/.claude/settings.json"; fi
 if [ -d "$qwen_home" ]; then register_hook "$qwen_home/settings.json"; fi
+
+register_context_hook() { # register_context_hook <settings.json>
+  python3 - "$1" "$HOME/.local/bin/kyb-context-hook" <<'PY'
+import json, pathlib, sys
+path, hook = pathlib.Path(sys.argv[1]), sys.argv[2]
+try:
+    settings = json.loads(path.read_text()) if path.exists() else {}
+except ValueError:
+    raise SystemExit(f"kyb: {path} is not valid JSON; the context hook was not registered")
+hooks = settings.setdefault("hooks", {})
+ups = hooks.setdefault("UserPromptSubmit", [])
+handler = {"type": "command", "command": hook, "timeout": 3, "statusMessage": "kyb context"}
+for group in ups:
+    group["hooks"] = [c for c in group.get("hooks", []) if c.get("command") != hook]
+ups[:] = [g for g in ups if g.get("hooks")]
+ups.append({"hooks": [handler]})
+path.parent.mkdir(parents=True, exist_ok=True)
+tmp = path.with_name(path.name + ".kyb-tmp")
+tmp.write_text(json.dumps(settings, indent=2) + "\n")
+tmp.replace(path)
+PY
+  echo "✓ CTXREG   $1 (UserPromptSubmit)"
+}
+if [ -n "$enable_context_push" ]; then
+  if [ -d "$HOME/.claude" ]; then register_context_hook "$HOME/.claude/settings.json"; fi
+  if [ -d "$qwen_home" ]; then register_context_hook "$qwen_home/settings.json"; fi
+fi
 
 # The server address is deployment-specific and never lives in this repo:
 # the deployer passes KYB_SERVER (from its own gitignored fleet config) and

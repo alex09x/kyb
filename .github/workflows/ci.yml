@@ -42,6 +42,8 @@ jobs:
         run: bash scripts/test-cli-preflight.sh
       - name: Verify CLI attribution under nested agents
         run: bash scripts/test-cli-attribution.sh
+      - name: Check context push test script syntax
+        run: bash -n scripts/test-context-push.sh
       - name: Verify incident/task CLI tag presence
         run: python3 scripts/test-cli-tags.py
       - name: Verify tag filtering and incident/task tag forms
@@ -238,6 +240,8 @@ jobs:
         run: KYB_SERVER=./target/release/kyb-server bash scripts/test-cli-deadlines.sh
       - name: Exercise the session brief and its hook through the CLI
         run: KYB_SERVER=./target/release/kyb-server bash scripts/test-cli-brief.sh
+      - name: Exercise workspace context push and hook isolation
+        run: KYB_TEST_SERVER=./target/release/kyb-server bash scripts/test-context-push.sh
       - name: Exercise CLI exit codes
         run: KYB_SERVER=./target/release/kyb-server bash scripts/test-cli-exit-codes.sh
 

@@ -214,7 +214,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.5.0 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.6.0 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
@@ -454,6 +454,27 @@ Antigravity's and Codex's own call metadata is read when there is no hook. Heade
 client: `X-Kyb-Agent`, `X-Kyb-Session`, `X-Kyb-Workspace`, `X-Kyb-Via`. Workspaces are a
 repository name and a path inside it, never an absolute path. Attribution is forensics, not
 identity: it grants nothing (tokens do that) and `GET /whoami` echoes what a request claims.
+
+## Workspace context push (`kyb context`)
+
+`kyb brief` summarizes fleet-wide live state. For a short, bounded, **workspace-isolated**
+context block scoped to the active project (with optional task-topic ranking, verification
+status, explicit source keys, zero duplicates, and hard character budget):
+
+```bash
+kyb context --workspace /path/to/project --topic "deploy port" --limit 6 --max-chars 2400
+```
+
+- When `--workspace` is empty or undefined, zero project facts are returned (fail-closed isolation).
+- Over MCP: `kyb_context`.
+- **Automatic delivery at session start (opt-in):** run `bash skills/install.sh --enable-context-push`
+  to register `~/.local/bin/kyb-context-hook` on `UserPromptSubmit` in Claude Code / Qwen Code
+  (the disabled `SessionStart` hook is not restored). It injects context once per primary
+  `session_id` using the first prompt as `topic`, skips subagents, and fails open when KYB is
+  unreachable. Hermes Agent users get automatic per-turn recall via [plugins/hermes](plugins/hermes/README.md).
+- **Promoting local notes to KYB:** distill verified, reusable facts into KYB via `kyb add` +
+  `kyb verify --how "..."` and leave a short key pointer locally. Never upload private files,
+  secrets, or raw conversations, and never bulk-migrate or delete local memory.
 
 ## Web UI and Control Room
 

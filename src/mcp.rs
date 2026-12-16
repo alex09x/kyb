@@ -664,6 +664,15 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             push(&mut query, "workspace", text_arg(args, "workspace"));
             Call { method: "GET", path: "/brief".into(), query, body: None }
         }
+        "kyb_context" => {
+            let mut query = Vec::new();
+            push(&mut query, "workspace", text_arg(args, "workspace"));
+            push(&mut query, "topic", text_arg(args, "topic"));
+            push(&mut query, "tag", text_arg(args, "tag"));
+            push(&mut query, "limit", text_arg(args, "limit"));
+            push(&mut query, "max_chars", text_arg(args, "max_chars"));
+            Call { method: "GET", path: "/context".into(), query, body: None }
+        }
         "kyb_confident_check" => {
             require(args, &["gist"])?;
             let mut query = Vec::new();
@@ -1014,6 +1023,20 @@ name of its folder - so the lessons scoped to it are listed too"},
             }},
         }),
         json!({
+            "name": "kyb_context",
+            "description": "Short, bounded, workspace-isolated context for the active project: \
+applicable rules/lessons and the most relevant project knowledge facts (optionally ranked by \
+the current task topic), with verification status and sources. Read-only context, not a to-do \
+list. Returns no project facts when workspace is omitted or empty.",
+            "inputSchema": {"type": "object", "properties": {
+                "workspace": {"type": "string", "description": "project folder path or workspace name"},
+                "topic": {"type": "string", "description": "optional current task or prompt used to rank facts"},
+                "tag": {"type": "string", "description": "optional comma-separated extra tags"},
+                "limit": {"type": "integer", "description": "max knowledge facts (1-20, default 6)"},
+                "max_chars": {"type": "integer", "description": "hard character cap for rendered text (400-8000, default 2400)"},
+            }},
+        }),
+        json!({
             "name": "kyb_confident_check",
             "description": "Before you ask the owner to decide something - a release, a deploy, a \
 push, a deletion, a public post, a design choice - ask what the owner taught and decided before \
@@ -1330,7 +1353,7 @@ mod mcp_tests {
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
 
-        assert_eq!(names.len(), 22, "got {names:?}");
+        assert_eq!(names.len(), 23, "got {names:?}");
         let unique: HashSet<&&str> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "duplicate tool name in {names:?}");
         for tool in tools {
@@ -1534,10 +1557,15 @@ mod mcp_tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 12, "{names:?}");
-        // the deadline listing, the brief and the decision check only read, so a
+        assert_eq!(names.len(), 13, "{names:?}");
+        // the deadline listing, the brief, context and the decision check only read, so a
         // read-only client keeps them
-        assert!(names.contains(&"kyb_deadlines") && names.contains(&"kyb_brief"), "{names:?}");
+        assert!(
+            names.contains(&"kyb_deadlines")
+                && names.contains(&"kyb_brief")
+                && names.contains(&"kyb_context"),
+            "{names:?}"
+        );
         assert!(names.contains(&"kyb_confident_check") && names.contains(&"kyb_confident_open"), "{names:?}");
         for write in WRITE_TOOLS {
             assert!(!names.contains(&write), "{write} must not be advertised read-only");
