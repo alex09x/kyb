@@ -740,3 +740,44 @@ ran in, as far as the client could tell. `kyb history <key>` shows them as `by`:
 
 This is forensics, not identity: it grants nothing and is only what the client claimed. The
 signer of the commit (`author`) is the token holder, when a token was presented.
+
+---
+
+## Workspace context push (`kyb context` and `kyb-context-hook`)
+
+`kyb brief` covers fleet-wide live state (incidents, deadlines, active work, lessons). When you
+want only a **compact, strictly workspace-isolated** context block for the current project:
+
+```bash
+kyb context --workspace /path/to/project --topic "current task summary" --limit 6 --max-chars 2400
+```
+
+- Returns applicable rules/lessons (`workspace` + `all`) and up to `--limit` project knowledge
+  entries (tagged with the workspace or keyed `<workspace>-*`), ranked by `--topic` when given,
+  with verification status (`verified` | `stale` | `unchecked`), source keys, zero duplicates,
+  and a hard `--max-chars` cap.
+- If `--workspace` is empty or undefined, **zero project facts are returned** (fail-closed
+  project isolation).
+- Over MCP: `kyb_context`.
+- **Automatic opt-in push delivery (Claude Code / Qwen Code):** `skills/install.sh` installs
+  `~/.local/bin/kyb-context-hook`. Enable it explicitly with:
+  ```bash
+  bash skills/install.sh --enable-context-push
+  ```
+  This registers `kyb-context-hook` on `UserPromptSubmit` (never `SessionStart`). On the first
+  prompt of a primary session it queries `GET /context` with `cwd` and the prompt as `topic`,
+  injects the bounded block once per `session_id`, skips subagents, and fails open (exit 0,
+  empty output) if KYB is unreachable.
+
+## Promoting verified facts from local notes to KYB
+
+When a local project note or provider memory file holds a verified operational fact that other
+agents will need:
+
+1. Check KYB first (`kyb query "..."` / `kyb confident lessons --all`) so you update rather than duplicate.
+2. Write the distilled, verified fact in English with `kyb add --key <slug> --title "..." --tags <workspace>,...`
+   and record how you checked it with `kyb verify <slug> --how "<command/file observed>"`.
+3. Optionally leave a short pointer (`See KYB key <slug>`) in your local note.
+
+**Boundaries:** Never upload private files, secrets/tokens, personal notes, or raw conversation
+transcripts; never bulk-migrate or delete local memory directories.

@@ -456,6 +456,8 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb deadlines [--within 30d] [--overdue] [--hard] [--tag a,b] [--assignee A] [--json]
                                                     (open tasks with a due date: overdue / this week / later)
   kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--workspace W] [--json]
+  kyb context [--workspace PATH|NAME] [--topic "..."] [--tag a,b] [--limit N] [--max-chars M]
+              [--json] [--quiet-offline]             (short, bounded, workspace-isolated context block)
   kyb confident learn --key lesson-<slug> --title "<the lesson>" --scope all|here|<p,...> [--tags a,b]
                       [--enforced-by <key,...>]   (the entries describing the hook or check enforcing it)
                                                 (what the owner taught; body on stdin, --template)
@@ -907,6 +909,44 @@ for bucket in ("overdue", "this_week", "later"):
         if r.get("assignee"):
             note += ", " + r["assignee"]
         print("  %-10s %s%s  %s  (%s)" % (when, "HARD " if r.get("hard") else "", r["key"], r["title"], note))
+'
+    ;;
+  context)
+    workspace=""; workspace_set=""; topic=""; tag=""; limit=""; max_chars=""; as_json=""; quiet_offline=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --workspace) workspace="$2"; workspace_set=1; shift 2 ;;
+        --topic) topic="$2"; shift 2 ;;
+        --tag|--tags) tag="$2"; shift 2 ;;
+        --limit) limit="$2"; shift 2 ;;
+        --max-chars) max_chars="$2"; shift 2 ;;
+        --json) as_json=1; shift ;;
+        --quiet-offline) quiet_offline=1; shift ;;
+        *) die "context: unknown flag $1" ;;
+      esac
+    done
+    if [ -z "$workspace_set" ]; then workspace="$(kyb_workspace)"; fi
+    if [ -n "$quiet_offline" ]; then
+      if ! curl -sf -m 2 "$BASE/healthz" >/dev/null 2>&1; then exit 0; fi
+    fi
+    require_capability context "kyb context" "An older server has no /context route; upgrade the server."
+    qs="workspace=$(urlenc "$workspace")"
+    [ -n "$topic" ] && qs="$qs&topic=$(urlenc "$topic")"
+    [ -n "$tag" ] && qs="$qs&tag=$(urlenc "$tag")"
+    [ -n "$limit" ] && qs="$qs&limit=$(urlenc "$limit")"
+    [ -n "$max_chars" ] && qs="$qs&max_chars=$(urlenc "$max_chars")"
+    if [ -n "$quiet_offline" ]; then
+      out="$(kyb_curl "$BASE/context?$qs" 2>/dev/null)" || exit 0
+    else
+      out="$(kyb_curl "$BASE/context?$qs")"
+    fi
+    if [ -n "$as_json" ]; then printf '%s\n' "$out" | pretty; exit 0; fi
+    printf '%s' "$out" | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+text = c.get("text") or ""
+if text:
+    print(text)
 '
     ;;
   brief)
