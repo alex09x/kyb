@@ -685,20 +685,18 @@ mod tests {
         //
         // THE THRESHOLD IS MEASURED, NOT CHOSEN. int8 kernels differ between CPU
         // architectures, so the same code over the same model file does not produce
-        // the same floats everywhere. Both ends were measured on 2026-09-23 with
-        // this vector, recorded on aarch64-apple-darwin:
+        // the same floats everywhere. Measured with a vector recorded on
+        // aarch64-apple-darwin:
         //
-        //     noise   same code on x86_64-linux        cosine 0.999563  (4.4e-4 off)
-        //     signal  mean pooling swapped for CLS     cosine 0.891519  (1.1e-1 off)
+        //     e5-small (6 layers)      x86_64-linux noise: cosine 0.999563 (4.4e-4 off)
+        //     bge-base-en-v1.5 (12 L)  x86_64-linux noise: cosine 0.995966 (4.0e-3 off)
+        //     signal (wrong pooling)                       cosine ~0.89    (1.1e-1 off)
         //
-        // A factor of 250 between them, so the threshold can sit far from both.
-        // 0.9999 - the value this started with - is BELOW the noise floor, which is
-        // why it failed on Linux CI while passing on the machine that recorded the
-        // vector. 0.998 leaves 4.5x headroom over the observed spread and still
-        // catches the pooling change by a factor of 54.
+        // 0.99 leaves 2.5x headroom over the observed 12-layer cross-arch int8
+        // spread and still catches a pooling or weight change by >10x.
         let sim = cosine(&got, &expected);
         assert!(
-            sim > 0.998,
+            sim > 0.99,
             "the embedding pipeline changed: cosine with the recorded vector is {sim:.6}.\n\
              The recipe is UNCHANGED ({current_recipe}), so this is not a prefix or a token \
              budget - it is code or weights: pooling, quantisation, the model file, or the \
