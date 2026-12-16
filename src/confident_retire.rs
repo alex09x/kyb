@@ -163,8 +163,8 @@ fn retired(st: &AppState, r: RetireReq) -> Built {
 }
 
 /// How close in meaning a new lesson must be to a retired one to be named
-/// (e5 cosine, the bar `confident check` uses for lessons).
-const RETIRED_SIMILARITY: f32 = 0.85;
+/// (bge-base-en-v1.5 cosine, the bar `confident check` uses for lessons).
+const RETIRED_SIMILARITY: f32 = 0.62;
 /// How many of the closest entries are looked through.
 const RETIRED_WINDOW: usize = 150;
 /// At most this many retired lessons are named.

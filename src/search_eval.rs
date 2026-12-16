@@ -34,9 +34,9 @@ const TOP: usize = 5;
 /// As many candidates per side as the server fuses.
 const CANDIDATES: usize = 24;
 /// What the shipped search must keep over all questions: (top-1, recall@5).
-/// Measured 64 and 76 of 85 with the pinned model; the margin absorbs int8
-/// arithmetic differing slightly between CPUs. Raise them when search improves.
-const FLOOR: (usize, usize) = (61, 74);
+/// Measured 61 and 81 of 85 with the pinned bge-base-en-v1.5 int8 model; the
+/// margin absorbs int8 arithmetic differing slightly between CPUs.
+const FLOOR: (usize, usize) = (59, 78);
 
 struct Question {
     kind: String,

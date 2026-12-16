@@ -61,7 +61,7 @@ reports**: what broke, the impact, how to live with it, and how it ended.
   the latest version of every key *and every historical version*, so agents can search what
   the knowledge said before it changed (`--history`: "what moved where").
 - **Search is hybrid** — BM25 with English stemming fused (reciprocal rank) with vector
-  search over every entry (multilingual-e5-small, int8 ONNX, runs locally on CPU in ~5 ms).
+  search over every entry (bge-base-en-v1.5, int8 ONNX, runs locally on CPU in ~7 ms).
   A question in words the entry never uses can still land; exact technical terms rank first.
   No model on disk → the service runs lexical-only.
 - **Entries are English** — a write with a word in another script outside code is refused,
@@ -79,7 +79,7 @@ reports**: what broke, the impact, how to live with it, and how it ended.
 
 Agents use the `kyb` CLI over HTTP. The Rust/axum server stores Markdown and history in Git,
 then builds search state from that history. Tantivy provides BM25 search; an optional
-multilingual-e5-small ONNX model supplies in-memory vectors. Reciprocal rank fusion combines
+bge-base-en-v1.5 ONNX model supplies in-memory vectors. Reciprocal rank fusion combines
 lexical and semantic candidates. All search modules run inside the server. Without a model,
 lexical search still works.
 
@@ -214,7 +214,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.4.1 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.5.0 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
@@ -539,37 +539,32 @@ entry, 16 that name a rare term from it, and 14 that are an entry's key or whole
 script needs the model (`KYB_MODEL`, `./model` by default) and prints top-1 (the right entry
 comes first) and recall@5 (it is among the first five).
 
-Measured 2026-12-09 with the pinned multilingual-e5-small int8, each cell top-1 / recall@5:
+Measured 2026-12-16 with the pinned bge-base-en-v1.5 int8, each cell top-1 / recall@5:
 
 | search | paraphrase | keyword | exact | all 85 |
 |---|:---:|:---:|:---:|:---:|
 | lexical only (BM25) | 25 / 34 | 11 / 16 | 14 / 14 | 50 / 64 |
-| vector only | 32 / 47 | 12 / 16 | 11 / 14 | 55 / 77 |
-| fused, as shipped | 36 / 46 | 14 / 16 | 14 / 14 | 64 / 76 |
+| vector only | 36 / 50 | 11 / 16 | 12 / 14 | 59 / 80 |
+| fused, as shipped | 35 / 51 | 12 / 16 | 14 / 14 | 61 / 81 |
 
-The fusion constants come from the sweep the script prints. With the vector list weighted 0.8
-against BM25, the right entry came first more often than at 0.4 to 0.7 for every rank constant
-from 10 up, and k=10 scored best: 64 first, against 61 at the usual k=60. Rank constants from
-10 to 60 differ by three questions or fewer, so here the weight matters more than k. The
-server used k=60 and weight 0.6 before this evaluation, which scores 58 / 75.
+The fusion constants come from the sweep the script prints. With `bge-base-en-v1.5` (an
+English-only model matching KYB's English-only canon), `k=5` and vector weight `0.8` score
+61 / 81 overall — lifting paraphrase recall@5 from 46 / 55 (under the previous
+`multilingual-e5-small` default) to 51 / 55 while keeping agreed-on hits ahead of single-list
+hits.
 
-A query equal to an entry's key or whole title puts that entry first. The fused search already
-did that for all 14 such questions on this base; the rule is for a base where another entry
-repeats the key often enough to outscore it on words, and a test covers that case.
-
-e5-small-v2, an English-only model of the same size, does no better: 56 / 76 alone and 55 / 75
-fused at the old constants, against 55 / 77 and 58 / 75 for multilingual-e5-small, and 60
-first at its best constants against 64. KYB keeps multilingual-e5-small, although the
-English-only model is a third of the size (34 MB against 118 MB).
+A query equal to an entry's key or whole title puts that entry first. The rule protects against
+a base where another entry repeats the key often enough to outscore it on words, and a test
+covers that case.
 
 The CI job that downloads the model runs the evaluation and fails when the shipped search
-drops below 61 first or 74 in the top five.
+drops below 59 first or 78 in the top five.
 
 `scripts/eval-search.sh --server ADDR QUESTIONS.tsv` asks your own questions, in the same TSV
 format, of a running server and scores lexical against hybrid search. Numbers from one base
 say little about another, so score your own before drawing conclusions about it.
 
-e5-small ships in the Docker image (`MODEL_REPO` build arg to swap). Without a model on
+bge-base-en-v1.5 ships in the Docker image (`MODEL_REPO` build arg to swap). Without a model on
 disk the service degrades to lexical-only by design.
 
 ---

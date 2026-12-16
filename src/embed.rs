@@ -1,5 +1,5 @@
-//! Semantic search with a small multilingual embedding model
-//! (multilingual-e5-small, int8 ONNX) served locally through ONNX Runtime.
+//! Semantic search with an English embedding model
+//! (bge-base-en-v1.5, int8 ONNX) served locally through ONNX Runtime.
 //!
 //! Lexical search cannot bridge synonyms: a colloquial name for a database
 //! shares no token with the entry that documents it.
@@ -14,9 +14,9 @@ use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// e5 models are trained with these prefixes and degrade noticeably without them.
-const QUERY_PREFIX: &str = "query: ";
-const PASSAGE_PREFIX: &str = "passage: ";
+/// BGE v1.5 retrieval instruction prefix for queries; passages take no prefix.
+const QUERY_PREFIX: &str = "Represent this sentence for searching relevant passages: ";
+const PASSAGE_PREFIX: &str = "";
 /// Long bodies are truncated: the head of an entry carries its topic.
 const MAX_TOKENS: usize = 512;
 
@@ -68,7 +68,7 @@ impl Embedder {
         self.embed(&prefixed)
     }
 
-    /// Mean-pooled, L2-normalized vectors, so cosine is a plain dot product.
+    /// CLS-pooled, L2-normalized vectors, so cosine is a plain dot product.
     fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(vec![]);
@@ -116,19 +116,9 @@ impl Embedder {
         let mut out = Vec::with_capacity(batch);
         for row in 0..batch {
             let mut acc = vec![0f32; dim];
-            let mut n = 0f32;
-            for (col, enc) in encodings[row].get_attention_mask().iter().enumerate() {
-                if *enc == 0 {
-                    continue;
-                }
-                n += 1.0;
+            if !encodings[row].get_attention_mask().is_empty() {
                 for d in 0..dim {
-                    acc[d] += hidden[[row, col, d]];
-                }
-            }
-            if n > 0.0 {
-                for v in acc.iter_mut() {
-                    *v /= n;
+                    acc[d] = hidden[[row, 0, d]];
                 }
             }
             let norm = acc.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -168,7 +158,7 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 /// a query embedded under a different instruction is not comparable with the
 /// passages it is scored against.
 fn embedding_recipe() -> String {
-    format!("q={QUERY_PREFIX}|p={PASSAGE_PREFIX}|max_tokens={MAX_TOKENS}")
+    format!("q={QUERY_PREFIX}|p={PASSAGE_PREFIX}|max_tokens={MAX_TOKENS}|pool=cls")
 }
 
 fn fingerprint_of(weights: &str, recipe: &str) -> String {
@@ -514,10 +504,10 @@ impl Semantic {
 }
 
 /// The rank constant of reciprocal rank fusion. Chosen on the committed
-/// evaluation in eval/search (scripts/eval-search.sh) rather than taken from
-/// the literature's default of 60: k=10 put the right entry first most often
-/// there, though k from 10 to 60 differ by a few questions only.
-pub const RRF_K: f64 = 10.0;
+/// evaluation in eval/search (scripts/eval-search.sh): with bge-base-en-v1.5,
+/// k=5 and w=0.8 score 61/85 top-1 and 81/85 recall@5 while keeping an
+/// agreed-on hit ahead of a single-list hit.
+pub const RRF_K: f64 = 5.0;
 /// How much the vector list counts against the lexical one in the fusion. On
 /// the same evaluation 0.8 beat 0.4 to 0.7 at every k from 10 up.
 pub const SEMANTIC_WEIGHT: f64 = 0.8;
@@ -861,14 +851,14 @@ mod tests {
 
     // Runs only when a model is present: CI and dev machines stay lexical-only.
     #[test]
-    fn model_understands_cross_language_synonyms() {
+    fn model_understands_english_paraphrase_synonyms() {
         let dir = std::path::Path::new("model");
         if !dir.join("model.onnx").exists() {
             eprintln!("skipping: no model in ./model");
             return;
         }
         let mut e = Embedder::load(dir).unwrap();
-        let q = e.embed_query("где живёт монга").unwrap();
+        let q = e.embed_query("which machine hosts the document database").unwrap();
         let docs = e
             .embed_passages(&[
                 "MongoDB runs on host-a and is the authoritative database".into(),
@@ -877,6 +867,6 @@ mod tests {
             .unwrap();
         let mongo = cosine(&q, &docs[0]);
         let noise = cosine(&q, &docs[1]);
-        assert!(mongo > noise, "russian slang must reach the english entry: {mongo} vs {noise}");
+        assert!(mongo > noise + 0.1, "english paraphrase must reach the matching entry: {mongo} vs {noise}");
     }
 }

@@ -6,10 +6,10 @@ RUN apt-get update \
 # Pinned to one commit of the model repository and checked by SHA-256, so a
 # change upstream cannot change what the image embeds with. A new pin changes
 # all three values together (packaging/docker-mcp/Dockerfile and ci.yml too).
-ARG MODEL_REPO=Xenova/multilingual-e5-small
-ARG MODEL_REVISION=761b726dd34fb83930e26aab4e9ac3899aa1fa78
-ARG MODEL_SHA256=f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193
-ARG TOKENIZER_SHA256=0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39
+ARG MODEL_REPO=Xenova/bge-base-en-v1.5
+ARG MODEL_REVISION=4d6cd88e18e51a5e020c2c305726d76ada9c03cf
+ARG MODEL_SHA256=c9729cc84cbd0e9fecc759505d2be65916c9fe05222d7ea26c65fcb3382af38d
+ARG TOKENIZER_SHA256=d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66
 RUN mkdir -p /model \
     && curl -fsSL -o /model/model.onnx \
        "https://huggingface.co/${MODEL_REPO}/resolve/${MODEL_REVISION}/onnx/model_quantized.onnx" \

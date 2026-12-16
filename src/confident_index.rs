@@ -26,10 +26,10 @@ pub const SAME_SESSION_SECS: i64 = 3600;
 pub const MAX_PRECEDENTS: usize = 3;
 /// Below this similarity a record is not offered at all. Vectors and token
 /// overlap live on different scales, hence two floors. The vector floor is set
-/// for multilingual-e5-small on short English gists: on a probe of 15 decisions
-/// phrased three ways, unrelated pairs had p95 0.849 and same-decision pairs
-/// p50 0.878. A starting point, to be tuned on real records.
-pub const VECTOR_FLOOR: f32 = 0.85;
+/// for bge-base-en-v1.5 on short English gists: on a probe of 10 decisions
+/// phrased two ways, unrelated pairs had p95 0.574 (max 0.612) and
+/// same-decision pairs had p25 0.656 (p50 0.724).
+pub const VECTOR_FLOOR: f32 = 0.62;
 pub const LEXICAL_FLOOR: f32 = 0.20;
 const KIND_BONUS: f32 = 0.05;
 const TARGET_BONUS: f32 = 0.05;

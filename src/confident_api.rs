@@ -70,9 +70,9 @@ async fn run_check(st: &AppState, q: &Query<'_>) -> Check {
 
 /// At most this many lessons ride along with a check.
 const LESSONS_IN_CHECK: usize = 3;
-/// How close in meaning a lesson must be to the step to be shown (e5 cosine;
-/// the same bar as a precedent, since e5 rates unrelated English near 0.8).
-const LESSON_SIMILARITY: f32 = 0.85;
+/// How close in meaning a lesson must be to the step to be shown (bge-base-en-v1.5
+/// cosine; the same bar as a precedent in confident_index).
+const LESSON_SIMILARITY: f32 = 0.62;
 /// How many of the closest entries are looked through for lessons.
 const LESSON_WINDOW: usize = 150;
 
