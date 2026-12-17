@@ -45,7 +45,9 @@ class ExportTest(unittest.TestCase):
         rows = [entry("alpha", body="see [[bravo]] and [[missing]]"), entry("bravo", title='Say "hi": x'),
                 entry("gone", state="retracted"), entry("inc-old", kind="incident", state="archived"),
                 entry("hush", tags=["Private"]), entry("keys", body="password = hunter2hunter2"),
-                entry("old", tags=["retired"])]
+                entry("old", tags=["retired"]),
+                entry("lesson-retired-x", tags=["lesson-retired"]),
+                entry("withdrawn-x", title="[withdrawn] Old rule")]
         out, summary = self.run_export(rows)
         self.assertEqual(summary["notes"], 2)
         self.assertEqual(sorted(os.listdir(out)), ["entries", "export-manifest.json", "index.md"])
@@ -61,10 +63,14 @@ class ExportTest(unittest.TestCase):
         self.assertIn("[[alpha]]", index)
         self.assertIn("not a privacy boundary", index)
         manifest = json.loads(Path(out, "export-manifest.json").read_text())
-        self.assertEqual(manifest["left_out"]["gone"], "retracted")
-        self.assertEqual(manifest["left_out"]["hush"], "private-tag")
-        self.assertEqual(manifest["left_out"]["keys"], "looks-like-credential")
-        self.assertNotIn("hunter2", "".join(p.read_text() for p in Path(out).rglob("*") if p.is_file()))
+        self.assertEqual(manifest["completeness_verified"], False)
+        self.assertEqual(manifest["left_out"]["retracted"], 1)
+        self.assertEqual(manifest["left_out"]["private-tag"], 1)
+        self.assertEqual(manifest["left_out"]["looks-like-credential"], 1)
+        self.assertEqual(manifest["left_out"]["retired"], 3)
+        all_text = "".join(p.read_text() for p in Path(out).rglob("*") if p.is_file())
+        for secret_or_skipped in ("hunter2", "hush", "gone", "lesson-retired-x", "withdrawn-x"):
+            self.assertNotIn(secret_or_skipped, all_text)
 
     def test_include_archived_never_brings_back_retracted(self):
         _, s = self.run_export([entry("a"), entry("task-x", kind="task", state="archived"),
@@ -117,8 +123,10 @@ class ExportTest(unittest.TestCase):
         with self.assertRaises(ex.ExportError):
             ex.export(self.write(rows), str(self.dir / "v"))
         rows[0]["total"] = 1
-        _, s = self.run_export(rows)
+        out, s = self.run_export(rows)
         self.assertEqual(s["source_snapshot"], "sha1")
+        manifest = json.loads(Path(out, "export-manifest.json").read_text())
+        self.assertEqual(manifest["completeness_verified"], True)
 
     def test_never_overwrites_or_merges(self):
         src = self.write([entry("a")])

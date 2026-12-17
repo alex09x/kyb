@@ -25,7 +25,8 @@ from collections import Counter
 KINDS = ("knowledge", "incident", "task")
 STATES = ("active", "archived", "retracted")
 PRIVATE_TAGS = {"private", "secret", "secrets", "credential", "credentials", "confidential"}
-RETIRED_TAGS = {"retired", "retracted", "deprecated"}
+RETIRED_TAGS = {"retired", "retracted", "deprecated", "lesson-retired", "withdrawn", "superseded"}
+RETIRED_TITLE_PREFIXES = ("[withdrawn]", "[merged into ", "[superseded]")
 SECRET_RES = [re.compile(p, re.I) for p in (
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----", r"\bAKIA[0-9A-Z]{16}\b", r"\bgh[pousr]_[A-Za-z0-9]{30,}",
     r"\bsk-[A-Za-z0-9_-]{20,}", r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
@@ -110,6 +111,9 @@ def skip_reason(e, include_archived):
     if tags & PRIVATE_TAGS:
         return "private-tag"
     if tags & RETIRED_TAGS or str(e.get("status") or "").lower() == "retired":
+        return "retired"
+    title_lc = e["title"].strip().lower()
+    if any(title_lc.startswith(p) for p in RETIRED_TITLE_PREFIXES):
         return "retired"
     if any(r.search(e["title"] + "\n" + e["body"]) for r in SECRET_RES):
         return "looks-like-credential"
@@ -225,12 +229,11 @@ def export(source, out, snapshot_label=None, include_archived=False):
     entries, header = read_snapshot(source)
     snapshot = (header or {}).get("snapshot") or snapshot_label or "unspecified"
     check_target(out, source)
-    kept, skipped, reasons = [], Counter(), {}
+    kept, skipped = [], Counter()
     for e in entries:
         why = skip_reason(e, include_archived)
         if why:
             skipped[why] += 1
-            reasons[e["key"]] = why
         else:
             kept.append(e)
     stems = {e["key"] for e in kept}
@@ -246,8 +249,13 @@ def export(source, out, snapshot_label=None, include_archived=False):
                 f.write(render_note(e, stems, snapshot))
         with open(os.path.join(stage, "index.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(render_index(kept, skipped, snapshot, len(entries)))
-        manifest = {"source_snapshot": snapshot, "exported": mapping, "left_out": reasons,
-                    "note": "Copy for reading, not a privacy boundary. Review before sharing."}
+        manifest = {
+            "source_snapshot": snapshot,
+            "completeness_verified": header is not None,
+            "exported": mapping,
+            "left_out": dict(sorted(skipped.items())),
+            "note": "Copy for reading, not a privacy boundary. Review before sharing.",
+        }
         with open(os.path.join(stage, "export-manifest.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2, ensure_ascii=False)
             f.write("\n")
