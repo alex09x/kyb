@@ -13,6 +13,7 @@ mod auth;
 mod brief;
 mod brief_api;
 mod context_api;
+mod context_cues;
 mod config;
 mod confident;
 mod confident_api;
@@ -2089,7 +2090,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 13] = [
+const CAPABILITIES: [&str; 14] = [
     "as_of",
     "base",
     "brief",
@@ -2097,6 +2098,7 @@ const CAPABILITIES: [&str; 13] = [
     "confident",
     "confident_lint",
     "context",
+    "context_cues",
     "deadlines",
     "diff",
     "enforced_by",
@@ -4482,6 +4484,7 @@ mod published_claims {
             ("confident", "/confident/check?gist=release%20patch%20vs%20minor"),
             ("confident_lint", "/confident/lint"),
             ("context", "/context?workspace=orders-api"),
+            ("context_cues", "/context?workspace=orders-api&role=reviewer&areas=auth&stack=rust&failure=timeout&max_lessons=2"),
             ("deadlines", "/deadlines"),
             ("diff", "/knowledge/svc/diff"),
             ("enforced_by", "/knowledge/svc"),

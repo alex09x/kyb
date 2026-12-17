@@ -671,6 +671,11 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             push(&mut query, "tag", text_arg(args, "tag"));
             push(&mut query, "limit", text_arg(args, "limit"));
             push(&mut query, "max_chars", text_arg(args, "max_chars"));
+            push(&mut query, "role", text_arg(args, "role"));
+            push(&mut query, "areas", text_arg(args, "areas"));
+            push(&mut query, "stack", text_arg(args, "stack"));
+            push(&mut query, "failure", text_arg(args, "failure"));
+            push(&mut query, "max_lessons", text_arg(args, "max_lessons"));
             Call { method: "GET", path: "/context".into(), query, body: None }
         }
         "kyb_confident_check" => {
@@ -1034,6 +1039,11 @@ list. Returns no project facts when workspace is omitted or empty.",
                 "tag": {"type": "string", "description": "optional comma-separated extra tags"},
                 "limit": {"type": "integer", "description": "max knowledge facts (1-20, default 6)"},
                 "max_chars": {"type": "integer", "description": "hard character cap for rendered text (400-8000, default 2400)"},
+                "role": {"type": "string", "description": "optional agent role cue (e.g. reviewer, builder, release)"},
+                "areas": {"type": "string", "description": "optional comma-separated subsystem/area cues"},
+                "stack": {"type": "string", "description": "optional comma-separated tech stack cues"},
+                "failure": {"type": "string", "description": "optional failure or error cue"},
+                "max_lessons": {"type": "integer", "description": "optional hard cap on emitted lessons (0-50)"},
             }},
         }),
         json!({
