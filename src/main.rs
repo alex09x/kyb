@@ -14,6 +14,7 @@ mod brief;
 mod brief_api;
 mod context_api;
 mod context_cues;
+mod editor_safety;
 mod config;
 mod confident;
 mod confident_api;
@@ -216,7 +217,7 @@ fn vector_docs(st: &AppState) -> Option<Vec<(String, String)>> {
     st.semantic.as_ref()?;
     // live tree + archived incidents/tasks: everything the default search
     // covers must be reachable semantically too
-    let mut entries = match st.store.list_head() {
+    let mut entries = match st.store.list_committed() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("kyb: cannot list canon for embeddings: {e:#}");
@@ -606,6 +607,9 @@ fn commit_locked(
     if let Err(e) = validate_task_parent_chain(st, &entry) {
         return ((StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))), None);
     }
+    if let Err(reply) = editor_safety::guard_clean_tree(st, &entry.key, Some(&entry)) {
+        return (reply, None);
+    }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     // Asked before the write, while "absent from the tree but present in
     // history" is still distinguishable from "just created".
@@ -671,28 +675,27 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         .any(|t| t.eq_ignore_ascii_case(brief::LESSON_TAG));
     let probe = lesson.then(|| (r.key.clone(), r.title.clone()));
     let mut reply = locked_write(&st, move |st| {
-        if let Some(base) = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-            check_base(st, &r.key, base)?;
-        }
         let enforced_by = r.enforced_by.unwrap_or_else(|| {
             // an invalid key is refused by validate; it must not reach the disk first
             let stored = model::is_valid_key(&r.key)
-                .then(|| st.store.get(&r.key).ok().flatten())
+                .then(|| st.store.get_committed(&r.key).ok().flatten())
                 .flatten();
             stored.map(|e| e.enforced_by).unwrap_or_default()
         });
-        Ok((
-            model::Entry {
-                key: r.key,
-                title: r.title,
-                tags: r.tags,
-                refs: r.refs,
-                enforced_by,
-                body: r.body,
-                ..Default::default()
-            },
-            Value::Null,
-        ))
+        let entry = model::Entry {
+            key: r.key,
+            title: r.title,
+            tags: r.tags,
+            refs: r.refs,
+            enforced_by,
+            body: r.body,
+            ..Default::default()
+        };
+        editor_safety::guard_clean_tree(st, &entry.key, Some(&entry))?;
+        if let Some(base) = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            check_base(st, &entry.key, base)?;
+        }
+        Ok((entry, Value::Null))
     })
     .await;
     if let Some((key, title)) = probe.filter(|_| reply.1["action"] == "created") {
@@ -1453,7 +1456,7 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
     }
     let res = match &q.at {
         Some(rev) => st.store.get_at(&key, rev),
-        None => st.store.get(&key),
+        None => st.store.get_committed(&key),
     };
     match res {
         Err(e) => err500(e),
@@ -1467,6 +1470,12 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
                     Err(e) => return err500(e),
                 }
                 out["verification"] = verify::current(&st, &key);
+                if let Ok(ts) = st.store.working_tree_state(&key) {
+                    if ts != store::TreeState::Clean {
+                        out["dirty"] = json!(true);
+                        out["working_tree_conflict"] = json!(editor_safety::conflict_kind(&ts));
+                    }
+                }
             }
             (StatusCode::OK, Json(out))
         }
@@ -1988,10 +1997,13 @@ async fn remove(State(st): St, Path(key): Path<String>) -> Reply {
         return r;
     }
     let mut w = st.writer.lock().await;
-    let entry = match st.store.get(&key) {
+    let entry = match st.store.get_committed(&key) {
         Err(e) => return err500(e),
         Ok(None) => {
-            return (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")})))
+            if let Err(reply) = editor_safety::guard_clean_tree(&st, &key, None) {
+                return reply;
+            }
+            return (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")})));
         }
         Ok(Some(e)) => e,
     };
@@ -2015,6 +2027,9 @@ async fn remove_committed(
     key: &str,
     entry: &model::Entry,
 ) -> Reply {
+    if let Err(reply) = editor_safety::guard_clean_tree(st, key, None) {
+        return reply;
+    }
     if entry.kind == model::KIND_KNOWLEDGE {
         match st.store.delete(key) {
             Err(e) => err500(e),

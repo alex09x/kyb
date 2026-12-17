@@ -495,7 +495,7 @@ impl SearchIndex {
         for r in retractions {
             tombstones.entry(r.key).or_default().push((r.committed_at, r.after as u64));
         }
-        let heads = store.list_head()?;
+        let heads = store.list_committed()?;
         let mut live = 0usize;
         let mut alive: HashSet<&str> = HashSet::new();
         for e in &heads {

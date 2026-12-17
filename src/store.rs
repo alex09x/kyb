@@ -53,6 +53,19 @@ pub enum UpsertOutcome {
     Unchanged(Entry),
 }
 
+/// Relationship between a key's committed `HEAD` blob and the working tree on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeState {
+    /// Working tree matches `HEAD` (both absent, or same path and exact bytes).
+    Clean,
+    /// File exists on disk and differs from `HEAD` (or exists untracked when absent in `HEAD`).
+    Modified { rel: String },
+    /// File exists in `HEAD` at `head_rel`, but is missing on disk (externally deleted or renamed).
+    Deleted { head_rel: String },
+    /// File exists in `HEAD` at `head_rel` and on disk at a different `disk_rel`.
+    Moved { head_rel: String, disk_rel: String },
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct VersionInfo {
     pub sha: String,
@@ -316,6 +329,70 @@ impl Store {
         Ok(Some(Entry::from_markdown(&s).with_context(|| format!("corrupt file {rel}"))?))
     }
 
+    /// Committed `HEAD` version of a key from git (never reads uncommitted disk edits).
+    pub fn get_committed(&self, key: &str) -> Result<Option<Entry>> {
+        let repo = self.repo()?;
+        if repo.head().is_err() {
+            return Ok(None);
+        }
+        self.get_at(key, "HEAD")
+    }
+
+    /// Compare the committed `HEAD` blob for `key` against the working tree on disk.
+    /// Compares raw bytes so even partial/corrupt external saves are detected.
+    pub fn working_tree_state(&self, key: &str) -> Result<TreeState> {
+        let repo = self.repo()?;
+        let head_blob: Option<(String, Vec<u8>)> = match repo.head() {
+            Ok(h) => {
+                let tree = h.peel_to_commit()?.tree()?;
+                let mut found = None;
+                for rel in Self::candidate_rels(key) {
+                    if let Ok(te) = tree.get_path(Path::new(&rel)) {
+                        let blob = te.to_object(&repo)?.peel_to_blob()?;
+                        found = Some((rel, blob.content().to_vec()));
+                        break;
+                    }
+                }
+                found
+            }
+            Err(_) => None,
+        };
+
+        let mut disk_files: Vec<(String, Vec<u8>)> = Vec::new();
+        for rel in Self::candidate_rels(key) {
+            let abs = self.root.join(&rel);
+            if abs.is_file() {
+                disk_files.push((rel, fs::read(&abs)?));
+            }
+        }
+
+        if disk_files.len() > 1 {
+            return Ok(TreeState::Modified { rel: disk_files[0].0.clone() });
+        }
+
+        match (head_blob, disk_files.into_iter().next()) {
+            (None, None) => Ok(TreeState::Clean),
+            (None, Some((rel, _))) => Ok(TreeState::Modified { rel }),
+            (Some((head_rel, _)), None) => Ok(TreeState::Deleted { head_rel }),
+            (Some((head_rel, head_bytes)), Some((disk_rel, disk_bytes))) => {
+                if head_rel != disk_rel {
+                    Ok(TreeState::Moved { head_rel, disk_rel })
+                } else if head_bytes != disk_bytes {
+                    Ok(TreeState::Modified { rel: disk_rel })
+                } else {
+                    Ok(TreeState::Clean)
+                }
+            }
+        }
+    }
+
+    /// Read a working-tree file lossily for conflict diagnostics (never fails on invalid UTF-8).
+    pub fn read_raw_working_file(&self, rel: &str) -> Option<String> {
+        fs::read(self.root.join(rel))
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
     /// Version of a key at a specific commit (sha or any rev).
     /// Unknown rev yields None (404 at the API layer, not 500).
     pub fn get_at(&self, key: &str, rev: &str) -> Result<Option<Entry>> {
@@ -496,6 +573,46 @@ impl Store {
                 match Entry::from_markdown(&s) {
                     Ok(en) => out.push(en),
                     Err(err) => eprintln!("kyb: skipping {}: {err:#}", p.display()),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Committed `HEAD` entries straight from git (never indexes uncommitted disk edits).
+    pub fn list_committed(&self) -> Result<Vec<Entry>> {
+        let repo = self.repo()?;
+        let Ok(head) = repo.head() else {
+            return Ok(vec![]);
+        };
+        let tree = head.peel_to_commit()?.tree()?;
+        let mut out = vec![];
+        let mut read_tree = |sub: &git2::Tree, prefix: &str| -> Result<()> {
+            for te in sub.iter() {
+                if te.kind() != Some(git2::ObjectType::Blob) {
+                    continue;
+                }
+                let Some(name) = te.name() else { continue };
+                if !name.ends_with(".md") {
+                    continue;
+                }
+                let blob = te.to_object(&repo)?.peel_to_blob()?;
+                let Ok(s) = std::str::from_utf8(blob.content()) else {
+                    eprintln!("kyb: skipping non-utf8 blob {prefix}{name}");
+                    continue;
+                };
+                match Entry::from_markdown(s) {
+                    Ok(en) => out.push(en),
+                    Err(err) => eprintln!("kyb: skipping {prefix}{name}: {err:#}"),
+                }
+            }
+            Ok(())
+        };
+        read_tree(&tree, "")?;
+        for d in KIND_DIRS.into_iter().chain([LESSONS_DIR]) {
+            if let Ok(te) = tree.get_path(Path::new(d)) {
+                if let Ok(sub) = te.to_object(&repo).and_then(|o| o.peel_to_tree()) {
+                    read_tree(&sub, &format!("{d}/"))?;
                 }
             }
         }
