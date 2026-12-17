@@ -458,6 +458,8 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--workspace W] [--json]
   kyb context [--workspace PATH|NAME] [--topic "..."] [--tag a,b] [--limit N] [--max-chars M]
               [--role R] [--areas a,b] [--stack s,t] [--failure "..."] [--repo R] [--exclude-repos a,b] [--max-lessons N]
+  kyb draft   create|list|get|promote|reject   (JSON payload on stdin for writes; --json for stable JSON)
+  kyb feedback add|list                        (JSON payload on stdin for add; --json for stable JSON)
               [--json] [--quiet-offline]             (short, bounded, workspace-isolated context block)
   kyb confident learn --key lesson-<slug> --title "<the lesson>" --scope all|here|<p,...> [--tags a,b]
                       [--enforced-by <key,...>]   (the entries describing the hook or check enforcing it)
@@ -970,6 +972,107 @@ text = c.get("text") or ""
 if text:
     print(text)
 '
+    ;;
+  draft)
+    sub="${1:-}"; [ -n "$sub" ] || die "draft: expected subcommand (create|list|get|promote|reject)"
+    shift
+    require_capability lesson_drafts "kyb draft" "An older server has no /lessons/drafts routes; upgrade the server."
+    case "$sub" in
+      create|update)
+        as_json=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --json) as_json=1; shift ;;
+            *) die "draft $sub: unknown flag $1 (pass JSON payload on stdin)" ;;
+          esac
+        done
+        payload="$(cat)"
+        out="$(kyb_curl -X POST -H 'content-type: application/json' -d "$payload" "$BASE/lessons/drafts")"
+        printf '%s\n' "$out" | pretty
+        ;;
+      list)
+        workspace=""; status="draft"; as_json=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --workspace) workspace="$2"; shift 2 ;;
+            --status) status="$2"; shift 2 ;;
+            --json) as_json=1; shift ;;
+            *) die "draft list: unknown flag $1" ;;
+          esac
+        done
+        [ -n "$workspace" ] || workspace="$(kyb_workspace)"
+        out="$(kyb_curl "$BASE/lessons/drafts?workspace=$(urlenc "$workspace")&status=$(urlenc "$status")")"
+        printf '%s\n' "$out" | pretty
+        ;;
+      get)
+        key="${1:-}"; [ -n "$key" ] || die "draft get: key required"
+        shift
+        workspace=""; as_json=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --workspace) workspace="$2"; shift 2 ;;
+            --json) as_json=1; shift ;;
+            *) die "draft get: unknown flag $1" ;;
+          esac
+        done
+        [ -n "$workspace" ] || workspace="$(kyb_workspace)"
+        out="$(kyb_curl "$BASE/lessons/drafts/$(urlenc "$key")?workspace=$(urlenc "$workspace")")"
+        printf '%s\n' "$out" | pretty
+        ;;
+      promote|reject)
+        key="${1:-}"; [ -n "$key" ] || die "draft $sub: key required"
+        shift
+        as_json=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --json) as_json=1; shift ;;
+            *) die "draft $sub: unknown flag $1 (pass JSON payload on stdin)" ;;
+          esac
+        done
+        payload="$(cat)"
+        out="$(kyb_curl -X POST -H 'content-type: application/json' -d "$payload" "$BASE/lessons/drafts/$(urlenc "$key")/$sub")"
+        printf '%s\n' "$out" | pretty
+        ;;
+      *) die "draft: unknown subcommand $sub (expected create|list|get|promote|reject)" ;;
+    esac
+    ;;
+  feedback)
+    sub="${1:-}"; [ -n "$sub" ] || die "feedback: expected subcommand (add|list)"
+    shift
+    require_capability context_feedback "kyb feedback" "An older server has no /context/feedback routes; upgrade the server."
+    case "$sub" in
+      add)
+        as_json=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --json) as_json=1; shift ;;
+            *) die "feedback add: unknown flag $1 (pass JSON payload on stdin)" ;;
+          esac
+        done
+        payload="$(cat)"
+        out="$(kyb_curl -X POST -H 'content-type: application/json' -d "$payload" "$BASE/context/feedback")"
+        printf '%s\n' "$out" | pretty
+        ;;
+      list)
+        workspace=""; source_key=""; current_only=""; as_json=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --workspace) workspace="$2"; shift 2 ;;
+            --source-key) source_key="$2"; shift 2 ;;
+            --current-only) current_only="true"; shift ;;
+            --json) as_json=1; shift ;;
+            *) die "feedback list: unknown flag $1" ;;
+          esac
+        done
+        [ -n "$workspace" ] || workspace="$(kyb_workspace)"
+        qs="workspace=$(urlenc "$workspace")"
+        [ -n "$source_key" ] && qs="$qs&source_key=$(urlenc "$source_key")"
+        [ -n "$current_only" ] && qs="$qs&current_only=true"
+        out="$(kyb_curl "$BASE/context/feedback?$qs")"
+        printf '%s\n' "$out" | pretty
+        ;;
+      *) die "feedback: unknown subcommand $sub (expected add|list)" ;;
+    esac
     ;;
   brief)
     tag=""; service=""; since=""; limit=""; as_json=""; workspace=""

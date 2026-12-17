@@ -153,6 +153,10 @@ impl Store {
         Ok(store)
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn repo(&self) -> Result<Repository> {
         Ok(Repository::open(&self.root)?)
     }

@@ -15,6 +15,8 @@ mod brief_api;
 mod context_api;
 mod context_cues;
 mod editor_safety;
+mod idempotency;
+mod lesson_drafts;
 mod config;
 mod confident;
 mod confident_api;
@@ -367,6 +369,11 @@ fn api_router(state: Arc<AppState>) -> Router {
         .route("/deadlines", get(deadline_api::list))
         .route("/brief", get(brief_api::brief))
         .route("/context", get(context_api::context))
+        .route("/context/feedback", get(lesson_drafts::list_feedback).post(lesson_drafts::add_feedback))
+        .route("/lessons/drafts", get(lesson_drafts::list_drafts).post(lesson_drafts::upsert_draft))
+        .route("/lessons/drafts/{key}", get(lesson_drafts::get_draft))
+        .route("/lessons/drafts/{key}/promote", post(lesson_drafts::promote_draft))
+        .route("/lessons/drafts/{key}/reject", post(lesson_drafts::reject_draft))
         .route("/confident", get(confident_api::list).post(confident_api::ask))
         .route("/confident/check", get(confident_api::check))
         .route("/confident/lint", get(confident_lint::handler))
@@ -2105,7 +2112,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 15] = [
+const CAPABILITIES: [&str; 17] = [
     "as_of",
     "base",
     "brief",
@@ -2114,11 +2121,13 @@ const CAPABILITIES: [&str; 15] = [
     "confident_lint",
     "context",
     "context_cues",
+    "context_feedback",
     "context_repo",
     "deadlines",
     "diff",
     "enforced_by",
     "export",
+    "lesson_drafts",
     "lessons",
     "verify",
 ];
@@ -4501,11 +4510,13 @@ mod published_claims {
             ("confident_lint", "/confident/lint"),
             ("context", "/context?workspace=orders-api"),
             ("context_cues", "/context?workspace=orders-api&role=reviewer&areas=auth&stack=rust&failure=timeout&max_lessons=2"),
+            ("context_feedback", "/context/feedback?workspace=orders-api"),
             ("context_repo", "/context?workspace=orders-api&repo=orders-api&exclude_repos=other-repo"),
             ("deadlines", "/deadlines"),
             ("diff", "/knowledge/svc/diff"),
             ("enforced_by", "/knowledge/svc"),
             ("export", "/export"),
+            ("lesson_drafts", "/lessons/drafts?workspace=orders-api"),
             ("lessons", "/brief?workspace=orders-api"),
             ("verify", "/knowledge/svc/verification"),
         ];
