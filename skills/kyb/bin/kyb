@@ -457,6 +457,7 @@ kyb — Know Your Business (our infrastructure knowledge base)
                                                     (open tasks with a due date: overdue / this week / later)
   kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--workspace W] [--json]
   kyb context [--workspace PATH|NAME] [--topic "..."] [--tag a,b] [--limit N] [--max-chars M]
+              [--role R] [--areas a,b] [--stack s,t] [--failure "..."] [--max-lessons N]
               [--json] [--quiet-offline]             (short, bounded, workspace-isolated context block)
   kyb confident learn --key lesson-<slug> --title "<the lesson>" --scope all|here|<p,...> [--tags a,b]
                       [--enforced-by <key,...>]   (the entries describing the hook or check enforcing it)
@@ -913,6 +914,7 @@ for bucket in ("overdue", "this_week", "later"):
     ;;
   context)
     workspace=""; workspace_set=""; topic=""; tag=""; limit=""; max_chars=""; as_json=""; quiet_offline=""
+    role=""; areas=""; stack=""; failure=""; max_lessons=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --workspace) workspace="$2"; workspace_set=1; shift 2 ;;
@@ -920,6 +922,11 @@ for bucket in ("overdue", "this_week", "later"):
         --tag|--tags) tag="$2"; shift 2 ;;
         --limit) limit="$2"; shift 2 ;;
         --max-chars) max_chars="$2"; shift 2 ;;
+        --role) role="$2"; shift 2 ;;
+        --areas) areas="$2"; shift 2 ;;
+        --stack) stack="$2"; shift 2 ;;
+        --failure) failure="$2"; shift 2 ;;
+        --max-lessons) max_lessons="$2"; shift 2 ;;
         --json) as_json=1; shift ;;
         --quiet-offline) quiet_offline=1; shift ;;
         *) die "context: unknown flag $1" ;;
@@ -930,11 +937,19 @@ for bucket in ("overdue", "this_week", "later"):
       if ! curl -sf -m 2 "$BASE/healthz" >/dev/null 2>&1; then exit 0; fi
     fi
     require_capability context "kyb context" "An older server has no /context route; upgrade the server."
+    if [ -n "$role" ] || [ -n "$areas" ] || [ -n "$stack" ] || [ -n "$failure" ] || [ -n "$max_lessons" ]; then
+      require_capability context_cues "--role/--areas/--stack/--failure/--max-lessons" "An older server rejects unknown /context parameters; upgrade the server or drop cue flags."
+    fi
     qs="workspace=$(urlenc "$workspace")"
     [ -n "$topic" ] && qs="$qs&topic=$(urlenc "$topic")"
     [ -n "$tag" ] && qs="$qs&tag=$(urlenc "$tag")"
     [ -n "$limit" ] && qs="$qs&limit=$(urlenc "$limit")"
     [ -n "$max_chars" ] && qs="$qs&max_chars=$(urlenc "$max_chars")"
+    [ -n "$role" ] && qs="$qs&role=$(urlenc "$role")"
+    [ -n "$areas" ] && qs="$qs&areas=$(urlenc "$areas")"
+    [ -n "$stack" ] && qs="$qs&stack=$(urlenc "$stack")"
+    [ -n "$failure" ] && qs="$qs&failure=$(urlenc "$failure")"
+    [ -n "$max_lessons" ] && qs="$qs&max_lessons=$(urlenc "$max_lessons")"
     if [ -n "$quiet_offline" ]; then
       out="$(kyb_curl "$BASE/context?$qs" 2>/dev/null)" || exit 0
     else

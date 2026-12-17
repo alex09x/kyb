@@ -1,6 +1,6 @@
 [package]
 name = "knowyourbusiness"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 authors = ["Alexander Panasenko"]
 description = "Git-backed, searchable knowledge base and incident tracker for AI agent fleets"
