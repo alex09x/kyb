@@ -23,6 +23,8 @@ pub struct Cues {
     pub areas: Vec<String>,
     pub stack: Vec<String>,
     pub failure: Option<String>,
+    pub repo: Option<String>,
+    pub exclude_repos: Vec<String>,
     failure_tokens: Vec<String>,
     topic_tokens: Vec<String>,
 }
@@ -62,6 +64,8 @@ impl Cues {
         areas: Option<&str>,
         stack: Option<&str>,
         failure: Option<&str>,
+        repo: Option<&str>,
+        exclude_repos: Option<&str>,
         topic: &str,
     ) -> Self {
         let role = role
@@ -74,6 +78,15 @@ impl Cues {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        let repo = repo
+            .map(|s| s.trim().trim_start_matches("repo:").trim_end_matches('/'))
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let exclude_repos = split_csv(exclude_repos)
+            .into_iter()
+            .map(|s| s.trim_start_matches("repo:").trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         let failure_tokens = failure
             .as_deref()
             .map(|f| extract_tokens(f, MAX_FAILURE_TOKENS))
@@ -84,6 +97,8 @@ impl Cues {
             areas,
             stack,
             failure,
+            repo,
+            exclude_repos,
             failure_tokens,
             topic_tokens,
         }
@@ -99,6 +114,9 @@ impl Cues {
         if let Some(f) = &self.failure {
             parts.push(f.clone());
         }
+        if let Some(r) = &self.repo {
+            parts.push(r.clone());
+        }
         parts.extend(self.areas.iter().cloned());
         parts.extend(self.stack.iter().cloned());
         if let Some(r) = &self.role {
@@ -113,8 +131,57 @@ impl Cues {
             "areas": self.areas,
             "stack": self.stack,
             "failure": self.failure,
+            "repo": self.repo,
+            "exclude_repos": self.exclude_repos,
         })
     }
+}
+
+/// Extract normalized repository scopes from `repo:<name>` tags on an entry.
+pub fn entry_repos(tags: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in tags {
+        let lc = t.trim().to_ascii_lowercase();
+        if let Some(rest) = lc.strip_prefix("repo:") {
+            let clean = rest.trim().trim_end_matches('/');
+            if !clean.is_empty() && !out.contains(&clean.to_string()) {
+                out.push(clean.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn repo_matches(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let a_base = a.rsplit('/').next().unwrap_or(a);
+    let b_base = b.rsplit('/').next().unwrap_or(b);
+    !a_base.is_empty() && a_base == b_base
+}
+
+/// Returns `true` when an entry is admitted under optional `repo` / `exclude_repos`
+/// filters. Entries with explicit `repo:<x>` tags only match when `repo` matches
+/// one of them (or when `repo` is omitted); `exclude_repos` excludes matching
+/// `repo:<x>` or plain tags.
+pub fn admits_repo(tags: &[String], cues: &Cues) -> bool {
+    let repos = entry_repos(tags);
+    if !cues.exclude_repos.is_empty() {
+        for ex in &cues.exclude_repos {
+            if repos.iter().any(|r| repo_matches(r, ex))
+                || tags.iter().any(|t| repo_matches(&t.trim().to_ascii_lowercase(), ex))
+            {
+                return false;
+            }
+        }
+    }
+    if let Some(want) = &cues.repo {
+        if !repos.is_empty() && !repos.iter().any(|r| repo_matches(r, want)) {
+            return false;
+        }
+    }
+    true
 }
 
 /// True when an entry is retired, withdrawn, merged, or superseded and must
@@ -173,6 +240,20 @@ pub fn score_hit(
     let body_lc = h.body.to_ascii_lowercase();
     let mut score = 0usize;
 
+    if let Some(repo) = &cues.repo {
+        let repos = entry_repos(&h.tags);
+        let base = repo.rsplit('/').next().unwrap_or(repo);
+        if repos.iter().any(|r| repo_matches(r, repo)) {
+            score += 4;
+            push_unique(&mut reasons, format!("repo:{repo}"));
+        } else {
+            let s = score_term(&h.tags, &title_lc, &body_lc, base);
+            if s > 0 {
+                score += s;
+                push_unique(&mut reasons, format!("repo:{repo}"));
+            }
+        }
+    }
     if let Some(role) = &cues.role {
         let s = score_term(&h.tags, &title_lc, &body_lc, role);
         if s > 0 {

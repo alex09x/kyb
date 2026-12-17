@@ -439,3 +439,98 @@ async fn cues_rank_lessons_and_facts_report_matched_reasons_revisions_and_enforc
     let (st, _) = call(&app, "GET", "/context?workspace=proj-alpha&max_lessons=51", None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn repo_scoping_and_exclude_repos_filter_lessons_and_facts_within_workspace() {
+    let (_dir, app) = test_app();
+
+    for payload in [
+        // Repo-specific lesson for repo-a (should be excluded when querying repo-b).
+        json!({
+            "key": "lesson-alpha-repo-a-merge",
+            "title": "Auto-merge green PRs for repo-a",
+            "body": "Use merge queue branch auto-merge in org/repo-a.",
+            "tags": ["lesson", "proj-alpha", "repo:org/repo-a"]
+        }),
+        // Repo-specific lesson for repo-b.
+        json!({
+            "key": "lesson-alpha-repo-b-merge",
+            "title": "Require manual merge for repo-b",
+            "body": "Hold merge queue branch in repo-b until sign-off.",
+            "tags": ["lesson", "proj-alpha", "repo:repo-b"]
+        }),
+        // Workspace-wide lesson (no repo:* tag) — applies to both repos unless excluded.
+        json!({
+            "key": "lesson-alpha-shared-rule",
+            "title": "Keep merge queue branches rebased",
+            "body": "Applies across all repositories in proj-alpha.",
+            "tags": ["lesson", "proj-alpha"]
+        }),
+        // Repo-specific fact for repo-a.
+        json!({
+            "key": "proj-alpha-repo-a-ci",
+            "title": "repo-a merge queue CI",
+            "body": "Merge queue branch checks for repo-a.",
+            "tags": ["proj-alpha", "repo:org/repo-a"]
+        }),
+        // Repo-specific fact for repo-b.
+        json!({
+            "key": "proj-alpha-repo-b-ci",
+            "title": "repo-b merge queue CI",
+            "body": "Merge queue branch checks for repo-b.",
+            "tags": ["proj-alpha", "repo:repo-b"]
+        }),
+    ] {
+        let (st, v) = call(&app, "POST", "/knowledge", Some(payload)).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+
+    // 1. Querying with repo=repo-b includes repo-b + workspace-wide, excludes repo-a.
+    let (st, b_ctx) = call(
+        &app,
+        "GET",
+        "/context?workspace=proj-alpha&topic=merge%20queue%20branch&repo=repo-b",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b_ctx}");
+    let lesson_keys: Vec<&str> = b_ctx["lessons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["key"].as_str())
+        .collect();
+    assert_eq!(lesson_keys[0], "lesson-alpha-repo-b-merge", "matching repo lesson should rank first: {b_ctx}");
+    assert!(lesson_keys.contains(&"lesson-alpha-shared-rule"));
+    assert!(!lesson_keys.contains(&"lesson-alpha-repo-a-merge"), "other repo lesson leaked: {b_ctx}");
+    assert_eq!(b_ctx["lessons"][0]["repos"], json!(["repo-b"]));
+    assert!(b_ctx["lessons"][0]["matched_reasons"].as_array().unwrap().contains(&json!("repo:repo-b")));
+
+    let fact_keys: Vec<&str> = b_ctx["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["key"].as_str())
+        .collect();
+    assert!(fact_keys.contains(&"proj-alpha-repo-b-ci"));
+    assert!(!fact_keys.contains(&"proj-alpha-repo-a-ci"), "other repo fact leaked: {b_ctx}");
+
+    // 2. Querying with exclude_repos=repo-a (short name matches org/repo-a) excludes repo-a entries.
+    let (st, ex_ctx) = call(
+        &app,
+        "GET",
+        "/context?workspace=proj-alpha&topic=merge%20queue&exclude_repos=repo-a",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ex_ctx}");
+    let all_sources: Vec<&str> = ex_ctx["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_str())
+        .collect();
+    assert!(!all_sources.contains(&"lesson-alpha-repo-a-merge"), "{all_sources:?}");
+    assert!(!all_sources.contains(&"proj-alpha-repo-a-ci"), "{all_sources:?}");
+    assert!(all_sources.contains(&"lesson-alpha-repo-b-merge"), "{all_sources:?}");
+}

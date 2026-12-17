@@ -675,6 +675,8 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             push(&mut query, "areas", text_arg(args, "areas"));
             push(&mut query, "stack", text_arg(args, "stack"));
             push(&mut query, "failure", text_arg(args, "failure"));
+            push(&mut query, "repo", text_arg(args, "repo"));
+            push(&mut query, "exclude_repos", text_arg(args, "exclude_repos"));
             push(&mut query, "max_lessons", text_arg(args, "max_lessons"));
             Call { method: "GET", path: "/context".into(), query, body: None }
         }
@@ -1043,6 +1045,8 @@ list. Returns no project facts when workspace is omitted or empty.",
                 "areas": {"type": "string", "description": "optional comma-separated subsystem/area cues"},
                 "stack": {"type": "string", "description": "optional comma-separated tech stack cues"},
                 "failure": {"type": "string", "description": "optional failure or error cue"},
+                "repo": {"type": "string", "description": "optional repository scope cue (excludes entries tagged for a different repo:<other>)"},
+                "exclude_repos": {"type": "string", "description": "optional comma-separated repositories to exclude"},
                 "max_lessons": {"type": "integer", "description": "optional hard cap on emitted lessons (0-50)"},
             }},
         }),
