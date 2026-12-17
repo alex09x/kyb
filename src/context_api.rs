@@ -59,6 +59,11 @@ pub struct ContextQ {
     stack: Option<String>,
     /// Optional failure or error cue used to boost relevant rules and facts.
     failure: Option<String>,
+    /// Optional repository scope cue (e.g. `td_client` or `org/td_client`).
+    /// Excludes entries explicitly tagged for a different `repo:<other>`.
+    repo: Option<String>,
+    /// Optional comma-separated repositories to exclude from results.
+    exclude_repos: Option<String>,
     /// Optional hard cap on emitted lessons (0-50).
     max_lessons: Option<usize>,
 }
@@ -71,6 +76,7 @@ struct LessonItem {
     sha: String,
     updated_at: String,
     at: Option<DateTime<Utc>>,
+    repos: Vec<String>,
     cue_score: usize,
     matched_reasons: Vec<String>,
 }
@@ -185,13 +191,15 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
         q.areas.as_deref(),
         q.stack.as_deref(),
         q.failure.as_deref(),
+        q.repo.as_deref(),
+        q.exclude_repos.as_deref(),
         topic,
     );
 
     let knowledge: Vec<index::Hit> = match live_knowledge(&st) {
         Ok(k) => k
             .into_iter()
-            .filter(|h| !context_cues::is_retired_or_superseded(h))
+            .filter(|h| !context_cues::is_retired_or_superseded(h) && context_cues::admits_repo(&h.tags, &cues))
             .collect(),
         Err(e) => return crate::err500(e),
     };
@@ -224,6 +232,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                 sha: h.sha.clone(),
                 updated_at: h.updated_at.clone(),
                 at: instant(&h.committed_at),
+                repos: context_cues::entry_repos(&h.tags),
                 cue_score,
                 matched_reasons,
             };
@@ -258,6 +267,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                     if h.is_head
                         && !is_lesson(&h.tags)
                         && !context_cues::is_retired_or_superseded(&h)
+                        && context_cues::admits_repo(&h.tags, &cues)
                         && belongs_to_workspace(&h, ws)
                         && matches_extra_tags(&h, &extra_tags)
                         && seen.insert(h.key.clone())
@@ -382,6 +392,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                 "enforced": !l.enforced_by.is_empty(),
                 "sha": l.sha,
                 "updated_at": l.updated_at,
+                "repos": l.repos,
                 "matched_reasons": l.matched_reasons,
             }));
         }
@@ -416,6 +427,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                 "sha": h.sha,
                 "updated_at": h.updated_at,
                 "verification": vlabel,
+                "repos": context_cues::entry_repos(&h.tags),
                 "matched_reasons": item.matched_reasons,
             }));
         }
@@ -449,6 +461,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                 "enforced": !l.enforced_by.is_empty(),
                 "sha": l.sha,
                 "updated_at": l.updated_at,
+                "repos": l.repos,
                 "matched_reasons": l.matched_reasons,
             }));
         }
