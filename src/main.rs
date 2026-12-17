@@ -34,7 +34,10 @@ mod model;
 #[cfg(test)]
 mod search_eval;
 #[cfg(test)]
+mod search_eval_filters;
+#[cfg(test)]
 mod search_exact_tests;
+mod semantic_pick;
 mod store;
 #[cfg(test)]
 mod tag_regressions;
@@ -1939,18 +1942,40 @@ async fn hybrid(
     hits: &mut Vec<index::Hit>,
 ) -> bool {
     let Some(sem) = st.semantic.as_ref() else { return false };
-    let scored = match sem.search(q, limit.max(24)).await {
+    let budget = limit.max(24);
+    let filtered = semantic_pick::has_filters(opts);
+    // a filtered search ranks the whole base and spends the budget on keys that
+    // pass the filters; cutting first would lose a match just below the cut
+    let ranked = match sem.search(q, if filtered { usize::MAX } else { budget }).await {
         Ok(s) => s,
         Err(e) => {
             eprintln!("kyb: semantic search skipped: {e:#}");
             return false;
         }
     };
-    let sims: std::collections::HashMap<&str, f32> =
-        scored.iter().map(|(k, s)| (k.as_str(), *s)).collect();
     let lexical_keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
     let mut by_key: std::collections::HashMap<String, index::Hit> =
         hits.drain(..).map(|h| (h.key.clone(), h)).collect();
+    // semantic-only candidates already materialized while picking
+    let mut live: std::collections::HashMap<String, index::Hit> = std::collections::HashMap::new();
+    let scored = if filtered {
+        semantic_pick::pick(ranked, budget, |key| {
+            if by_key.contains_key(key) {
+                return true;
+            }
+            match st.index.get_live(key) {
+                Ok(Some(h)) if passes_filters(opts, &h) => {
+                    live.insert(key.to_string(), h);
+                    true
+                }
+                _ => false,
+            }
+        })
+    } else {
+        ranked
+    };
+    let sims: std::collections::HashMap<&str, f32> =
+        scored.iter().map(|(k, s)| (k.as_str(), *s)).collect();
 
     let fused = embed::fuse_lists(&lexical_keys, &scored, embed::SEMANTIC_WEIGHT, embed::RRF_K);
     for key in fused {
@@ -1959,9 +1984,12 @@ async fn hybrid(
             // semantic-only candidate: materialize its live doc (tree version
             // or archived latest), but only if it passes the same filters the
             // lexical side applied
-            None => match st.index.get_live(&key) {
-                Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
-                _ => None,
+            None => match live.remove(&key) {
+                Some(h) => Some(h),
+                None => match st.index.get_live(&key) {
+                    Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
+                    _ => None,
+                },
             },
         };
         if let Some(mut h) = hit {
