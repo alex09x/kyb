@@ -259,11 +259,23 @@ fn iso(secs: i64) -> String {
 /// directory, keyed by text hash and model fingerprint.
 pub const VECTOR_CACHE: &str = "vectors.cache";
 
+/// The extensions of a Tantivy segment's component files.
+const SEGMENT_EXTENSIONS: [&str; 7] = ["idx", "pos", "term", "store", "fast", "fieldnorm", "del"];
+
 /// Whether a file name is a Tantivy segment file: 32 hex digits (the segment
-/// id), a dot and an extension, like `0a1b...ef.idx`.
+/// id) and one of the component extensions, like `0a1b...ef.idx`. A deletes
+/// file carries an opstamp too (`<id>.<opstamp>.del`).
 fn is_segment_file(name: &str) -> bool {
-    let Some((id, ext)) = name.split_once('.') else { return false };
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) && !ext.is_empty()
+    let Some((id, rest)) = name.split_once('.') else { return false };
+    let ext = rest.rsplit('.').next().unwrap_or_default();
+    let middle_ok = match rest.split_once('.') {
+        None => true,
+        Some((stamp, _)) => ext == "del" && !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()),
+    };
+    id.len() == 32
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && SEGMENT_EXTENSIONS.contains(&ext)
+        && middle_ok
 }
 
 /// Removes the Tantivy index from `dir` and nothing else: the files Tantivy
@@ -1347,6 +1359,11 @@ mod tests {
         assert!(idxd.path().join("audit.jsonl").exists());
         assert!(!is_segment_file("audit.jsonl"));
         assert!(!is_segment_file("0123456789abcdef0123456789abcdef"));
+        // a file that only borrows the id shape is not a segment
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.jsonl"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.7.idx"));
+        assert!(is_segment_file("0123456789abcdef0123456789abcdef.12.del"));
+        assert!(is_segment_file("0123456789abcdef0123456789abcdef.fieldnorm"));
     }
 
     #[test]
