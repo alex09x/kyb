@@ -259,15 +259,35 @@ fn iso(secs: i64) -> String {
 /// directory, keyed by text hash and model fingerprint.
 pub const VECTOR_CACHE: &str = "vectors.cache";
 
+/// Whether a file name is a Tantivy segment file: 32 hex digits (the segment
+/// id), a dot and an extension, like `0a1b...ef.idx`.
+fn is_segment_file(name: &str) -> bool {
+    let Some((id, ext)) = name.split_once('.') else { return false };
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) && !ext.is_empty()
+}
+
 /// Removes the Tantivy index from `dir` and nothing else: the files Tantivy
-/// lists as its own in `.managed.json`, then `meta.json` and that list. The
-/// vector cache, an audit log pointed into this directory or any other file
-/// stays. Without `meta.json` the next open creates a fresh index.
+/// lists as its own in `.managed.json` (or, when that list is missing or
+/// unreadable, every file named like a segment), then `meta.json` and the
+/// list. The vector cache, an audit log pointed into this directory or any
+/// other file stays. Without `meta.json` the next open creates a fresh index.
 fn remove_tantivy_files(dir: &Path) -> Result<()> {
-    let listed: Vec<String> = std::fs::read(dir.join(".managed.json"))
+    let listed: Option<Vec<String>> = std::fs::read(dir.join(".managed.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let listed = match listed {
+        Some(names) => names,
+        None => {
+            let mut names = vec![];
+            for item in std::fs::read_dir(dir)? {
+                let name = item?.file_name().to_string_lossy().into_owned();
+                if is_segment_file(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        }
+    };
     let names = listed.iter().map(String::as_str).chain(["meta.json", ".managed.json"]);
     for name in names {
         // a name from the list is a bare file name; anything else is not ours
@@ -1284,9 +1304,23 @@ mod tests {
         drop(w);
         std::fs::write(idxd.path().join(VECTOR_CACHE), b"cached vectors").unwrap();
         std::fs::write(idxd.path().join("audit.jsonl"), b"{}\n").unwrap();
+        let segments = |dir: &Path| -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| is_segment_file(n))
+                .collect();
+            v.sort();
+            v
+        };
+        let old_segments = segments(idxd.path());
+        assert!(!old_segments.is_empty(), "the old index wrote a segment");
 
         let index = SearchIndex::open_or_create(idxd.path()).unwrap();
         assert!(index.search("anything", &o(false)).unwrap().is_empty());
+        let left: Vec<String> =
+            segments(idxd.path()).into_iter().filter(|s| old_segments.contains(s)).collect();
+        assert!(left.is_empty(), "old segment files left behind: {left:?}");
         assert_eq!(std::fs::read(idxd.path().join(VECTOR_CACHE)).unwrap(), b"cached vectors");
         assert_eq!(std::fs::read(idxd.path().join("audit.jsonl")).unwrap(), b"{}\n");
         // and it is a working index of the current schema
@@ -1296,6 +1330,23 @@ mod tests {
         store.upsert(entry("fresh-note", "Fresh", "a fresh note"), "2026-07-20").unwrap();
         index.reindex(&mut w, &store).unwrap();
         assert_eq!(index.search("fresh", &o(false)).unwrap()[0].key, "fresh-note");
+    }
+
+    // without a readable .managed.json the segments are found by their names
+    #[test]
+    fn a_rebuild_without_the_managed_list_finds_segments_by_name() {
+        let idxd = tempfile::tempdir().unwrap();
+        let seg = "0123456789abcdef0123456789abcdef.idx";
+        std::fs::write(idxd.path().join(seg), b"x").unwrap();
+        std::fs::write(idxd.path().join("meta.json"), b"{}").unwrap();
+        std::fs::write(idxd.path().join(".managed.json"), b"not json").unwrap();
+        std::fs::write(idxd.path().join("audit.jsonl"), b"{}\n").unwrap();
+        remove_tantivy_files(idxd.path()).unwrap();
+        assert!(!idxd.path().join(seg).exists());
+        assert!(!idxd.path().join("meta.json").exists());
+        assert!(idxd.path().join("audit.jsonl").exists());
+        assert!(!is_segment_file("audit.jsonl"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef"));
     }
 
     #[test]
