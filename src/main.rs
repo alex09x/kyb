@@ -1953,27 +1953,23 @@ async fn hybrid(
             return false;
         }
     };
-    let lexical_keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
-    let mut by_key: std::collections::HashMap<String, index::Hit> =
-        hits.drain(..).map(|h| (h.key.clone(), h)).collect();
-    // semantic-only candidates already materialized while picking
-    let mut live: std::collections::HashMap<String, index::Hit> = std::collections::HashMap::new();
+    // one index query names every live key that passes the filters; only the
+    // picked ones are read in full below
     let scored = if filtered {
-        semantic_pick::pick(ranked, budget, |key| {
-            if by_key.contains_key(key) {
-                return true;
+        let allowed = match st.index.live_keys_matching(opts) {
+            Ok(keys) => keys,
+            Err(e) => {
+                eprintln!("kyb: semantic search skipped: {e:#}");
+                return false;
             }
-            match st.index.get_live(key) {
-                Ok(Some(h)) if passes_filters(opts, &h) => {
-                    live.insert(key.to_string(), h);
-                    true
-                }
-                _ => false,
-            }
-        })
+        };
+        semantic_pick::pick(ranked, budget, |key| allowed.contains(key))
     } else {
         ranked
     };
+    let lexical_keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
+    let mut by_key: std::collections::HashMap<String, index::Hit> =
+        hits.drain(..).map(|h| (h.key.clone(), h)).collect();
     let sims: std::collections::HashMap<&str, f32> =
         scored.iter().map(|(k, s)| (k.as_str(), *s)).collect();
 
@@ -1984,12 +1980,9 @@ async fn hybrid(
             // semantic-only candidate: materialize its live doc (tree version
             // or archived latest), but only if it passes the same filters the
             // lexical side applied
-            None => match live.remove(&key) {
-                Some(h) => Some(h),
-                None => match st.index.get_live(&key) {
-                    Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
-                    _ => None,
-                },
+            None => match st.index.get_live(&key) {
+                Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
+                _ => None,
             },
         };
         if let Some(mut h) = hit {

@@ -602,35 +602,7 @@ impl SearchIndex {
                 )),
             ));
         }
-        for t in &opts.tags {
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(self.fields.tags, &t.to_lowercase()),
-                    IndexRecordOption::Basic,
-                )),
-            ));
-        }
-        let exact = [
-            (self.fields.kind, opts.kind.as_deref(), false),
-            (self.fields.status, opts.status.as_deref(), false),
-            (self.fields.service, opts.service.as_deref(), true),
-            (self.fields.priority, opts.priority.as_deref(), false),
-            // an assignee label is stored verbatim, so the filter matches it verbatim
-            (self.fields.assignee, opts.assignee.as_deref(), false),
-            (self.fields.parent_task, opts.parent_task.as_deref(), false),
-        ];
-        for (field, value, fold) in exact {
-            let Some(v) = value.filter(|v| !v.is_empty()) else { continue };
-            let v = if fold { v.to_lowercase() } else { v.to_string() };
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(field, &v),
-                    IndexRecordOption::Basic,
-                )),
-            ));
-        }
+        clauses.extend(self.filter_clauses(opts));
         let query = BooleanQuery::new(clauses);
         let limit = opts.limit.max(1);
         // An as_of or changed_between answer is one document per key, and which
@@ -676,6 +648,69 @@ impl SearchIndex {
             hits.push(self.to_hit(&searcher, addr, score)?);
         }
         Ok(hits)
+    }
+
+    /// Keys of the live documents (the current state, archived incidents and
+    /// tasks included) that pass the exact filters of `opts`: one index query,
+    /// reading only the key of each match. A filtered hybrid search intersects
+    /// the vector ranking with this set instead of looking keys up one by one.
+    pub fn live_keys_matching(&self, opts: &SearchOpts) -> Result<HashSet<String>> {
+        let generation = self.generation();
+        let searcher = &generation.searcher;
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_u64(self.fields.is_head, 1),
+                IndexRecordOption::Basic,
+            )),
+        )];
+        clauses.extend(self.filter_clauses(opts));
+        let addrs = searcher.search(&BooleanQuery::new(clauses), &DocSetCollector)?;
+        let mut keys = HashSet::with_capacity(addrs.len());
+        for addr in addrs {
+            let doc: TantivyDocument = searcher.doc(addr)?;
+            if let Some(k) = doc.get_first(self.fields.key).and_then(|v| v.as_str()) {
+                keys.insert(k.to_string());
+            }
+        }
+        Ok(keys)
+    }
+
+    /// The exact filters of a search (tags, kind, status, service, priority,
+    /// assignee, parent task) as index clauses, folded the way the stored
+    /// fields are.
+    fn filter_clauses(&self, opts: &SearchOpts) -> Vec<(Occur, Box<dyn Query>)> {
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![];
+        for t in &opts.tags {
+            clauses.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.tags, &t.to_lowercase()),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        let exact = [
+            (self.fields.kind, opts.kind.as_deref(), false),
+            (self.fields.status, opts.status.as_deref(), false),
+            (self.fields.service, opts.service.as_deref(), true),
+            (self.fields.priority, opts.priority.as_deref(), false),
+            // an assignee label is stored verbatim, so the filter matches it verbatim
+            (self.fields.assignee, opts.assignee.as_deref(), false),
+            (self.fields.parent_task, opts.parent_task.as_deref(), false),
+        ];
+        for (field, value, fold) in exact {
+            let Some(v) = value.filter(|v| !v.is_empty()) else { continue };
+            let v = if fold { v.to_lowercase() } else { v.to_string() };
+            clauses.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(field, &v),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        clauses
     }
 
     /// The version of every key that was current at `at`: key -> `seq` of its
