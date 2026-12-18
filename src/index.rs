@@ -259,17 +259,24 @@ fn iso(secs: i64) -> String {
 /// directory, keyed by text hash and model fingerprint.
 pub const VECTOR_CACHE: &str = "vectors.cache";
 
-/// Removes everything in the index directory except the vector cache.
-fn clear_except_vector_cache(dir: &Path) -> Result<()> {
-    for item in std::fs::read_dir(dir)? {
-        let item = item?;
-        if item.file_name() == VECTOR_CACHE {
+/// Removes the Tantivy index from `dir` and nothing else: the files Tantivy
+/// lists as its own in `.managed.json`, then `meta.json` and that list. The
+/// vector cache, an audit log pointed into this directory or any other file
+/// stays. Without `meta.json` the next open creates a fresh index.
+fn remove_tantivy_files(dir: &Path) -> Result<()> {
+    let listed: Vec<String> = std::fs::read(dir.join(".managed.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let names = listed.iter().map(String::as_str).chain(["meta.json", ".managed.json"]);
+    for name in names {
+        // a name from the list is a bare file name; anything else is not ours
+        if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
             continue;
         }
-        if item.file_type()?.is_dir() {
-            std::fs::remove_dir_all(item.path())?;
-        } else {
-            std::fs::remove_file(item.path())?;
+        match std::fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
         }
     }
     Ok(())
@@ -284,11 +291,12 @@ impl SearchIndex {
             Ok(index) => index,
             // Schema changed since this index was written. Git is the truth and
             // startup reindexes anyway, so throwing the index away is safe.
-            // The vector cache shares the directory and does not depend on the
-            // schema: it survives, so an upgrade does not re-embed the base.
+            // Only Tantivy's own files go: the vector cache shares the directory
+            // and does not depend on the schema, so an upgrade does not re-embed
+            // the base, and a file someone else keeps here (an audit log) stays.
             Err(err) => {
                 eprintln!("kyb: index schema mismatch ({err}), rebuilding from git");
-                clear_except_vector_cache(dir)?;
+                remove_tantivy_files(dir)?;
                 let mmap = tantivy::directory::MmapDirectory::open(dir)?;
                 Index::open_or_create(mmap, schema.clone())?
             }
@@ -1262,19 +1270,32 @@ mod tests {
         assert!(sorted(SearchOpts { tags: vec!["nowhere".into()], ..Default::default() }).is_empty());
     }
 
-    // an index written with another schema is rebuilt, and the vector cache
-    // beside it survives, so an upgrade does not re-embed the whole base
+    // an index written with another schema is rebuilt; the vector cache and a
+    // file someone else keeps in the directory (an audit log) survive
     #[test]
-    fn a_schema_change_keeps_the_vector_cache() {
+    fn a_schema_change_removes_only_the_tantivy_files() {
         let idxd = tempfile::tempdir().unwrap();
         let mut old = Schema::builder();
-        old.add_text_field("legacy", STRING | STORED);
-        Index::create_in_dir(idxd.path(), old.build()).unwrap();
+        let legacy = old.add_text_field("legacy", STRING | STORED);
+        let old_index = Index::create_in_dir(idxd.path(), old.build()).unwrap();
+        let mut w: IndexWriter = old_index.writer(15_000_000).unwrap();
+        w.add_document(tantivy::doc!(legacy => "old")).unwrap();
+        w.commit().unwrap();
+        drop(w);
         std::fs::write(idxd.path().join(VECTOR_CACHE), b"cached vectors").unwrap();
+        std::fs::write(idxd.path().join("audit.jsonl"), b"{}\n").unwrap();
 
         let index = SearchIndex::open_or_create(idxd.path()).unwrap();
         assert!(index.search("anything", &o(false)).unwrap().is_empty());
         assert_eq!(std::fs::read(idxd.path().join(VECTOR_CACHE)).unwrap(), b"cached vectors");
+        assert_eq!(std::fs::read(idxd.path().join("audit.jsonl")).unwrap(), b"{}\n");
+        // and it is a working index of the current schema
+        let mut w = index.writer().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(store_dir.path()).unwrap();
+        store.upsert(entry("fresh-note", "Fresh", "a fresh note"), "2026-07-20").unwrap();
+        index.reindex(&mut w, &store).unwrap();
+        assert_eq!(index.search("fresh", &o(false)).unwrap()[0].key, "fresh-note");
     }
 
     #[test]
