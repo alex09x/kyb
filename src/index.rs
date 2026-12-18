@@ -119,7 +119,7 @@ pub struct SearchIndex {
     generation: RwLock<Arc<Generation>>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Default)]
 pub struct Hit {
     pub key: String,
     pub title: String,
@@ -168,7 +168,7 @@ pub struct Hit {
     pub score: f32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SearchOpts {
     pub tags: Vec<String>,
     pub history: bool,
@@ -206,7 +206,9 @@ fn text_opts() -> TextOptions {
 fn build_schema() -> Schema {
     let mut sb = Schema::builder();
     sb.add_text_field("doc_id", STRING | STORED);
-    sb.add_text_field("key", STRING | STORED);
+    // FAST: a filtered hybrid search reads the keys of every match from the
+    // column instead of deserializing whole stored documents
+    sb.add_text_field("key", STRING | STORED | FAST);
     sb.add_text_field("key_text", text_opts());
     sb.add_text_field("title", text_opts().set_stored());
     sb.add_text_field("body", text_opts().set_stored());
@@ -253,6 +255,64 @@ fn iso(secs: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The file of embedding vectors kept next to the Tantivy files in the index
+/// directory, keyed by text hash and model fingerprint.
+pub const VECTOR_CACHE: &str = "vectors.cache";
+
+/// The extensions of a Tantivy segment's component files, deletes aside.
+const SEGMENT_EXTENSIONS: [&str; 6] = ["idx", "pos", "term", "store", "fast", "fieldnorm"];
+
+/// Whether a file name is a Tantivy segment file: 32 hex digits (the segment
+/// id) and a component extension (`<id>.idx`), or the deletes file, which
+/// carries an opstamp (`<id>.<opstamp>.del`). Nothing else matches.
+fn is_segment_file(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    let id_ok = parts[0].len() == 32 && parts[0].bytes().all(|b| b.is_ascii_hexdigit());
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    id_ok
+        && match parts[1..] {
+            [ext] => SEGMENT_EXTENSIONS.contains(&ext),
+            [stamp, "del"] => digits(stamp),
+            _ => false,
+        }
+}
+
+/// Removes the Tantivy index from `dir` and nothing else: the files Tantivy
+/// lists as its own in `.managed.json` (or, when that list is missing or
+/// unreadable, every file named like a segment), then `meta.json` and the
+/// list. The vector cache, an audit log pointed into this directory or any
+/// other file stays. Without `meta.json` the next open creates a fresh index.
+fn remove_tantivy_files(dir: &Path) -> Result<()> {
+    let listed: Option<Vec<String>> = std::fs::read(dir.join(".managed.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let listed = match listed {
+        Some(names) => names,
+        None => {
+            let mut names = vec![];
+            for item in std::fs::read_dir(dir)? {
+                let name = item?.file_name().to_string_lossy().into_owned();
+                if is_segment_file(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        }
+    };
+    let names = listed.iter().map(String::as_str).chain(["meta.json", ".managed.json"]);
+    for name in names {
+        // a name from the list is a bare file name; anything else is not ours
+        if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
+            continue;
+        }
+        match std::fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl SearchIndex {
     pub fn open_or_create(dir: &Path) -> Result<SearchIndex> {
         std::fs::create_dir_all(dir)?;
@@ -262,10 +322,12 @@ impl SearchIndex {
             Ok(index) => index,
             // Schema changed since this index was written. Git is the truth and
             // startup reindexes anyway, so throwing the index away is safe.
+            // Only Tantivy's own files go: the vector cache shares the directory
+            // and does not depend on the schema, so an upgrade does not re-embed
+            // the base, and a file someone else keeps here (an audit log) stays.
             Err(err) => {
                 eprintln!("kyb: index schema mismatch ({err}), rebuilding from git");
-                std::fs::remove_dir_all(dir)?;
-                std::fs::create_dir_all(dir)?;
+                remove_tantivy_files(dir)?;
                 let mmap = tantivy::directory::MmapDirectory::open(dir)?;
                 Index::open_or_create(mmap, schema.clone())?
             }
@@ -602,35 +664,7 @@ impl SearchIndex {
                 )),
             ));
         }
-        for t in &opts.tags {
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(self.fields.tags, &t.to_lowercase()),
-                    IndexRecordOption::Basic,
-                )),
-            ));
-        }
-        let exact = [
-            (self.fields.kind, opts.kind.as_deref(), false),
-            (self.fields.status, opts.status.as_deref(), false),
-            (self.fields.service, opts.service.as_deref(), true),
-            (self.fields.priority, opts.priority.as_deref(), false),
-            // an assignee label is stored verbatim, so the filter matches it verbatim
-            (self.fields.assignee, opts.assignee.as_deref(), false),
-            (self.fields.parent_task, opts.parent_task.as_deref(), false),
-        ];
-        for (field, value, fold) in exact {
-            let Some(v) = value.filter(|v| !v.is_empty()) else { continue };
-            let v = if fold { v.to_lowercase() } else { v.to_string() };
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(field, &v),
-                    IndexRecordOption::Basic,
-                )),
-            ));
-        }
+        clauses.extend(self.filter_clauses(opts));
         let query = BooleanQuery::new(clauses);
         let limit = opts.limit.max(1);
         // An as_of or changed_between answer is one document per key, and which
@@ -676,6 +710,82 @@ impl SearchIndex {
             hits.push(self.to_hit(&searcher, addr, score)?);
         }
         Ok(hits)
+    }
+
+    /// Keys of the live documents (the current state, archived incidents and
+    /// tasks included) that pass the exact filters of `opts`: one index query,
+    /// with each key read from the `key` fast column rather than the stored
+    /// document. A filtered hybrid search intersects the vector ranking with
+    /// this set instead of looking keys up one by one.
+    pub fn live_keys_matching(&self, opts: &SearchOpts) -> Result<HashSet<String>> {
+        let generation = self.generation();
+        let searcher = &generation.searcher;
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_u64(self.fields.is_head, 1),
+                IndexRecordOption::Basic,
+            )),
+        )];
+        clauses.extend(self.filter_clauses(opts));
+        let addrs = searcher.search(&BooleanQuery::new(clauses), &DocSetCollector)?;
+        let mut columns = HashMap::new();
+        let mut keys = HashSet::with_capacity(addrs.len());
+        let mut key = String::new();
+        for addr in addrs {
+            let column = match columns.entry(addr.segment_ord) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let reader = searcher.segment_reader(addr.segment_ord);
+                    e.insert(reader.fast_fields().str("key")?)
+                }
+            };
+            let Some(column) = column.as_ref() else { continue };
+            for ord in column.term_ords(addr.doc_id) {
+                key.clear();
+                if column.ord_to_str(ord, &mut key)? {
+                    keys.insert(key.clone());
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    /// The exact filters of a search (tags, kind, status, service, priority,
+    /// assignee, parent task) as index clauses, folded the way the stored
+    /// fields are.
+    fn filter_clauses(&self, opts: &SearchOpts) -> Vec<(Occur, Box<dyn Query>)> {
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![];
+        for t in &opts.tags {
+            clauses.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.tags, &t.to_lowercase()),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        let exact = [
+            (self.fields.kind, opts.kind.as_deref(), false),
+            (self.fields.status, opts.status.as_deref(), false),
+            (self.fields.service, opts.service.as_deref(), true),
+            (self.fields.priority, opts.priority.as_deref(), false),
+            // an assignee label is stored verbatim, so the filter matches it verbatim
+            (self.fields.assignee, opts.assignee.as_deref(), false),
+            (self.fields.parent_task, opts.parent_task.as_deref(), false),
+        ];
+        for (field, value, fold) in exact {
+            let Some(v) = value.filter(|v| !v.is_empty()) else { continue };
+            let v = if fold { v.to_lowercase() } else { v.to_string() };
+            clauses.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(field, &v),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        clauses
     }
 
     /// The version of every key that was current at `at`: key -> `seq` of its
@@ -1151,6 +1261,110 @@ mod tests {
         past.sort();
         assert_eq!(past, ["gone-note", "kept-note"]);
         assert!(index.get_live("gone-note").unwrap().is_none());
+    }
+
+    // the key set a filtered hybrid search picks from: live documents only
+    // (archived incidents in, retracted knowledge out), filters folded like
+    // the search applies them
+    #[test]
+    fn live_keys_matching_follows_the_live_documents_and_the_filters() {
+        let data = tempfile::tempdir().unwrap();
+        let idxd = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let index = SearchIndex::open_or_create(idxd.path()).unwrap();
+        let mut tagged = entry("tagged-note", "Tagged", "a note");
+        tagged.tags = vec!["Edge".into()];
+        store.upsert(tagged, "2026-07-20").unwrap();
+        let mut plain = entry("plain-note", "Plain", "a note");
+        plain.tags = vec![];
+        store.upsert(plain, "2026-07-20").unwrap();
+        let mut gone = entry("gone-note", "Gone", "a note");
+        gone.tags = vec!["edge".into()];
+        store.upsert(gone, "2026-07-20").unwrap();
+        store.delete("gone-note").unwrap();
+        store.upsert(make_incident("inc-2026-07-20-oom", "svc", "resolved"), "2026-07-20").unwrap();
+        store.archive("inc-2026-07-20-oom").unwrap();
+        let mut w = index.writer().unwrap();
+        index.reindex(&mut w, &store).unwrap();
+
+        let sorted = |opts: SearchOpts| {
+            let mut v: Vec<String> = index.live_keys_matching(&opts).unwrap().into_iter().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(SearchOpts::default()), ["inc-2026-07-20-oom", "plain-note", "tagged-note"]);
+        assert_eq!(sorted(SearchOpts { tags: vec!["EDGE".into()], ..Default::default() }), ["tagged-note"]);
+        assert_eq!(
+            sorted(SearchOpts { service: Some("SVC".into()), ..Default::default() }),
+            ["inc-2026-07-20-oom"]
+        );
+        assert!(sorted(SearchOpts { tags: vec!["nowhere".into()], ..Default::default() }).is_empty());
+    }
+
+    // an index written with another schema is rebuilt; the vector cache and a
+    // file someone else keeps in the directory (an audit log) survive
+    #[test]
+    fn a_schema_change_removes_only_the_tantivy_files() {
+        let idxd = tempfile::tempdir().unwrap();
+        let mut old = Schema::builder();
+        let legacy = old.add_text_field("legacy", STRING | STORED);
+        let old_index = Index::create_in_dir(idxd.path(), old.build()).unwrap();
+        let mut w: IndexWriter = old_index.writer(15_000_000).unwrap();
+        w.add_document(tantivy::doc!(legacy => "old")).unwrap();
+        w.commit().unwrap();
+        drop(w);
+        std::fs::write(idxd.path().join(VECTOR_CACHE), b"cached vectors").unwrap();
+        std::fs::write(idxd.path().join("audit.jsonl"), b"{}\n").unwrap();
+        let segments = |dir: &Path| -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| is_segment_file(n))
+                .collect();
+            v.sort();
+            v
+        };
+        let old_segments = segments(idxd.path());
+        assert!(!old_segments.is_empty(), "the old index wrote a segment");
+
+        let index = SearchIndex::open_or_create(idxd.path()).unwrap();
+        assert!(index.search("anything", &o(false)).unwrap().is_empty());
+        let left: Vec<String> =
+            segments(idxd.path()).into_iter().filter(|s| old_segments.contains(s)).collect();
+        assert!(left.is_empty(), "old segment files left behind: {left:?}");
+        assert_eq!(std::fs::read(idxd.path().join(VECTOR_CACHE)).unwrap(), b"cached vectors");
+        assert_eq!(std::fs::read(idxd.path().join("audit.jsonl")).unwrap(), b"{}\n");
+        // and it is a working index of the current schema
+        let mut w = index.writer().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(store_dir.path()).unwrap();
+        store.upsert(entry("fresh-note", "Fresh", "a fresh note"), "2026-07-20").unwrap();
+        index.reindex(&mut w, &store).unwrap();
+        assert_eq!(index.search("fresh", &o(false)).unwrap()[0].key, "fresh-note");
+    }
+
+    // without a readable .managed.json the segments are found by their names
+    #[test]
+    fn a_rebuild_without_the_managed_list_finds_segments_by_name() {
+        let idxd = tempfile::tempdir().unwrap();
+        let seg = "0123456789abcdef0123456789abcdef.idx";
+        std::fs::write(idxd.path().join(seg), b"x").unwrap();
+        std::fs::write(idxd.path().join("meta.json"), b"{}").unwrap();
+        std::fs::write(idxd.path().join(".managed.json"), b"not json").unwrap();
+        std::fs::write(idxd.path().join("audit.jsonl"), b"{}\n").unwrap();
+        remove_tantivy_files(idxd.path()).unwrap();
+        assert!(!idxd.path().join(seg).exists());
+        assert!(!idxd.path().join("meta.json").exists());
+        assert!(idxd.path().join("audit.jsonl").exists());
+        assert!(!is_segment_file("audit.jsonl"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef"));
+        // a file that only borrows the id shape is not a segment
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.jsonl"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.7.idx"));
+        assert!(is_segment_file("0123456789abcdef0123456789abcdef.12.del"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.del"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.12.backup.del"));
+        assert!(is_segment_file("0123456789abcdef0123456789abcdef.fieldnorm"));
     }
 
     #[test]

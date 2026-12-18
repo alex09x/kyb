@@ -34,7 +34,10 @@ mod model;
 #[cfg(test)]
 mod search_eval;
 #[cfg(test)]
+mod search_eval_filters;
+#[cfg(test)]
 mod search_exact_tests;
+mod semantic_pick;
 mod store;
 #[cfg(test)]
 mod tag_regressions;
@@ -293,7 +296,7 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
     eprintln!("kyb: reindex on start — {heads} head entries, {hist} history versions");
     let audit = audit::Audit::open(&cfg.audit_path)?;
     let model_start = std::time::Instant::now();
-    let semantic = match embed::Semantic::load(&cfg.model_dir, cfg.index_dir.join("vectors.cache")) {
+    let semantic = match embed::Semantic::load(&cfg.model_dir, cfg.index_dir.join(index::VECTOR_CACHE)) {
         Ok(s) => {
             eprintln!(
                 "kyb: semantic search on ({}) — model loaded in {:.1}s",
@@ -1871,9 +1874,12 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
 /// Whether a hit found outside the lexical search (a vector-only candidate,
 /// an exact key) passes the filters the lexical side applied.
 fn passes_filters(opts: &index::SearchOpts, h: &index::Hit) -> bool {
+    // folded with to_lowercase, the way the index folds tags and services, so
+    // a key the index lets through is never refused here
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     opts.tags
         .iter()
-        .all(|t| h.tags.iter().any(|x| x.eq_ignore_ascii_case(t)))
+        .all(|t| h.tags.iter().any(|x| same(x, t)))
         && opts.kind.as_deref().is_none_or(|k| h.kind == k)
         && opts.status.as_deref().is_none_or(|s| h.status == s)
         && opts.priority.as_deref().is_none_or(|p| h.priority == p)
@@ -1885,7 +1891,7 @@ fn passes_filters(opts: &index::SearchOpts, h: &index::Hit) -> bool {
         && opts
             .service
             .as_deref()
-            .is_none_or(|s| h.service.eq_ignore_ascii_case(s))
+            .is_none_or(|s| same(&h.service, s))
 }
 
 /// Which of `candidates` (key, title) the query names exactly: its key, or
@@ -1939,18 +1945,43 @@ async fn hybrid(
     hits: &mut Vec<index::Hit>,
 ) -> bool {
     let Some(sem) = st.semantic.as_ref() else { return false };
-    let scored = match sem.search(q, limit.max(24)).await {
+    let budget = limit.max(24);
+    let filtered = semantic_pick::has_filters(opts);
+    // a filtered search ranks the whole base and spends the budget on keys that
+    // pass the filters; cutting first would lose a match just below the cut
+    let ranked = match sem.search(q, if filtered { usize::MAX } else { budget }).await {
         Ok(s) => s,
         Err(e) => {
             eprintln!("kyb: semantic search skipped: {e:#}");
             return false;
         }
     };
-    let sims: std::collections::HashMap<&str, f32> =
-        scored.iter().map(|(k, s)| (k.as_str(), *s)).collect();
+    // one index query names every live key that passes the filters; only the
+    // picked ones are read in full below. It runs off the async workers, since
+    // a broad filter (kind=knowledge) matches most of the base.
+    let scored = if filtered {
+        let (state, filters) = (st.clone(), opts.clone());
+        let keys = tokio::task::spawn_blocking(move || state.index.live_keys_matching(&filters));
+        let allowed = match keys.await {
+            Ok(Ok(keys)) => keys,
+            Ok(Err(e)) => {
+                eprintln!("kyb: semantic search skipped: {e:#}");
+                return false;
+            }
+            Err(e) => {
+                eprintln!("kyb: semantic search skipped: {e}");
+                return false;
+            }
+        };
+        semantic_pick::pick(ranked, budget, |key| allowed.contains(key))
+    } else {
+        ranked
+    };
     let lexical_keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
     let mut by_key: std::collections::HashMap<String, index::Hit> =
         hits.drain(..).map(|h| (h.key.clone(), h)).collect();
+    let sims: std::collections::HashMap<&str, f32> =
+        scored.iter().map(|(k, s)| (k.as_str(), *s)).collect();
 
     let fused = embed::fuse_lists(&lexical_keys, &scored, embed::SEMANTIC_WEIGHT, embed::RRF_K);
     for key in fused {
