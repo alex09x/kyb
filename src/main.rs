@@ -1874,9 +1874,12 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
 /// Whether a hit found outside the lexical search (a vector-only candidate,
 /// an exact key) passes the filters the lexical side applied.
 fn passes_filters(opts: &index::SearchOpts, h: &index::Hit) -> bool {
+    // folded with to_lowercase, the way the index folds tags and services, so
+    // a key the index lets through is never refused here
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     opts.tags
         .iter()
-        .all(|t| h.tags.iter().any(|x| x.eq_ignore_ascii_case(t)))
+        .all(|t| h.tags.iter().any(|x| same(x, t)))
         && opts.kind.as_deref().is_none_or(|k| h.kind == k)
         && opts.status.as_deref().is_none_or(|s| h.status == s)
         && opts.priority.as_deref().is_none_or(|p| h.priority == p)
@@ -1888,7 +1891,7 @@ fn passes_filters(opts: &index::SearchOpts, h: &index::Hit) -> bool {
         && opts
             .service
             .as_deref()
-            .is_none_or(|s| h.service.eq_ignore_ascii_case(s))
+            .is_none_or(|s| same(&h.service, s))
 }
 
 /// Which of `candidates` (key, title) the query names exactly: its key, or

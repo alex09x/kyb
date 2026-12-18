@@ -206,7 +206,9 @@ fn text_opts() -> TextOptions {
 fn build_schema() -> Schema {
     let mut sb = Schema::builder();
     sb.add_text_field("doc_id", STRING | STORED);
-    sb.add_text_field("key", STRING | STORED);
+    // FAST: a filtered hybrid search reads the keys of every match from the
+    // column instead of deserializing whole stored documents
+    sb.add_text_field("key", STRING | STORED | FAST);
     sb.add_text_field("key_text", text_opts());
     sb.add_text_field("title", text_opts().set_stored());
     sb.add_text_field("body", text_opts().set_stored());
@@ -652,8 +654,9 @@ impl SearchIndex {
 
     /// Keys of the live documents (the current state, archived incidents and
     /// tasks included) that pass the exact filters of `opts`: one index query,
-    /// reading only the key of each match. A filtered hybrid search intersects
-    /// the vector ranking with this set instead of looking keys up one by one.
+    /// with each key read from the `key` fast column rather than the stored
+    /// document. A filtered hybrid search intersects the vector ranking with
+    /// this set instead of looking keys up one by one.
     pub fn live_keys_matching(&self, opts: &SearchOpts) -> Result<HashSet<String>> {
         let generation = self.generation();
         let searcher = &generation.searcher;
@@ -666,11 +669,23 @@ impl SearchIndex {
         )];
         clauses.extend(self.filter_clauses(opts));
         let addrs = searcher.search(&BooleanQuery::new(clauses), &DocSetCollector)?;
+        let mut columns = HashMap::new();
         let mut keys = HashSet::with_capacity(addrs.len());
+        let mut key = String::new();
         for addr in addrs {
-            let doc: TantivyDocument = searcher.doc(addr)?;
-            if let Some(k) = doc.get_first(self.fields.key).and_then(|v| v.as_str()) {
-                keys.insert(k.to_string());
+            let column = match columns.entry(addr.segment_ord) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let reader = searcher.segment_reader(addr.segment_ord);
+                    e.insert(reader.fast_fields().str("key")?)
+                }
+            };
+            let Some(column) = column.as_ref() else { continue };
+            for ord in column.term_ords(addr.doc_id) {
+                key.clear();
+                if column.ord_to_str(ord, &mut key)? {
+                    keys.insert(key.clone());
+                }
             }
         }
         Ok(keys)
@@ -1186,6 +1201,44 @@ mod tests {
         past.sort();
         assert_eq!(past, ["gone-note", "kept-note"]);
         assert!(index.get_live("gone-note").unwrap().is_none());
+    }
+
+    // the key set a filtered hybrid search picks from: live documents only
+    // (archived incidents in, retracted knowledge out), filters folded like
+    // the search applies them
+    #[test]
+    fn live_keys_matching_follows_the_live_documents_and_the_filters() {
+        let data = tempfile::tempdir().unwrap();
+        let idxd = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let index = SearchIndex::open_or_create(idxd.path()).unwrap();
+        let mut tagged = entry("tagged-note", "Tagged", "a note");
+        tagged.tags = vec!["Edge".into()];
+        store.upsert(tagged, "2026-07-20").unwrap();
+        let mut plain = entry("plain-note", "Plain", "a note");
+        plain.tags = vec![];
+        store.upsert(plain, "2026-07-20").unwrap();
+        let mut gone = entry("gone-note", "Gone", "a note");
+        gone.tags = vec!["edge".into()];
+        store.upsert(gone, "2026-07-20").unwrap();
+        store.delete("gone-note").unwrap();
+        store.upsert(make_incident("inc-2026-07-20-oom", "svc", "resolved"), "2026-07-20").unwrap();
+        store.archive("inc-2026-07-20-oom").unwrap();
+        let mut w = index.writer().unwrap();
+        index.reindex(&mut w, &store).unwrap();
+
+        let sorted = |opts: SearchOpts| {
+            let mut v: Vec<String> = index.live_keys_matching(&opts).unwrap().into_iter().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(SearchOpts::default()), ["inc-2026-07-20-oom", "plain-note", "tagged-note"]);
+        assert_eq!(sorted(SearchOpts { tags: vec!["EDGE".into()], ..Default::default() }), ["tagged-note"]);
+        assert_eq!(
+            sorted(SearchOpts { service: Some("SVC".into()), ..Default::default() }),
+            ["inc-2026-07-20-oom"]
+        );
+        assert!(sorted(SearchOpts { tags: vec!["nowhere".into()], ..Default::default() }).is_empty());
     }
 
     #[test]
