@@ -1957,12 +1957,19 @@ async fn hybrid(
         }
     };
     // one index query names every live key that passes the filters; only the
-    // picked ones are read in full below
+    // picked ones are read in full below. It runs off the async workers, since
+    // a broad filter (kind=knowledge) matches most of the base.
     let scored = if filtered {
-        let allowed = match st.index.live_keys_matching(opts) {
-            Ok(keys) => keys,
-            Err(e) => {
+        let (state, filters) = (st.clone(), opts.clone());
+        let keys = tokio::task::spawn_blocking(move || state.index.live_keys_matching(&filters));
+        let allowed = match keys.await {
+            Ok(Ok(keys)) => keys,
+            Ok(Err(e)) => {
                 eprintln!("kyb: semantic search skipped: {e:#}");
+                return false;
+            }
+            Err(e) => {
+                eprintln!("kyb: semantic search skipped: {e}");
                 return false;
             }
         };

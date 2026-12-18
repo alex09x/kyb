@@ -168,7 +168,7 @@ pub struct Hit {
     pub score: f32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SearchOpts {
     pub tags: Vec<String>,
     pub history: bool,
