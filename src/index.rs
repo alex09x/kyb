@@ -259,23 +259,22 @@ fn iso(secs: i64) -> String {
 /// directory, keyed by text hash and model fingerprint.
 pub const VECTOR_CACHE: &str = "vectors.cache";
 
-/// The extensions of a Tantivy segment's component files.
-const SEGMENT_EXTENSIONS: [&str; 7] = ["idx", "pos", "term", "store", "fast", "fieldnorm", "del"];
+/// The extensions of a Tantivy segment's component files, deletes aside.
+const SEGMENT_EXTENSIONS: [&str; 6] = ["idx", "pos", "term", "store", "fast", "fieldnorm"];
 
 /// Whether a file name is a Tantivy segment file: 32 hex digits (the segment
-/// id) and one of the component extensions, like `0a1b...ef.idx`. A deletes
-/// file carries an opstamp too (`<id>.<opstamp>.del`).
+/// id) and a component extension (`<id>.idx`), or the deletes file, which
+/// carries an opstamp (`<id>.<opstamp>.del`). Nothing else matches.
 fn is_segment_file(name: &str) -> bool {
-    let Some((id, rest)) = name.split_once('.') else { return false };
-    let ext = rest.rsplit('.').next().unwrap_or_default();
-    let middle_ok = match rest.split_once('.') {
-        None => true,
-        Some((stamp, _)) => ext == "del" && !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()),
-    };
-    id.len() == 32
-        && id.bytes().all(|b| b.is_ascii_hexdigit())
-        && SEGMENT_EXTENSIONS.contains(&ext)
-        && middle_ok
+    let parts: Vec<&str> = name.split('.').collect();
+    let id_ok = parts[0].len() == 32 && parts[0].bytes().all(|b| b.is_ascii_hexdigit());
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    id_ok
+        && match parts[1..] {
+            [ext] => SEGMENT_EXTENSIONS.contains(&ext),
+            [stamp, "del"] => digits(stamp),
+            _ => false,
+        }
 }
 
 /// Removes the Tantivy index from `dir` and nothing else: the files Tantivy
@@ -1363,6 +1362,8 @@ mod tests {
         assert!(!is_segment_file("0123456789abcdef0123456789abcdef.jsonl"));
         assert!(!is_segment_file("0123456789abcdef0123456789abcdef.7.idx"));
         assert!(is_segment_file("0123456789abcdef0123456789abcdef.12.del"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.del"));
+        assert!(!is_segment_file("0123456789abcdef0123456789abcdef.12.backup.del"));
         assert!(is_segment_file("0123456789abcdef0123456789abcdef.fieldnorm"));
     }
 
