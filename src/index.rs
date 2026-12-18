@@ -119,7 +119,7 @@ pub struct SearchIndex {
     generation: RwLock<Arc<Generation>>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Default)]
 pub struct Hit {
     pub key: String,
     pub title: String,
@@ -255,6 +255,26 @@ fn iso(secs: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The file of embedding vectors kept next to the Tantivy files in the index
+/// directory, keyed by text hash and model fingerprint.
+pub const VECTOR_CACHE: &str = "vectors.cache";
+
+/// Removes everything in the index directory except the vector cache.
+fn clear_except_vector_cache(dir: &Path) -> Result<()> {
+    for item in std::fs::read_dir(dir)? {
+        let item = item?;
+        if item.file_name() == VECTOR_CACHE {
+            continue;
+        }
+        if item.file_type()?.is_dir() {
+            std::fs::remove_dir_all(item.path())?;
+        } else {
+            std::fs::remove_file(item.path())?;
+        }
+    }
+    Ok(())
+}
+
 impl SearchIndex {
     pub fn open_or_create(dir: &Path) -> Result<SearchIndex> {
         std::fs::create_dir_all(dir)?;
@@ -264,10 +284,11 @@ impl SearchIndex {
             Ok(index) => index,
             // Schema changed since this index was written. Git is the truth and
             // startup reindexes anyway, so throwing the index away is safe.
+            // The vector cache shares the directory and does not depend on the
+            // schema: it survives, so an upgrade does not re-embed the base.
             Err(err) => {
                 eprintln!("kyb: index schema mismatch ({err}), rebuilding from git");
-                std::fs::remove_dir_all(dir)?;
-                std::fs::create_dir_all(dir)?;
+                clear_except_vector_cache(dir)?;
                 let mmap = tantivy::directory::MmapDirectory::open(dir)?;
                 Index::open_or_create(mmap, schema.clone())?
             }
@@ -1239,6 +1260,21 @@ mod tests {
             ["inc-2026-07-20-oom"]
         );
         assert!(sorted(SearchOpts { tags: vec!["nowhere".into()], ..Default::default() }).is_empty());
+    }
+
+    // an index written with another schema is rebuilt, and the vector cache
+    // beside it survives, so an upgrade does not re-embed the whole base
+    #[test]
+    fn a_schema_change_keeps_the_vector_cache() {
+        let idxd = tempfile::tempdir().unwrap();
+        let mut old = Schema::builder();
+        old.add_text_field("legacy", STRING | STORED);
+        Index::create_in_dir(idxd.path(), old.build()).unwrap();
+        std::fs::write(idxd.path().join(VECTOR_CACHE), b"cached vectors").unwrap();
+
+        let index = SearchIndex::open_or_create(idxd.path()).unwrap();
+        assert!(index.search("anything", &o(false)).unwrap().is_empty());
+        assert_eq!(std::fs::read(idxd.path().join(VECTOR_CACHE)).unwrap(), b"cached vectors");
     }
 
     #[test]

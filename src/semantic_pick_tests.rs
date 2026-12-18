@@ -9,7 +9,8 @@
  */
 
 use super::{has_filters, pick};
-use crate::index::SearchOpts;
+use crate::index::{Hit, SearchOpts};
+use crate::passes_filters;
 
 fn ranking(n: usize) -> Vec<(String, f32)> {
     (0..n).map(|i| (format!("note-{i}"), 1.0 - i as f32 / 100.0)).collect()
@@ -38,6 +39,24 @@ fn the_filter_is_not_asked_past_the_budget() {
         true
     });
     assert_eq!(asked, 2);
+}
+
+// The index folds tags and services with to_lowercase; the check on a picked
+// key must agree, or a key the index let through is refused after it took a
+// place in the budget.
+#[test]
+fn filters_fold_non_ascii_case_like_the_index() {
+    let hit = Hit {
+        tags: vec!["café".into()],
+        service: "zürich-api".into(),
+        ..Default::default()
+    };
+    let tag = SearchOpts { tags: vec!["CAFÉ".into()], ..Default::default() };
+    assert!(passes_filters(&tag, &hit));
+    let service = SearchOpts { service: Some("ZÜRICH-API".into()), ..Default::default() };
+    assert!(passes_filters(&service, &hit));
+    let other = SearchOpts { tags: vec!["CAFE".into()], ..Default::default() };
+    assert!(!passes_filters(&other, &hit));
 }
 
 #[test]

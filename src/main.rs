@@ -296,7 +296,7 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
     eprintln!("kyb: reindex on start — {heads} head entries, {hist} history versions");
     let audit = audit::Audit::open(&cfg.audit_path)?;
     let model_start = std::time::Instant::now();
-    let semantic = match embed::Semantic::load(&cfg.model_dir, cfg.index_dir.join("vectors.cache")) {
+    let semantic = match embed::Semantic::load(&cfg.model_dir, cfg.index_dir.join(index::VECTOR_CACHE)) {
         Ok(s) => {
             eprintln!(
                 "kyb: semantic search on ({}) — model loaded in {:.1}s",
