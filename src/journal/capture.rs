@@ -133,13 +133,16 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
                 Value::Null => Value::Null,
                 Value::String(s) => Value::from(s.as_str()),
                 // an argument with spaces stays one quoted value, so a redacted option takes all of it
-                Value::Array(a) => Value::from(
-                    a.iter()
-                        .filter_map(Value::as_str)
+                Value::Array(a) => {
+                    let args: Vec<String> = a.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                    // credential values masked one argument at a time, before shell quoting
+                    let args = if redact::enabled() { redact::argv(&args).0 } else { args };
+                    let quoted: Vec<String> = args
+                        .iter()
                         .map(|s| if s.is_empty() || s.contains(char::is_whitespace) { super::install::quote(s) } else { s.to_string() })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
+                        .collect();
+                    Value::from(quoted.join(" "))
+                }
                 other => Value::from(other.to_string()),
             };
             if input["command"].is_array() {
@@ -196,22 +199,7 @@ fn write(repo: &Repo, place: &Place, session: &str, agent: &str, kind: &str, mut
                         "at": at, "head": head, "branch": meta["branch"],
                         "worktree": repo.worktree_id(), "data": data, "redacted": masked});
     let commit = repo.append(&session, &mut ev)?;
-    // the event is in git now, and recorded: a failed index write only marks the index for
-    // a full catch-up on the next read
-    let added = match &place.db {
-        Ok(db) => index::add(db, &commit, &ev),
-        Err(e) => Err(anyhow::anyhow!("{e:#}")),
-    };
-    if let Err(e) = added {
-        // without the mark nothing would bring this event into the index: that is an error
-        index::mark_behind(repo).map_err(|m| anyhow::anyhow!("event {commit} recorded, but neither indexed ({e:#}) nor marked ({m:#})"))?;
-        use std::io::Write;
-        let _ = writeln!(
-            std::io::stderr(),
-            "kyb journal: event {} recorded, its index write failed ({e:#}); the next read catches up",
-            &commit[..12]
-        );
-    }
+    index::add_or_mark(repo, place.db.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")), &commit, &ev)?;
     Ok(commit)
 }
 

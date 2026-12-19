@@ -94,8 +94,17 @@ fn rebase_key(repo: &Repo, c: &str) -> String {
     if author.trim().is_empty() {
         return String::new();
     }
+    let (removed, added) = hunk_lines(repo, c);
+    if removed.is_empty() && added.is_empty() {
+        return String::new();
+    }
+    format!("{}\n{}\n{}", author.trim(), removed.join("\n"), added.join("\n"))
+}
+
+/// The lines a commit removed and added, in order, apart: how git interleaves them depends
+/// on the context.
+fn hunk_lines(repo: &Repo, c: &str) -> (Vec<String>, Vec<String>) {
     let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c]);
-    // removed and added lines apart: how git interleaves them depends on the context
     let (mut removed, mut added) = (vec![], vec![]);
     let mut in_hunk = false;
     for l in diff.lines() {
@@ -104,15 +113,21 @@ fn rebase_key(repo: &Repo, c: &str) -> String {
         } else if l.starts_with("@@") {
             in_hunk = true;
         } else if in_hunk && l.starts_with('-') {
-            removed.push(l);
+            removed.push(l.to_string());
         } else if in_hunk && l.starts_with('+') {
-            added.push(l);
+            added.push(l.to_string());
         }
     }
-    if removed.is_empty() && added.is_empty() {
-        return String::new();
-    }
-    format!("{}\n{}\n{}", author.trim(), removed.join("\n"), added.join("\n"))
+    (removed, added)
+}
+
+/// Whether the squash `c` carries the change of `source`: every line it removed and added is
+/// among c's. Used when several commits share a subject, where the subject decides nothing.
+fn carried(repo: &Repo, c_lines: &(BTreeSet<String>, BTreeSet<String>), source: &str) -> bool {
+    let (removed, added) = hunk_lines(repo, source);
+    (!removed.is_empty() || !added.is_empty())
+        && removed.iter().all(|l| c_lines.0.contains(l))
+        && added.iter().all(|l| c_lines.1.contains(l))
 }
 
 /// A linked commit: its sha and the files it changed.
@@ -168,10 +183,26 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
                 .map(|l| l.head),
         );
     }
-    // a subject alone is weak ("fix tests"): the commit must also have changed one of c's files
+    // a subject alone is weak ("fix tests"): the commit must also have changed one of c's
+    // files, and when several such commits share the subject (two worktrees, the same fix
+    // message), only those whose lines the squash carries
     let body = repo.git(&["log", "-1", "--format=%b", c]);
+    let mut c_lines: Option<(BTreeSet<String>, BTreeSet<String>)> = None;
     for line in body.lines().filter_map(|l| l.trim().strip_prefix("* ")) {
-        out.extend(linked_with_subject(repo, db, line.trim()).into_iter().filter(|l| !l.files.is_disjoint(changed)).map(|l| l.head));
+        let heads: BTreeSet<String> = linked_with_subject(repo, db, line.trim())
+            .into_iter()
+            .filter(|l| l.head != c && !l.files.is_disjoint(changed))
+            .map(|l| l.head)
+            .collect();
+        if heads.len() <= 1 {
+            out.extend(heads);
+            continue;
+        }
+        let lines = c_lines.get_or_insert_with(|| {
+            let (r, a) = hunk_lines(repo, c);
+            (r.into_iter().collect(), a.into_iter().collect())
+        });
+        out.extend(heads.into_iter().filter(|h| carried(repo, lines, h)));
     }
     out.remove(c);
     out

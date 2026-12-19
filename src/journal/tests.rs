@@ -323,7 +323,7 @@ fn digest_condenses_a_session() {
     );
     git(&t.dir, &["commit", "-q", "-am", "a returns two"]);
     link::link_commit(&t.repo).unwrap();
-    let d = commands::digest(&index::connect(&t.repo).unwrap(), "s-1").unwrap();
+    let d = commands::digest(&index::connect(&t.repo).unwrap(), "s-1", false).unwrap();
     assert!(d["requests"][0].as_str().unwrap().starts_with("make a() return two"));
     assert_eq!(d["final_reply"], "Done: a() returns 2 now.");
     assert_eq!(d["files_edited"], json!(["app.py"]));

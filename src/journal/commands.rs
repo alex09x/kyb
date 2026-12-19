@@ -16,7 +16,7 @@ use super::index::files_of;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const SHOW_CHARS: usize = 40000;
 const DIGEST_ERRORS: usize = 8;
@@ -31,9 +31,11 @@ fn strings(db: &Connection, sql: &str, session: &str) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn edited(db: &Connection, session: &str) -> Result<Vec<String>> {
-    let mut files: Vec<String> =
-        strings(db, "SELECT files FROM events WHERE session = ?1 AND type = 'edit'", session)?.iter().flat_map(|f| files_of(f)).collect();
+fn edited(db: &Connection, t: &str, session: &str) -> Result<Vec<String>> {
+    let mut files: Vec<String> = strings(db, &format!("SELECT files FROM {t} WHERE session = ?1 AND type = 'edit'"), session)?
+        .iter()
+        .flat_map(|f| files_of(f))
+        .collect();
     files.sort();
     files.dedup();
     Ok(files)
@@ -52,9 +54,10 @@ pub fn recent(db: &Connection, limit: usize) -> Result<Vec<Value>> {
     };
     let mut out = vec![];
     for (session, from, to, n) in sessions {
-        let first = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'prompt' ORDER BY seq LIMIT 1", &session)?;
-        let commits = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'commit' ORDER BY seq", &session)?;
-        let mut files = edited(db, &session)?;
+        // the session's details within the same scope as the list
+        let first = strings(db, "SELECT text FROM visible_events WHERE session = ?1 AND type = 'prompt' ORDER BY seq LIMIT 1", &session)?;
+        let commits = strings(db, "SELECT text FROM visible_events WHERE session = ?1 AND type = 'commit' ORDER BY seq", &session)?;
+        let mut files = edited(db, "visible_events", &session)?;
         files.truncate(30);
         out.push(json!({"session": session, "from": when(from), "to": when(to), "events": n,
                         "first_prompt": first.first().map(|p| clip(&Value::from(p.as_str()), 300)).unwrap_or_default(),
@@ -65,12 +68,20 @@ pub fn recent(db: &Connection, limit: usize) -> Result<Vec<Value>> {
 
 /// Events of one session in order, optionally a range of event numbers. The answer stops
 /// before SHOW_CHARS and says where, so a long session is read in ranges.
-pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>) -> Vec<Value> {
+/// The event numbers of `session` this checkout sees.
+pub fn seen(db: &Connection, session: &str) -> Result<HashSet<i64>> {
+    let mut st = db.prepare("SELECT seq FROM visible_events WHERE session = ?1")?;
+    let rows = st.query_map([session], |r| r.get::<_, i64>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// `seen` holds the event numbers this checkout sees (None: every event, `--all`).
+pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>, seen: Option<&HashSet<i64>>) -> Vec<Value> {
     let mut out = vec![];
     let mut used = 0;
     for (sha, ev) in repo.events(&Repo::ref_for(session)) {
         let seq = ev["seq"].as_i64().unwrap_or(0);
-        if seq < start || end.is_some_and(|e| seq > e) {
+        if seq < start || end.is_some_and(|e| seq > e) || seen.is_some_and(|s| !s.contains(&seq)) {
             continue;
         }
         let mut item = json!({"seq": seq, "type": ev["type"], "agent": ev["agent"], "at": when(ev["at"].as_i64().unwrap_or(0)),
@@ -271,22 +282,23 @@ fn error_lines(text: &str) -> Vec<String> {
 /// What a session did, condensed for the step from this checkout's journal to the shared base:
 /// its requests, final reply, commits, files and the errors it ran into. The agent decides
 /// what of it is a verified fact worth keeping; the journal never writes to KYB itself.
-pub fn digest(db: &Connection, session: &str) -> Result<Value> {
+pub fn digest(db: &Connection, session: &str, all: bool) -> Result<Value> {
+    let t = super::query::events_table(all);
     let span: (Option<i64>, Option<i64>, i64) =
-        db.query_row("SELECT MIN(at), MAX(at), COUNT(*) FROM events WHERE session = ?1", [session], |r| {
+        db.query_row(&format!("SELECT MIN(at), MAX(at), COUNT(*) FROM {t} WHERE session = ?1"), [session], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
     if span.2 == 0 {
-        return Ok(json!({"error": format!("no session {session}")}));
+        return Ok(json!({"error": format!("no session {session} in this checkout's scope")}));
     }
-    let prompts: Vec<String> = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'prompt' ORDER BY seq", session)?
+    let prompts: Vec<String> = strings(db, &format!("SELECT text FROM {t} WHERE session = ?1 AND type = 'prompt' ORDER BY seq"), session)?
         .iter()
         .map(|p| clip(&Value::from(p.as_str()), 500))
         .collect();
-    let reply = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'reply' ORDER BY seq DESC LIMIT 1", session)?;
-    let commits = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'commit' ORDER BY seq", session)?;
+    let reply = strings(db, &format!("SELECT text FROM {t} WHERE session = ?1 AND type = 'reply' ORDER BY seq DESC LIMIT 1"), session)?;
+    let commits = strings(db, &format!("SELECT text FROM {t} WHERE session = ?1 AND type = 'commit' ORDER BY seq"), session)?;
     let mut errors = vec![];
-    let mut st = db.prepare("SELECT seq, text FROM events WHERE session = ?1 AND type IN ('tool', 'edit') ORDER BY seq")?;
+    let mut st = db.prepare(&format!("SELECT seq, text FROM {t} WHERE session = ?1 AND type IN ('tool', 'edit') ORDER BY seq"))?;
     for row in st.query_map(params![session], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (seq, text) = row?;
         let lines = error_lines(&text);
@@ -297,7 +309,7 @@ pub fn digest(db: &Connection, session: &str) -> Result<Value> {
     Ok(json!({
         "session": session, "from": when(span.0.unwrap_or(0)), "to": when(span.1.unwrap_or(0)), "events": span.2,
         "requests": prompts, "final_reply": reply.first().map(|r| clip(&Value::from(r.as_str()), 2000)).unwrap_or_default(),
-        "commits": commits, "files_edited": edited(db, session)?, "errors_seen": errors,
+        "commits": commits, "files_edited": edited(db, t, session)?, "errors_seen": errors,
         "keep": "Facts worth keeping beyond this checkout go to KYB once verified: `kyb add` for what \
                  holds about a system (value now, old value as a dated history line), `kyb confident learn` \
                  for what the owner taught, `kyb incident` for what broke. Never copy secrets."

@@ -131,12 +131,16 @@ fn when(t: i64) -> String {
     chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
-fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], terms: &[String], budget: usize) -> Result<Value> {
-    let next: Option<i64> =
-        db.query_row("SELECT MIN(seq) FROM events WHERE session = ?1 AND type = 'prompt' AND seq > ?2", params![session, start], |r| {
-            r.get(0)
-        })?;
-    let mut st = db.prepare("SELECT seq, type, at, text, files FROM events WHERE session = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq")?;
+/// One turn of `session` from the prompt at `start`, read from `t` (see query::events_table),
+/// so the events around a hit are only those the hit's scope sees.
+fn turn(db: &Connection, t: &str, session: &str, start: i64, focus: &[(i64, usize)], terms: &[String], budget: usize) -> Result<Value> {
+    let next: Option<i64> = db.query_row(
+        &format!("SELECT MIN(seq) FROM {t} WHERE session = ?1 AND type = 'prompt' AND seq > ?2"),
+        params![session, start],
+        |r| r.get(0),
+    )?;
+    let mut st =
+        db.prepare(&format!("SELECT seq, type, at, text, files FROM {t} WHERE session = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq"))?;
     let rows: Vec<Row> = st
         .query_map(params![session, start, next.unwrap_or(i64::MAX)], |r| {
             Ok(Row { seq: r.get(0)?, kind: r.get(1)?, at: r.get(2)?, text: r.get(3)?, files: r.get(4)? })
@@ -207,13 +211,16 @@ fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], term
 /// The turns the best events of `q` belong to, best turn first; journal_show gives a whole turn.
 pub fn search_turns(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Embedder, &str)>) -> Result<Vec<Value>> {
     let limit = limit.clamp(1, 8);
-    let words = terms(&super::index::parse_query(q, 0).words.join(" "));
+    let parsed = super::index::parse_query(q, 0);
+    let words = terms(&parsed.words.join(" "));
+    let t = super::query::events_table(parsed.all);
     let hits: Vec<Hit> = search(db, q, (limit * 4).max(20), emb)?;
     let mut order: Vec<(String, i64)> = vec![];
     let mut focus: HashMap<(String, i64), Vec<(i64, usize)>> = HashMap::new();
     for h in hits {
+        // the turn starts at the prompt before the hit that this scope sees
         let start: i64 = db.query_row(
-            "SELECT COALESCE(MAX(seq), 1) FROM events WHERE session = ?1 AND type = 'prompt' AND seq <= ?2",
+            &format!("SELECT COALESCE(MAX(seq), 1) FROM {t} WHERE session = ?1 AND type = 'prompt' AND seq <= ?2"),
             params![h.session, h.seq],
             |r| r.get(0),
         )?;
@@ -230,9 +237,9 @@ pub fn search_turns(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Em
     let mut left = search_chars();
     let n = order.len();
     for (i, key) in order.iter().enumerate() {
-        let t = turn(db, &key.0, key.1, &focus[key], &words, left / (n - i))?;
-        left = left.saturating_sub(t.to_string().chars().count());
-        out.push(t);
+        let tv = turn(db, t, &key.0, key.1, &focus[key], &words, left / (n - i))?;
+        left = left.saturating_sub(tv.to_string().chars().count());
+        out.push(tv);
     }
     Ok(out)
 }

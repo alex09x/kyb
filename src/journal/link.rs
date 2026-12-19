@@ -50,7 +50,7 @@ pub(super) fn is_merge_note(note: &str) -> bool {
 
 pub(super) fn write(repo: &Repo, db: &Connection, session: &str, mut ev: Value) -> Result<String> {
     let commit = repo.append(session, &mut ev)?;
-    index::add(db, &commit, &ev)?;
+    index::add_or_mark(repo, Ok(db), &commit, &ev)?;
     Ok(commit)
 }
 

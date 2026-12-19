@@ -206,3 +206,24 @@ fn third_review_cases() {
     let (out, _) = redact("db:\n  password: |\n    secret\n\n  host: production\n  user: app");
     assert!(out.contains("host: production") && out.contains("user: app") && !out.contains("secret\n"), "{out}");
 }
+
+#[test]
+fn yaml_with_comment_or_crlf_cookie_pairs_and_argv_values_are_masked() {
+    let cases = [
+        ("password: | # lab\n  syntheticdemo\nport: 1", "syntheticdemo"),
+        ("password: |\r\n  syntheticdemo\r\nport: 1\r\n", "syntheticdemo"),
+        ("Cookie: sid=first-cookie-value; theme=second-cookie-value", "second-cookie-value"),
+        ("set-cookie: sid=first-cookie-value; Path=/; Secure", "first-cookie-value"),
+    ];
+    for (text, secret) in cases {
+        let (out, _) = redact(text);
+        assert!(!out.contains(secret), "{secret:?} survived in {out:?}");
+    }
+    assert!(redact("password: |\r\n  x\r\nport: 1\r\n").0.contains("port: 1\r\n"));
+
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let (out, n) = argv(&args(&["cmd", "--password", "two words it's-synthetic", "-v"]));
+    assert_eq!((out, n), (args(&["cmd", "--password", MASK, "-v"]), 1));
+    let (out, n) = argv(&args(&["cmd", "--api-key=a b'synthetic", "--token=", "--name", "x"]));
+    assert_eq!((out, n), (args(&["cmd", &format!("--api-key={MASK}"), "--token=", "--name", "x"]), 1));
+}

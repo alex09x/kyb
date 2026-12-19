@@ -70,9 +70,16 @@ pub fn connect(repo: &Repo) -> Result<Connection> {
     // the branch scope of this connection, empty until scope::prepare fills it
     db.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS journal_scope(worktree TEXT, branch TEXT, main TEXT);
-         CREATE TEMP TABLE IF NOT EXISTS journal_merged(session TEXT PRIMARY KEY);
+         CREATE TEMP TABLE IF NOT EXISTS journal_merged(session TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS temp.journal_merged_session ON journal_merged(session);
          CREATE TEMP TABLE IF NOT EXISTS journal_reach(sha TEXT PRIMARY KEY);",
     )?;
+    // the events this checkout sees: every read that follows a hit (its turn, the session's
+    // other events, show, recent, digest) goes through it, not only the search itself
+    db.execute_batch(&format!(
+        "CREATE TEMP VIEW IF NOT EXISTS visible_events AS SELECT e.* FROM main.events e WHERE {}",
+        super::query::SCOPE_SQL
+    ))?;
     Ok(db)
 }
 
@@ -179,6 +186,21 @@ fn insert(tx: &Connection, commit: &str, ev: &Value, text: &str, files: &str) ->
 /// Marks of failed index writes: one empty file each, created whole, never rewritten.
 fn behind_dir(repo: &Repo) -> Result<std::path::PathBuf> {
     Ok(repo.kyb_dir()?.join("index-behind.d"))
+}
+
+/// Index an event that is in git now. Every writer (hooks, import, link, merged) goes
+/// through here: a failed index write only marks the index for a full catch-up on the next
+/// read, and only a failed mark is an error, since nothing else would bring the event in.
+pub fn add_or_mark(repo: &Repo, db: Result<&Connection>, commit: &str, ev: &Value) -> Result<()> {
+    let Err(e) = db.and_then(|db| add(db, commit, ev)) else { return Ok(()) };
+    mark_behind(repo).map_err(|m| anyhow::anyhow!("event {commit} recorded, but neither indexed ({e:#}) nor marked ({m:#})"))?;
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "kyb journal: event {} recorded, its index write failed ({e:#}); the next read catches up",
+        &commit[..12.min(commit.len())]
+    );
+    Ok(())
 }
 
 /// An index write failed after its event reached git: the next catch-up checks every event.

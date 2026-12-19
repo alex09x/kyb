@@ -48,9 +48,9 @@ pub const USAGE: &str = "kyb-server journal <command>
   merged [FROM [TO [BRANCH]]]              tie commits a pull brought to their sessions (git post-merge)
   search [--events] [--limit N] QUERY      matching turns (or events); qualifiers file: agent: after: session: type:
   recent [N]                               the latest sessions
-  show SESSION [START [END]]               events of a session
+  show [--all] SESSION [START [END]]       events of a session (--all: every branch's)
   why PATH:LINE                            the session behind a line of code
-  digest SESSION                           a session condensed, for keeping verified facts in KYB
+  digest [--all] SESSION                   a session condensed, for keeping verified facts in KYB
   import                                   events as JSON lines on stdin (session, type, at, agent, data)
   rebuild                                  recreate the index from the journal
   gc                                       turn old events cold and pack the store
@@ -152,9 +152,12 @@ pub fn cli(args: &[String]) -> Result<i32> {
             print(&Value::from(commands::recent(&index::open(&repo)?, n)?));
         }
         "show" => {
-            let session = rest.first().ok_or_else(|| anyhow!("usage: journal show SESSION [START [END]]"))?;
+            let all = rest.iter().any(|a| a == "--all");
+            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--all").collect();
+            let session = rest.first().ok_or_else(|| anyhow!("usage: journal show [--all] SESSION [START [END]]"))?;
             let start = rest.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
-            print(&Value::from(commands::show(&repo, session, start, rest.get(2).and_then(|n| n.parse().ok()))));
+            let seen = if all { None } else { Some(commands::seen(&index::open(&repo)?, session)?) };
+            print(&Value::from(commands::show(&repo, session, start, rest.get(2).and_then(|n| n.parse().ok()), seen.as_ref())));
         }
         "why" => {
             let arg = rest.first().map(String::as_str).unwrap_or("");
@@ -163,8 +166,9 @@ pub fn cli(args: &[String]) -> Result<i32> {
             print(&commands::why(&repo, &commands::repo_path(&repo, path, &cwd), line));
         }
         "digest" => {
-            let session = rest.first().ok_or_else(|| anyhow!("usage: journal digest SESSION"))?;
-            print(&commands::digest(&index::open(&repo)?, session)?);
+            let all = rest.iter().any(|a| a == "--all");
+            let session = rest.iter().find(|a| *a != "--all").ok_or_else(|| anyhow!("usage: journal digest [--all] SESSION"))?;
+            print(&commands::digest(&index::open(&repo)?, session, all)?);
         }
         "import" => {
             let lines = std::io::stdin()

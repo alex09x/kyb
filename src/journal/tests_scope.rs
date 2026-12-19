@@ -192,3 +192,72 @@ fn a_rebase_over_a_nearby_change_is_still_its_sessions() {
     assert_eq!(seen(&t.dir, "lanterns"), set(&["rb"]), "tied by author, time and lines; not imp");
     assert_eq!(commands::why(&t.repo, "list.txt", 6)["session"], "rb");
 }
+
+#[test]
+fn two_worktrees_with_the_same_subject_are_told_apart_by_the_lines_the_squash_carries() {
+    let t = setup();
+    std::fs::write(t.dir.join("one.txt"), "base line\n").unwrap();
+    git(&t.dir, &["add", "one.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "one"]);
+    let (a, b) = (t.tmp.path().join("a"), t.tmp.path().join("b"));
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat-a", a.to_str().unwrap()]);
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat-b", b.to_str().unwrap()]);
+    work(&a, "sa", "one.txt", "fix retries");
+    work(&b, "sb", "one.txt", "fix retries");
+    let before = out(&t.dir, &["rev-parse", "HEAD"]);
+    git(&t.dir, &["merge", "-q", "--squash", "feat-a"]);
+    git(&t.dir, &["commit", "-q", "-m", "squash a\n\n* fix retries"]);
+    merge::map_merged(&t.repo, &before, "HEAD", "main").unwrap();
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["sa"]), "sb's change is not in the squash");
+}
+
+#[test]
+fn work_a_session_does_after_its_merged_commit_on_an_unmerged_branch_stays_hidden() {
+    let t = setup();
+    let tool = |dir: &Path, session: &str, output: &str| {
+        let p = json!({"session_id": session, "cwd": dir.to_string_lossy(), "tool_name": "Bash",
+                       "tool_input": {"command": "true"}, "tool_response": output});
+        capture::record("claude", "PostToolUse", &p).unwrap();
+    };
+    // one turn: asked on main, answered on a branch that is never merged
+    prompt(&t.dir, "s1", "s1 lanterns question");
+    git(&t.dir, &["switch", "-q", "-c", "unmerged"]);
+    tool(&t.dir, "s1", "orchids hidden answer");
+    git(&t.dir, &["switch", "-q", "main"]);
+    // a merged commit, then more of the same session on an unmerged branch
+    let wt = t.tmp.path().join("wt");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    work(&wt, "s2", "a.txt", "alpha");
+    git(&wt, &["switch", "-q", "-c", "later"]);
+    prompt(&wt, "s2", "s2 orchids plan after the merge");
+    git(&t.dir, &["merge", "-q", "--no-ff", "-m", "merge feat", "feat"]);
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["s1", "s2"]));
+    assert!(seen(&t.dir, "orchids").is_empty(), "{:?}", seen(&t.dir, "orchids"));
+    let db = index::open(&t.repo).unwrap();
+    let turns = super::turns::search_turns(&db, "lanterns", 5, None).unwrap();
+    assert!(!serde_json::Value::from(turns).to_string().contains("orchids"), "a turn shows no hidden neighbour");
+    for s in ["s1", "s2"] {
+        let shown = commands::show(&t.repo, s, 1, None, Some(&commands::seen(&db, s).unwrap()));
+        assert!(!serde_json::Value::from(shown).to_string().contains("orchids"), "show {s}");
+        assert!(!commands::digest(&db, s, false).unwrap().to_string().contains("orchids"), "digest {s}");
+    }
+    assert!(seen(&t.dir, "orchids scope:all").len() == 2);
+}
+
+#[test]
+fn a_commit_event_whose_index_write_fails_is_caught_up() {
+    let t = setup();
+    index::connect(&t.repo)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_commit BEFORE INSERT ON events WHEN new.type = 'commit' BEGIN SELECT RAISE(FAIL, 'refused'); END;",
+        )
+        .unwrap();
+    work(&t.dir, "c1", "c.txt", "kingfisher subject");
+    index::connect(&t.repo).unwrap().execute_batch("DROP TRIGGER no_commit;").unwrap();
+    prompt(&t.dir, "c1", "c1 after the refusal");
+    let db = index::open(&t.repo).unwrap();
+    let n: i64 = db.query_row("SELECT COUNT(*) FROM events WHERE session = 'c1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 4, "prompt, edit, commit, prompt");
+    assert_eq!(search::search(&db, "kingfisher", 5, None).unwrap().len(), 1);
+}

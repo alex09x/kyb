@@ -58,6 +58,8 @@ fn patterns() -> &'static [Pat] {
             p(r#"(?i)\bauthorization["']?\s*[:=]\s*"(?P<s>(?:\\.|[^"\\\n])+)""#, Kind::Quoted),
             p(r#"(?i)\bauthorization["']?\s*[:=]\s*'(?P<s>(?:\\.|[^'\\\n])+)'"#, Kind::Quoted),
             p(r#"(?i)\bauthorization["']?[ \t]*[:=][ \t]*(?:\n[ \t]+)?(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
+            // a Cookie header: every pair, not just the first (`Cookie: a=1; b=2`)
+            p(r#"(?i)\b(?:set-)?cookie["']?[ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
             // JSON inside a JSON string: {\"password\":\"hunter2\"}, its own escapes included
             p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:\\\\\\"|\\[^"]|[^"\\])+)\\""#), Kind::Quoted),
             // a command-line option with its value after a space: `--password hunter2`
@@ -103,7 +105,7 @@ fn skip_assignment(text: &str, s_start: usize) -> bool {
 fn yaml_blocks(text: &str) -> (String, usize) {
     static R: OnceLock<Regex> = OnceLock::new();
     let head = R.get_or_init(|| {
-        Regex::new(&format!(r#"(?i)^(?P<ind>[ \t]*)(?:-[ \t]+)?["']?{KEY_NAME}["']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*$"#))
+        Regex::new(&format!(r#"(?i)^(?P<ind>[ \t]*)(?:-[ \t]+)?["']?{KEY_NAME}["']?[ \t]*:[ \t]*[|>][-+0-9]*(?:[ \t]+#[^\n]*)?[ \t]*\r?$"#))
             .expect("yaml pattern")
     });
     let mut out: Vec<String> = vec![];
@@ -117,7 +119,9 @@ fn yaml_blocks(text: &str) -> (String, usize) {
                 continue;
             }
             if depth > ind {
-                out.push(format!("{}{MASK}", &line[..depth]));
+                // a CRLF text keeps its line ends
+                let cr = if line.ends_with('\r') { "\r" } else { "" };
+                out.push(format!("{}{MASK}{cr}", &line[..depth]));
                 continue;
             }
             block = None;
@@ -129,6 +133,41 @@ fn yaml_blocks(text: &str) -> (String, usize) {
         out.push(line.to_string());
     }
     (out.join("\n"), count)
+}
+
+/// A command given as an argument list, masked before it is joined into one line: the value
+/// after a credential option (`--password`, `-token`) and after `--password=` whole, quotes
+/// and spaces included, which the line patterns could cut short once shell-quoted.
+pub fn argv(args: &[String]) -> (Vec<String>, usize) {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let opt = R.get_or_init(|| Regex::new(&format!(r"(?i)^--?{KEY_NAME}(?P<eq>[=:])?")).expect("option pattern"));
+    let mut out = Vec::with_capacity(args.len());
+    let mut count = 0;
+    let mut after_option = false;
+    for a in args {
+        if std::mem::take(&mut after_option) && !a.is_empty() && a != MASK {
+            out.push(MASK.to_string());
+            count += 1;
+            continue;
+        }
+        match opt.captures(a) {
+            Some(c) if c.name("eq").is_some() => {
+                let end = c.get(0).expect("match").end();
+                if a[end..].is_empty() || &a[end..] == MASK {
+                    out.push(a.clone());
+                } else {
+                    out.push(format!("{}{MASK}", &a[..end]));
+                    count += 1;
+                }
+            }
+            Some(c) if c.get(0).expect("match").end() == a.len() => {
+                after_option = true;
+                out.push(a.clone());
+            }
+            _ => out.push(a.clone()),
+        }
+    }
+    (out, count)
 }
 
 /// (masked text, number of masked spans)

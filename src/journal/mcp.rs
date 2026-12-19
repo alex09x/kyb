@@ -24,12 +24,12 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["q"]}},
         {"name": "journal_recent", "description": "The latest sessions in this project: first prompt, files edited, commits made.",
          "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
-        {"name": "journal_show", "description": "Events of one session in order, optionally a range of event numbers; a long answer stops early and says where to continue.",
-         "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}}, "required": ["session"]}},
+        {"name": "journal_show", "description": "Events of one session in order, optionally a range of event numbers; a long answer stops early and says where to continue. Only the events this checkout sees; all:true for every branch's.",
+         "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "all": {"type": "boolean"}}, "required": ["session"]}},
         {"name": "journal_why", "description": "Why a line of code is what it is: git blame -> commit -> the session, prompts and edits that produced it.",
          "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}}, "required": ["path", "line"]}},
         {"name": "journal_digest", "description": "One session condensed: its requests, final reply, commits, files edited and the errors it ran into - for deciding what verified fact is worth keeping in the shared KYB base.",
-         "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}}, "required": ["session"]}}
+         "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}, "all": {"type": "boolean"}}, "required": ["session"]}}
     ])
 }
 
@@ -39,6 +39,11 @@ fn int(a: &Value, k: &str) -> Option<i64> {
         Value::String(s) => s.parse().ok(),
         _ => None,
     }
+}
+
+/// `"all": true`: every branch's events, as `scope:all` in a search.
+fn all(a: &Value) -> bool {
+    a["all"].as_bool() == Some(true)
 }
 
 fn text(a: &Value, k: &str) -> Result<String> {
@@ -60,12 +65,16 @@ impl Server {
                 Value::from(turns::search_turns(&db, &text(a, "q")?, int(a, "limit").unwrap_or(5).max(1) as usize, emb)?)
             }
             "journal_recent" => Value::from(commands::recent(&db, int(a, "limit").unwrap_or(5).max(1) as usize)?),
-            "journal_show" => Value::from(commands::show(&self.repo, &text(a, "session")?, int(a, "start").unwrap_or(1), int(a, "end"))),
+            "journal_show" => {
+                let session = text(a, "session")?;
+                let seen = if all(a) { None } else { Some(commands::seen(&db, &session)?) };
+                Value::from(commands::show(&self.repo, &session, int(a, "start").unwrap_or(1), int(a, "end"), seen.as_ref()))
+            }
             "journal_why" => {
                 let path = commands::repo_path(&self.repo, &text(a, "path")?, &self.repo.top);
                 commands::why(&self.repo, &path, int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32)
             }
-            "journal_digest" => commands::digest(&db, &text(a, "session")?)?,
+            "journal_digest" => commands::digest(&db, &text(a, "session")?, all(a))?,
             other => return Err(anyhow!("unknown tool {other}")),
         })
     }
