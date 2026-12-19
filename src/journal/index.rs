@@ -194,11 +194,17 @@ pub fn mark_behind(repo: &Repo) -> Result<()> {
 
 /// The marks present now; a directory that cannot be read is an error, not "no marks".
 fn marks(repo: &Repo) -> Result<Vec<std::path::PathBuf>> {
-    match std::fs::read_dir(behind_dir(repo)?) {
-        Ok(rd) => Ok(rd.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e.into()),
+    let mut out: Vec<std::path::PathBuf> = match std::fs::read_dir(behind_dir(repo)?) {
+        Ok(rd) => rd.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    // the single mark file of earlier builds counts too
+    let legacy = repo.kyb_dir()?.join("index-behind");
+    if legacy.exists() {
+        out.push(legacy);
     }
+    Ok(out)
 }
 
 fn known(db: &Connection, sha: &str) -> bool {
@@ -237,11 +243,18 @@ pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
     let refs = repo.jgit(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"], None)?;
     for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
         if whole || !known(db, tip) {
-            fill(repo, db, r, whole)?;
+            if let Err(e) = fill(repo, db, r, whole) {
+                // fill goes newest first: a pass cut short leaves a known tip over a gap
+                mark_behind(repo)?;
+                return Err(e);
+            }
         }
     }
     for m in before {
-        let _ = std::fs::remove_file(m);
+        match std::fs::remove_file(m) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
     }
     Ok(())
 }

@@ -317,7 +317,7 @@ impl Repo {
             match self.jgit(&["update-ref", &refname, &commit, &prev], None) {
                 Ok(_) => return Ok(commit),
                 // another writer moved the ref or holds its lock: retry; anything else is final
-                Err(e) if self.tip(&refname) != prev || format!("{e:#}").contains("cannot lock ref") => {}
+                Err(e) if self.tip(&refname) != prev || format!("{e:#}").contains(".lock': File exists") => {}
                 Err(e) => return Err(e),
             }
         }
