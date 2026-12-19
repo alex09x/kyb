@@ -170,7 +170,8 @@ class Repo:
             title = f"{event.get('type')} #{event.get('seq')} {event.get('agent', '')}".strip()
             commit = self.jgit(*args, "-m", title).strip()
             try:  # compare-and-swap: fails when another writer moved the ref since `prev`
-                self.jgit("update-ref", ref, commit, prev or "0" * 40)
+                # an empty old value means "must not exist yet", for sha1 and sha256 alike
+                self.jgit("update-ref", ref, commit, prev or "")
                 return commit
             except RuntimeError:
                 continue

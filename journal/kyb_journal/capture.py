@@ -109,6 +109,29 @@ def record(agent: str, hook: str, payload: dict) -> str | None:
     return commit
 
 
+def _commit_event(repo: Repo, session: str, head: str, branch: str, changed: set[str], first: int, last: int) -> dict:
+    data, masked = _redact({"commit": head, "files": sorted(changed), "events": [first, last],
+                            "summary": repo.git("log", "-1", "--format=%s", head).strip()})
+    br, mb = _redact(branch)
+    return {"v": 1, "type": "commit", "session": session, "seq": 0, "agent": "git", "at": int(time.time()),
+            "head": head, "branch": br, "worktree": repo.worktree_id, "data": data, "redacted": masked + mb}
+
+
+def _recover_commit_event(repo: Repo, head: str, branch: str, changed: set[str], note: str) -> str | None:
+    try:
+        n = json.loads(note)
+        session, (first, last) = n["session"], n["events"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    with closing(index.connect(repo)) as db:
+        if db.execute("SELECT 1 FROM events WHERE session = ? AND type = 'commit' AND head = ?", (session, head)).fetchone():
+            return None
+        ev = _commit_event(repo, session, head, branch, changed, first, last)
+        commit = repo.append(session, ev)
+        index.add(db, commit, ev)
+        return commit
+
+
 def link_commit(repo: Repo) -> str | None:
     """git post-commit: tie HEAD to the session that made it, or leave it unlinked.
 
@@ -120,8 +143,11 @@ def link_commit(repo: Repo) -> str | None:
                            head, check=False).split("\0")) - {""}
     if not changed:
         return None  # an empty commit is attributed to nobody
-    if repo.read_note(head):
-        return None  # already attributed: a second link must not overwrite the first
+    existing = repo.read_note(head)
+    if existing:
+        # already attributed: never overwrite, but finish a link whose commit event is missing
+        # (the note is written first, so a crash in between leaves exactly this state)
+        return _recover_commit_event(repo, head, branch, changed, existing)
     with closing(index.connect(repo)) as db:
         candidates = [r[0] for r in db.execute(
             "SELECT session FROM events WHERE worktree = ? AND type != 'commit' AND at >= ?"
@@ -142,11 +168,7 @@ def link_commit(repo: Repo) -> str | None:
             first, last = min(s for s, _, _ in rows), max(s for s, _, _ in rows)
             # the note first: if it fails, no commit event marks these events as linked
             repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last]}), force=False)
-            data, masked = _redact({"commit": head, "files": sorted(changed), "events": [first, last],
-                                    "summary": repo.git("log", "-1", "--format=%s", head).strip()})
-            br, mb = _redact(branch)
-            ev = {"v": 1, "type": "commit", "session": session, "seq": 0, "agent": "git", "at": int(time.time()),
-                  "head": head, "branch": br, "worktree": repo.worktree_id, "data": data, "redacted": masked + mb}
+            ev = _commit_event(repo, session, head, branch, changed, first, last)
             commit = repo.append(session, ev)
             index.add(db, commit, ev)
             return commit

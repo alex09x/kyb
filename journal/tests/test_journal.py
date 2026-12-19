@@ -261,6 +261,29 @@ class JournalTest(unittest.TestCase):
         git(self.dir, "commit", "-q", "--allow-empty", "-m", "empty")
         self.assertIsNone(capture.link_commit(self.repo))
 
+    def test_a_sha256_project_records_events(self):
+        d = Path(self.tmp.name) / "sha256proj"
+        d.mkdir()
+        if git(d, "init", "-q", "--object-format=sha256", check=False).returncode != 0:
+            self.skipTest("this git has no sha256 support")
+        (d / "f.txt").write_text("x\n")
+        git(d, "add", "f.txt")
+        git(d, "commit", "-q", "-m", "init")
+        c = capture.record("claude", "UserPromptSubmit", {"session_id": "s-256", "cwd": str(d), "prompt": "hi"})
+        self.assertEqual(len(c), 64)
+        self.assertEqual([e["type"] for _, e in Repo.find(d).events(Repo.find(d).ref_for("s-256"))], ["prompt"])
+
+    def test_a_note_without_its_commit_event_is_completed_later(self):
+        self._session()
+        git(self.dir, "commit", "-q", "-am", "a returns two")
+        head = git(self.dir, "rev-parse", "HEAD").stdout.strip()
+        # the state a crash between the note and the commit event leaves behind
+        self.repo.note(head, json.dumps({"kyb_journal": 1, "session": "s-1", "events": [1, 3]}))
+        self.assertIsNotNone(capture.link_commit(self.repo))
+        types = [e["type"] for _, e in self.repo.events(self.repo.ref_for("s-1"))]
+        self.assertEqual(types.count("commit"), 1)
+        self.assertIsNone(capture.link_commit(self.repo))  # and only once
+
     def test_a_prompt_with_an_image_starts_a_new_reply(self):
         t = Path(self.tmp.name) / "img.jsonl"
         t.write_text("\n".join(json.dumps(x) for x in [
