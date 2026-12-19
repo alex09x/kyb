@@ -295,6 +295,16 @@ class JournalTest(unittest.TestCase):
         hits = commands.search(self.repo, "why did we abandon the database engine")
         self.assertEqual(hits[0]["session"], "h-0")
 
+    def test_search_turns_returns_the_request_with_its_reply(self):
+        self._session()  # prompt "make a() return two", an edit, reply "Done: a() returns 2 now."
+        turns = commands.search_turns(self.repo, "returns")
+        self.assertEqual(len(turns), 1)  # the reply and the prompt are one turn, given once
+        t = turns[0]
+        self.assertTrue(t["request"].startswith("make a() return two"))
+        self.assertIn("returns 2", t["reply"])
+        self.assertEqual(t["files_edited"], ["app.py"])
+        self.assertEqual(t["turn_events"], [1, 3])
+
     def test_a_prompt_with_an_image_starts_a_new_reply(self):
         t = Path(self.tmp.name) / "img.jsonl"
         t.write_text("\n".join(json.dumps(x) for x in [

@@ -32,6 +32,40 @@ def search(repo: Repo, q: str, limit: int = 10) -> list[dict]:
              **({"code_commit": r["head"][:12]} if r["type"] == "commit" else {})} for r in rows]
 
 
+TURN_TEXT_LIMIT = 4000
+
+
+def search_turns(repo: Repo, q: str, limit: int = 5) -> list[dict]:
+    """Search events, return whole turns: from the prompt that opened the turn of each hit up to
+    the next prompt, with the request, the reply, the files edited and the commits made, so the
+    reader gets the question and its answer together. Turns are ranked by their best hit."""
+    out: list[dict] = []
+    seen: set[tuple[str, int]] = set()
+    with closing(index.connect(repo)) as db:
+        for hit in index.search(db, q, max(limit * 4, 20)):
+            session, seq = hit["session"], hit["seq"]
+            start = db.execute("SELECT COALESCE(MAX(seq), 1) FROM events WHERE session = ? AND type = 'prompt' AND seq <= ?",
+                               (session, seq)).fetchone()[0]
+            if (session, start) in seen:
+                continue
+            seen.add((session, start))
+            nxt = db.execute("SELECT MIN(seq) FROM events WHERE session = ? AND type = 'prompt' AND seq > ?",
+                             (session, start)).fetchone()[0]
+            rows = db.execute("SELECT seq, type, at, text, files FROM events WHERE session = ? AND seq >= ? AND seq < ? ORDER BY seq",
+                              (session, start, nxt if nxt is not None else 10 ** 9)).fetchall()
+            prompt = "\n\n".join(t for _, ty, _, t, _ in rows if ty == "prompt")
+            reply = "\n\n".join(t for _, ty, _, t, _ in rows if ty == "reply")
+            files = sorted({f for _, ty, _, _, fs in rows if ty == "edit" for f in index.files_of(fs)})
+            commits = [t for _, ty, _, t, _ in rows if ty == "commit"]
+            out.append({"session": session, "turn_events": [rows[0][0], rows[-1][0]] if rows else [start, start],
+                        "at": _when(rows[0][2] if rows else hit["at"]),
+                        "request": prompt[:TURN_TEXT_LIMIT], "reply": reply[:TURN_TEXT_LIMIT],
+                        "files_edited": files, "commits": commits, "matched": hit["snip"]})
+            if len(out) >= limit:
+                break
+    return out
+
+
 def recent(repo: Repo, limit: int = 5) -> list[dict]:
     out = []
     with closing(index.connect(repo)) as db:
