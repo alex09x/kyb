@@ -99,7 +99,8 @@ def search(db: sqlite3.Connection, q: str, limit: int = 10) -> list[dict]:
     text, f = parse_query(q)
     where, args = [], []
     if f.get("file"):
-        where.append("e.files LIKE ?"); args.append("%" + json.dumps(f["file"])[1:-1] + "%")
+        # the same encoding as the stored list (ensure_ascii=False), so non-ASCII paths match
+        where.append("e.files LIKE ?"); args.append("%" + json.dumps(f["file"], ensure_ascii=False)[1:-1] + "%")
     if f.get("agent"):
         where.append("e.agent = ?"); args.append(f["agent"])
     if f.get("session"):

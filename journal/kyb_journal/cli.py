@@ -56,10 +56,16 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "recent":
         _print(commands.recent(repo, int(rest[0]) if rest else 5))
     elif cmd == "show":
+        if not rest:
+            print("usage: kyb-journal show SESSION [START END]", file=sys.stderr)
+            return 2
         _print(commands.show(repo, rest[0], int(rest[1]) if len(rest) > 1 else 1, int(rest[2]) if len(rest) > 2 else None))
     elif cmd == "why":
-        path, _, line = rest[0].rpartition(":")
-        _print(commands.why(repo, path, int(line)))
+        path, _, line = (rest[0] if rest else "").rpartition(":")
+        if not path or not line.isdigit():
+            print("usage: kyb-journal why PATH:LINE", file=sys.stderr)
+            return 2
+        _print(commands.why(repo, commands.repo_path(repo, path), int(line)))
     elif cmd == "rebuild":
         print(index.rebuild(repo), "events indexed")
     elif cmd == "install":

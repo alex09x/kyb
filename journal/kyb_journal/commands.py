@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import closing
+from pathlib import Path
 
 from . import index
 from .gitstore import JOURNAL_PREFIX, Repo
@@ -47,8 +49,16 @@ def show(repo: Repo, session: str, start: int = 1, end: int | None = None) -> li
     return [dict(ev, commit=sha[:12]) for sha, ev in repo.events(ref) if start <= ev["seq"] <= (end or 10 ** 9)]
 
 
+def repo_path(repo: Repo, path: str, cwd: str | None = None) -> str:
+    """A path given relative to the caller's directory, as a path from the repository root."""
+    p = Path(cwd or os.getcwd(), path).resolve()
+    top = repo.top.resolve()
+    return str(p.relative_to(top)) if p.is_relative_to(top) else path
+
+
 def why(repo: Repo, path: str, line: int) -> dict:
-    """Line -> commit (git blame) -> note -> session events that produced it."""
+    """Line -> commit (git blame) -> note -> session events that produced it. `path` is
+    relative to the repository root (see repo_path)."""
     blame = repo.git("blame", "-L", f"{line},{line}", "--porcelain", "--", path, check=False)
     if not blame:
         return {"error": f"cannot blame {path}:{line}"}

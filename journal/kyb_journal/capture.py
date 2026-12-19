@@ -95,7 +95,7 @@ def record(agent: str, hook: str, payload: dict) -> str | None:
         data["input"], data["output"] = _clip(data["input"], 800), _clip(data["output"])
     branch, mb = redact_obj(branch)
     ev = {"v": 1, "type": kind, "session": session, "seq": 0, "agent": agent, "at": int(time.time()),
-          "head": head, "branch": branch, "worktree": str(repo.top), "data": data, "redacted": masked + mb}
+          "head": head, "branch": branch, "worktree": repo.worktree_id, "data": data, "redacted": masked + mb}
     commit = repo.append(session, ev, with_snapshot=(kind == "reply" and SNAPSHOTS))
     with closing(index.connect(repo)) as db:
         index.add(db, commit, ev)
@@ -108,31 +108,37 @@ def link_commit(repo: Repo) -> str | None:
     The session must have worked in this same worktree recently, have events since its last
     linked commit, and have edited at least one of the files this commit changes."""
     head, branch = repo.head()
-    changed = set(repo.git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent",
-                           head, check=False).split("\n")) - {""}
+    # -z: paths with spaces, tabs or non-ASCII characters come through unquoted
+    changed = set(repo.git("diff-tree", "-z", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent",
+                           head, check=False).split("\0")) - {""}
+    if not changed:
+        return None  # an empty commit is attributed to nobody
     with closing(index.connect(repo)) as db:
         candidates = [r[0] for r in db.execute(
             "SELECT session FROM events WHERE worktree = ? AND type != 'commit' AND at >= ?"
-            " GROUP BY session ORDER BY MAX(at) DESC", (str(repo.top), int(time.time()) - LINK_WINDOW_S))]
+            " GROUP BY session ORDER BY MAX(at) DESC", (repo.worktree_id, int(time.time()) - LINK_WINDOW_S))]
         for session in candidates:
-            since = db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE session = ? AND type = 'commit'",
-                               (session,)).fetchone()[0]
-            rows = db.execute("SELECT seq, files FROM events WHERE session = ? AND seq > ? AND type != 'commit'",
+            # the last commit this session is linked to, by its note (a failed note leaves no link)
+            since = 0
+            for (seq, txt) in db.execute("SELECT seq, head FROM events WHERE session = ? AND type = 'commit' ORDER BY seq DESC",
+                                         (session,)):
+                if repo.read_note(txt):
+                    since = seq
+                    break
+            rows = db.execute("SELECT seq, type, files FROM events WHERE session = ? AND seq > ? AND type != 'commit'",
                               (session, since)).fetchall()
-            if not rows:
-                continue
-            edited = {f for _, fs in rows for f in index.files_of(fs)}
-            if changed and not (edited & changed):
-                continue
-            first, last = min(s for s, _ in rows), max(s for s, _ in rows)
+            edited = {f for _, t, fs in rows if t == "edit" for f in index.files_of(fs)}
+            if not rows or not (edited & changed):
+                continue  # only a session that edited one of this commit's files can claim it
+            first, last = min(s for s, _, _ in rows), max(s for s, _, _ in rows)
+            # the note first: if it fails, no commit event marks these events as linked
+            repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last]}))
             data, masked = redact_obj({"commit": head, "files": sorted(changed), "events": [first, last],
                                        "summary": repo.git("log", "-1", "--format=%s", head).strip()})
             br, mb = redact_obj(branch)
             ev = {"v": 1, "type": "commit", "session": session, "seq": 0, "agent": "git", "at": int(time.time()),
-                  "head": head, "branch": br, "worktree": str(repo.top), "data": data, "redacted": masked + mb}
+                  "head": head, "branch": br, "worktree": repo.worktree_id, "data": data, "redacted": masked + mb}
             commit = repo.append(session, ev)
             index.add(db, commit, ev)
-            repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last],
-                                        "event_commit": commit}))
             return commit
     return None

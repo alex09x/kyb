@@ -36,7 +36,7 @@ def _call(repo: Repo, name: str, a: dict):
     if name == "journal_show":
         return commands.show(repo, a["session"], int(a.get("start") or 1), a.get("end"))
     if name == "journal_why":
-        return commands.why(repo, a["path"], int(a["line"]))
+        return commands.why(repo, commands.repo_path(repo, a["path"], str(repo.top)), int(a["line"]))
     raise KeyError(name)
 
 

@@ -82,6 +82,8 @@ def install(repo: Repo, exe: str) -> list[str]:
     done = [_hook_file(repo, "pre-push", PRE_PUSH)]
     settings = repo.top / ".claude" / "settings.local.json"
     rel = str(settings.relative_to(repo.top))
+    if subprocess.run(["git", "ls-files", "--error-unmatch", rel], cwd=repo.top, capture_output=True).returncode == 0:
+        raise ForeignHook(f"{rel} is tracked by git; the journal's local hooks would be committed with it")
     if subprocess.run(["git", "check-ignore", "-q", rel], cwd=repo.top).returncode != 0:
         exclude = repo.common / "info" / "exclude"
         exclude.parent.mkdir(exist_ok=True)

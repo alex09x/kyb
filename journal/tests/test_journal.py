@@ -68,16 +68,23 @@ class JournalTest(unittest.TestCase):
         self.assertEqual([e["seq"] for _, e in events], [1, 2, 3])
         self.assertEqual(events[1][1]["data"]["files"], ["app.py"])
         # the reply commit has the snapshot as second parent, holding the edited file
-        parents = git(self.dir, "rev-list", "--parents", "-n1", reply).stdout.split()
+        parents = self.repo.jgit("rev-list", "--parents", "-n1", reply).split()
         self.assertEqual(len(parents), 3)
-        self.assertIn("return 2", git(self.dir, "show", f"{parents[2]}:app.py").stdout)
+        self.assertIn("return 2", self.repo.jgit("show", f"{parents[2]}:app.py"))
         # the user's index and branch are untouched
         self.assertEqual(hashlib.sha256((self.dir / ".git" / "index").read_bytes()).hexdigest(), index_before)
         self.assertEqual(git(self.dir, "branch", "--list").stdout.strip(), "* main")
         # the planted token never reached git
-        all_objects = git(self.dir, "log", "--all", "-p", "--format=%B").stdout + git(self.dir, "show", f"{ref}~2:event.json").stdout
-        self.assertNotIn("ghp_" + "Z" * 36, all_objects)
+        self.assertNotIn("ghp_" + "Z" * 36, self.repo.jgit("show", f"{ref}~2:event.json"))
         self.assertEqual(events[0][1]["redacted"], 1)
+
+    def test_the_project_repository_holds_no_journal_refs_or_objects(self):
+        reply = self._session()
+        self.assertEqual(git(self.dir, "for-each-ref", "refs/kyb").stdout, "")
+        self.assertNotEqual(git(self.dir, "cat-file", "-e", reply, check=False).returncode, 0)
+        j = self.repo.journal_dir
+        self.assertEqual(j.stat().st_mode & 0o077, 0, "the private store must be closed to group and others")
+        self.assertEqual((j / "objects").stat().st_mode & 0o077, 0)
 
     def test_commit_link_why_and_search(self):
         self._session()
@@ -98,19 +105,20 @@ class JournalTest(unittest.TestCase):
         recent = commands.recent(self.repo)
         self.assertEqual(recent[0]["commits"], ["a returns two"])
 
-    def test_pre_push_refuses_journal_refs(self):
+    def test_a_mirror_push_carries_no_journal_and_the_notes_are_refused(self):
         self._session()
+        git(self.dir, "commit", "-q", "-am", "a returns two")
+        capture.link_commit(self.repo)
         install(self.repo, BIN)
         remote = Path(self.tmp.name) / "remote.git"
         git(self.tmp.name, "init", "-q", "--bare", str(remote))
         git(self.dir, "remote", "add", "origin", str(remote))
         self.assertEqual(git(self.dir, "push", "-q", "origin", "main", check=False).returncode, 0)
-        r = git(self.dir, "push", "origin", "refs/kyb/journal/s-1", check=False)
+        r = git(self.dir, "push", "origin", NOTES_REF, check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("stays local", r.stderr)
-        r = git(self.dir, "push", "--mirror", "origin", check=False)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertEqual(git(str(remote), "for-each-ref", "refs/kyb").stdout, "")
+        self.assertNotEqual(git(self.dir, "push", "--mirror", "origin", check=False).returncode, 0)
+        self.assertEqual(git(str(remote), "for-each-ref", "refs/kyb", "refs/notes").stdout, "")
 
     def _objects(self) -> str:
         """The text of every event the journal holds, plus all refs' history."""
@@ -154,14 +162,14 @@ class JournalTest(unittest.TestCase):
 
     def test_snapshots_are_off_by_default_and_never_a_first_parent(self):
         reply = capture.record("claude", "Stop", {"session_id": "s-5", "cwd": str(self.dir)})
-        self.assertEqual(len(git(self.dir, "rev-list", "--parents", "-n1", reply).stdout.split()), 1)
+        self.assertEqual(len(self.repo.jgit("rev-list", "--parents", "-n1", reply).split()), 1)
         capture.SNAPSHOTS = True
         try:
             first = capture.record("claude", "Stop", {"session_id": "s-6", "cwd": str(self.dir)})
         finally:
             capture.SNAPSHOTS = False
         # the first event of a session has no parent at all, so events() never walks into project history
-        self.assertEqual(len(git(self.dir, "rev-list", "--parents", "-n1", first).stdout.split()), 1)
+        self.assertEqual(len(self.repo.jgit("rev-list", "--parents", "-n1", first).split()), 1)
         self.assertEqual([e["type"] for _, e in self.repo.events(self.repo.ref_for("s-6"))], ["reply"])
 
     def test_a_second_commit_without_new_events_and_an_unrelated_session_are_not_linked(self):
@@ -190,10 +198,21 @@ class JournalTest(unittest.TestCase):
         git(self.tmp.name, "init", "-q", "--bare", str(remote))
         git(self.dir, "remote", "add", "origin", str(remote))
         tip = self.repo.tip(self.repo.ref_for("s-1"))
+        # the journal's objects are not in the project's repository, so a push by sha cannot find them
         r = git(self.dir, "push", "origin", f"{tip}:refs/heads/leaked", check=False)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("carries session journal commits", r.stderr)
         self.assertEqual(git(str(remote), "for-each-ref").stdout, "")
+        # and a notes commit (authored by the journal) pushed under another name is refused by the guard
+        git(self.dir, "commit", "-q", "--allow-empty", "-m", "x")
+        (self.dir / "app.py").write_text("def a():\n    return 3\n")
+        capture.record("claude", "PostToolUse", {"session_id": "s-1", "cwd": str(self.dir), "tool_name": "Edit",
+                                                 "tool_input": {"file_path": str(self.dir / "app.py")}})
+        git(self.dir, "commit", "-q", "-am", "three")
+        capture.link_commit(self.repo)
+        notes_tip = git(self.dir, "rev-parse", NOTES_REF).stdout.strip()
+        r = git(self.dir, "push", "origin", f"{notes_tip}:refs/heads/notes-leak", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("carries session journal commits", r.stderr)
 
     def test_structured_secrets_paths_with_spaces_and_phrase_search(self):
         (self.dir / "my file.md").write_text("doc\n")
@@ -208,6 +227,27 @@ class JournalTest(unittest.TestCase):
         hits = commands.search(self.repo, '"lock order"')
         self.assertTrue(hits)
         self.assertEqual(hits[0]["files"], ["my file.md"])
+
+    def test_review_round_three_secrets(self):
+        pem = 'private_key="-----BEGIN RSA PRIVATE KEY-----\nQUJDREVG\n-----END RSA PRIVATE KEY-----"'
+        capture.record("claude", "PostToolUse", {
+            "session_id": "s-9", "cwd": str(self.dir), "tool_name": "Bash",
+            "tool_input": {"command": "x", "headers": {"Authorization": "Basic dXNlcjpwYXNz"},
+                           "password": {"value": "nested-secret"}, "tokens": ["t1-secret", "t2-secret"]},
+            "tool_response": pem + "\ncurl -H 'Authorization: Basic YWxhZGRpbjpvcGVu' x"})
+        text = "".join(json.dumps(ev) for _, ev in self.repo.events(self.repo.ref_for("s-9")))
+        for secret in ("QUJDREVG", "dXNlcjpwYXNz", "YWxhZGRpbjpvcGVu", "nested-secret", "t1-secret"):
+            self.assertNotIn(secret, text)
+        self.assertNotIn(str(self.dir), text)  # the checkout path is stored as an opaque id
+
+    def test_a_read_does_not_let_a_session_claim_a_manual_commit(self):
+        capture.record("claude", "PostToolUse", {"session_id": "s-10", "cwd": str(self.dir), "tool_name": "Read",
+                                                 "tool_input": {"file_path": str(self.dir / "app.py")}})
+        (self.dir / "app.py").write_text("def a():\n    return 9\n")
+        git(self.dir, "commit", "-q", "-am", "by hand")
+        self.assertIsNone(capture.link_commit(self.repo))
+        git(self.dir, "commit", "-q", "--allow-empty", "-m", "empty")
+        self.assertIsNone(capture.link_commit(self.repo))
 
     def test_a_prompt_with_an_image_starts_a_new_reply(self):
         t = Path(self.tmp.name) / "img.jsonl"

@@ -1,21 +1,25 @@
-# KYB (Know Your Business) — session journal prototype: events as commits in local git refs
+# KYB (Know Your Business) — session journal prototype: events as commits in a private git store
 # Copyright (c) 2026 Alexander Panasenko
 #
 # Contact: alex@prod.codes
 # Author: https://prod.codes/about/
 # Project: https://github.com/alex09x/kyb
 # SPDX-License-Identifier: MIT
-"""The journal lives in the project's own git, under refs that are never pushed.
+"""The journal is a private bare git repository inside the project's git directory:
 
-refs/kyb/journal/<session>   one commit per event; first parent = previous event,
-                             second parent (end of a turn) = a snapshot of the work tree
-refs/notes/kyb               notes on code commits: which session and events made them
+<git-common-dir>/kyb/journal.git   mode 700; objects/info/alternates points at the project's
+                                   objects, so it can name code commits and snapshot the work tree
+  refs/kyb/journal/<session>       one commit per event; first parent = previous event,
+                                   second parent (end of a turn, opt-in) = a work-tree snapshot
+<project>/refs/notes/kyb           notes on code commits: session id and event numbers only
 
-Everything goes through git plumbing; the user's index and work tree are never touched.
+Journal refs and objects never enter the project's own repository, so no push from the project
+can carry them. The user's index and work tree are never touched.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -45,57 +49,95 @@ class Repo:
         try:
             out = subprocess.run(["git", "rev-parse", "--show-toplevel", "--git-common-dir"], cwd=cwd,
                                  capture_output=True, text=True, check=True).stdout.split("\n")
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError) as e:
             raise NotARepo(str(cwd)) from e
         top = Path(out[0])
         common = Path(out[1]) if os.path.isabs(out[1]) else (Path(cwd) / out[1]).resolve()
         return cls(top, common)
 
-    def git(self, *args: str, input: str | bytes | None = None, env: dict | None = None,
-            check: bool = True) -> str:
-        e = dict(os.environ, **IDENT, **(env or {}))
+    # -- plumbing ------------------------------------------------------------
+    def _run(self, args: list[str], env: dict, input, check: bool) -> str:
         r = subprocess.run(["git", *args], cwd=self.top, input=input, capture_output=True,
-                           text=not isinstance(input, bytes), env=e)
+                           text=not isinstance(input, bytes), env=dict(os.environ, **IDENT, **env))
         if check and r.returncode != 0:
             raise RuntimeError(f"git {' '.join(args[:3])}: {r.stderr.strip()[:300]}")
         return r.stdout if isinstance(r.stdout, str) else r.stdout.decode()
 
+    def git(self, *args: str, input=None, env: dict | None = None, check: bool = True) -> str:
+        """The project's own repository."""
+        return self._run(list(args), env or {}, input, check)
+
+    def jgit(self, *args: str, input=None, env: dict | None = None, check: bool = True) -> str:
+        """The private journal repository (objects of the project readable through alternates)."""
+        self._ensure_journal()
+        e = {"GIT_DIR": str(self.journal_dir), "GIT_WORK_TREE": str(self.top), **(env or {})}
+        return self._run(list(args), e, input, check)
+
     @property
     def kyb_dir(self) -> Path:
         d = self.common / "kyb"
-        d.mkdir(mode=0o700, exist_ok=True)
+        old = os.umask(0o077)
+        try:
+            d.mkdir(mode=0o700, exist_ok=True)
+        finally:
+            os.umask(old)
+        d.chmod(0o700)
         return d
 
+    @property
+    def journal_dir(self) -> Path:
+        return self.kyb_dir / "journal.git"
+
+    def _ensure_journal(self) -> None:
+        j = self.journal_dir
+        if (j / "HEAD").exists():
+            return
+        old = os.umask(0o077)
+        try:
+            subprocess.run(["git", "init", "-q", "--bare", str(j)], check=True, capture_output=True)
+            subprocess.run(["git", "--git-dir", str(j), "config", "core.sharedRepository", "0600"], check=True)
+            (j / "objects" / "info").mkdir(parents=True, exist_ok=True)
+            (j / "objects" / "info" / "alternates").write_text(str((self.common / "objects").resolve()) + "\n")
+        finally:
+            os.umask(old)
+
+    # -- identity --------------------------------------------------------------
     def head(self) -> tuple[str, str]:
         sha = self.git("rev-parse", "--verify", "-q", "HEAD", check=False).strip()
         branch = self.git("symbolic-ref", "-q", "--short", "HEAD", check=False).strip()
         return sha, branch
 
+    @property
+    def worktree_id(self) -> str:
+        """A non-reversible id of this checkout (paths can hold anything, even credentials)."""
+        return hashlib.sha256(str(self.top.resolve()).encode()).hexdigest()[:16]
+
     def ref_for(self, session: str) -> str:
         return JOURNAL_PREFIX + (_SID.sub("-", session)[:80] or "unknown")
 
     def tip(self, ref: str) -> str:
-        return self.git("rev-parse", "--verify", "-q", ref, check=False).strip()
+        return self.jgit("rev-parse", "--verify", "-q", ref, check=False).strip()
 
+    # -- writes ----------------------------------------------------------------
     def snapshot(self) -> str:
-        """A commit of the current work tree (tracked + untracked, .gitignore respected),
-        built through a throwaway index so the user's index stays as it was."""
+        """A commit of the work tree (tracked + untracked, .gitignore respected), written into the
+        private store through a throwaway index; the user's index stays as it was."""
         with tempfile.TemporaryDirectory() as tmp:
             env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
             head, _ = self.head()
             if head:
-                self.git("read-tree", head, env=env)
-            self.git("add", "-A", ".", env=env)
-            tree = self.git("write-tree", env=env).strip()
+                self.jgit("read-tree", head, env=env)
+            self.jgit("add", "-A", ".", env=env)
+            tree = self.jgit("write-tree", env=env).strip()
         args = ["commit-tree", tree, "-m", "kyb-journal work tree snapshot"]
         if head:
             args[2:2] = ["-p", head]
-        return self.git(*args).strip()
+        return self.jgit(*args).strip()
 
     def _seq_after(self, commit: str) -> int:
         if not commit:
             return 1
-        raw = self.git("show", f"{commit}:event.json", check=False)
+        raw = self.jgit("show", f"{commit}:event.json", check=False)
         return (json.loads(raw).get("seq", 0) + 1) if raw else 1
 
     def append(self, session: str, event: dict, with_snapshot: bool = False) -> str:
@@ -106,28 +148,28 @@ class Repo:
         for _ in range(8):
             prev = self.tip(ref)
             event["seq"] = self._seq_after(prev)
-            blob = self.git("hash-object", "-w", "--stdin", input=json.dumps(event, ensure_ascii=False, indent=1)).strip()
-            tree = self.git("mktree", input=f"100644 blob {blob}\tevent.json\n").strip()
+            blob = self.jgit("hash-object", "-w", "--stdin", input=json.dumps(event, ensure_ascii=False, indent=1)).strip()
+            tree = self.jgit("mktree", input=f"100644 blob {blob}\tevent.json\n").strip()
             args = ["commit-tree", tree]
             if prev:
                 args += ["-p", prev]
                 if with_snapshot:
                     args += ["-p", self.snapshot()]
             title = f"{event.get('type')} #{event.get('seq')} {event.get('agent', '')}".strip()
-            commit = self.git(*args, "-m", title).strip()
-            r = subprocess.run(["git", "update-ref", ref, commit, prev or "0" * 40], cwd=self.top,
-                               capture_output=True, text=True)
-            if r.returncode == 0:
+            commit = self.jgit(*args, "-m", title).strip()
+            ok = self.jgit("update-ref", ref, commit, prev or "0" * 40, check=False) is not None and \
+                self.tip(ref) == commit
+            if ok:
                 return commit
         raise RuntimeError(f"could not update {ref}: concurrent writers")
 
+    # -- reads -----------------------------------------------------------------
     def events(self, session_ref: str) -> list[tuple[str, dict]]:
         """(commit, event) oldest first, following first parents and stopping at the first
-        commit that is not a journal event (so project history is never read as events)."""
+        commit that is not a journal event."""
         out = []
-        for sha in self.git("rev-list", "--first-parent", session_ref).split():
-            meta = self.git("log", "-1", "--format=%ae", sha, check=False).strip()
-            raw = self.git("show", f"{sha}:event.json", check=False) if meta == IDENT["GIT_AUTHOR_EMAIL"] else ""
+        for sha in self.jgit("rev-list", "--first-parent", session_ref, check=False).split():
+            raw = self.jgit("show", f"{sha}:event.json", check=False)
             if not raw:
                 break
             out.append((sha, json.loads(raw)))
@@ -135,8 +177,9 @@ class Repo:
         return out
 
     def sessions(self) -> list[str]:
-        return [l for l in self.git("for-each-ref", "--format=%(refname)", JOURNAL_PREFIX).split() if l]
+        return [l for l in self.jgit("for-each-ref", "--format=%(refname)", JOURNAL_PREFIX).split() if l]
 
+    # -- notes in the project repository (ids only) ----------------------------------
     def note(self, commit: str, text: str) -> None:
         self.git("notes", "--ref", NOTES_REF, "add", "-f", "-m", text, commit)
 
