@@ -95,21 +95,24 @@ fn rebase_key(repo: &Repo, c: &str) -> String {
         return String::new();
     }
     let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c]);
-    let mut changed = vec![];
+    // removed and added lines apart: how git interleaves them depends on the context
+    let (mut removed, mut added) = (vec![], vec![]);
     let mut in_hunk = false;
     for l in diff.lines() {
         if l.starts_with("diff --git ") {
             in_hunk = false; // a file header: its ---/+++ lines are not content
         } else if l.starts_with("@@") {
             in_hunk = true;
-        } else if in_hunk && (l.starts_with('+') || l.starts_with('-')) {
-            changed.push(l);
+        } else if in_hunk && l.starts_with('-') {
+            removed.push(l);
+        } else if in_hunk && l.starts_with('+') {
+            added.push(l);
         }
     }
-    if changed.is_empty() {
+    if removed.is_empty() && added.is_empty() {
         return String::new();
     }
-    format!("{}\n{}", author.trim(), changed.join("\n"))
+    format!("{}\n{}\n{}", author.trim(), removed.join("\n"), added.join("\n"))
 }
 
 /// A linked commit: its sha and the files it changed.
@@ -159,7 +162,7 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
             same.into_iter()
                 .filter(|l| {
                     l.head != c
-                        && ((!pid.is_empty() && patch_id(repo, &l.head) == pid)
+                        && ((!pid.is_empty() && patch_id(repo, &l.head) == pid && changed_files(repo, &l.head) == *changed)
                             || (!key.is_empty() && !l.files.is_disjoint(changed) && rebase_key(repo, &l.head) == key))
                 })
                 .map(|l| l.head),
