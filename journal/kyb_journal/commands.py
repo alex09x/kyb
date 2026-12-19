@@ -26,8 +26,10 @@ def _when(t: int) -> str:
 def search(repo: Repo, q: str, limit: int = 10) -> list[dict]:
     with closing(index.connect(repo)) as db:
         rows = index.search(db, q, limit)
+    # "event" is the journal's own record id; "code_commit" is the project commit, for commit events
     return [{"session": r["session"], "seq": r["seq"], "type": r["type"], "agent": r["agent"], "at": _when(r["at"]),
-             "files": index.files_of(r["files"]), "snippet": r["snip"], "commit": r["commit_sha"][:12]} for r in rows]
+             "files": index.files_of(r["files"]), "snippet": r["snip"], "event": r["commit_sha"][:12],
+             **({"code_commit": r["head"][:12]} if r["type"] == "commit" else {})} for r in rows]
 
 
 def recent(repo: Repo, limit: int = 5) -> list[dict]:
@@ -46,7 +48,7 @@ def recent(repo: Repo, limit: int = 5) -> list[dict]:
 
 def show(repo: Repo, session: str, start: int = 1, end: int | None = None) -> list[dict]:
     ref = repo.ref_for(session) if not session.startswith(JOURNAL_PREFIX) else session
-    return [dict(ev, commit=sha[:12]) for sha, ev in repo.events(ref) if start <= ev["seq"] <= (end or 10 ** 9)]
+    return [dict(ev, event=sha[:12]) for sha, ev in repo.events(ref) if start <= ev["seq"] <= (end or 10 ** 9)]
 
 
 def repo_path(repo: Repo, path: str, cwd: str | None = None) -> str:
