@@ -58,10 +58,21 @@ class RedactTest(unittest.TestCase):
                 for word in ("horse", "battery", "b, c"):
                     self.assertNotIn(word, out)
 
-    def test_an_unterminated_quote_is_still_masked(self):
-        out, n = redact('password="hunter2-unclosed')
-        self.assertNotIn("hunter2-unclosed", out)
-        self.assertEqual(n, 1)
+    def test_an_unterminated_quote_is_masked_to_the_end_of_the_line(self):
+        for text in ('password="hunter2-unclosed', 'password="abc private-suffix', "token='x y z\nnext line"):
+            with self.subTest(text):
+                out, n = redact(text)
+                for word in ("hunter2", "private-suffix", "abc", "x y z"):
+                    self.assertNotIn(word, out)
+                self.assertEqual(n, 1)
+        self.assertIn("next line", redact("token='x y z\nnext line")[0])
+
+    def test_a_quoted_secret_with_the_other_quote_or_an_escape_inside_is_masked_whole(self):
+        for text in ('password="ghp_' + "C" * 36 + " don't expose\"", "secret='it\\'s private'", 'api_key="a\\"b c"'):
+            with self.subTest(text):
+                out, _ = redact(text)
+                for word in ("expose", "private", "b c", "don"):
+                    self.assertNotIn(word, out)
 
     def test_a_token_at_the_start_of_a_quoted_secret_leaves_nothing_behind(self):
         out, _ = redact('password="' + PLANTED["github"] + ' extra-private-suffix"')

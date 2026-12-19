@@ -20,7 +20,11 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # start of a quoted secret cannot leave the rest of it behind
     ("quoted_assignment", re.compile(
         r"(?i)\b(?:[a-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret))"
-        r"\s*[=:]\s*(?P<q>[\"'])(?!\[redacted\](?P=q))(?P<s>[^\"'\n]{3,})(?P=q)")),
+        r"\s*[=:]\s*(?P<q>[\"'])(?!\[redacted\](?P=q))(?P<s>(?:\\.|(?!(?P=q))[^\\\n]){3,}?)(?P=q)")),
+    # an opening quote that never closes on its line: mask through the end of the line
+    ("unterminated_quote", re.compile(
+        r"(?im)\b(?:[a-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret))"
+        r"\s*[=:]\s*(?P<q>[\"'])(?!\[redacted\](?P=q))(?P<s>(?:\\.|(?!(?P=q))[^\\\n])+)$")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
     ("github", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
     ("openai_anthropic", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}\b")),
@@ -30,11 +34,11 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
     ("bearer", re.compile(r"(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/\-]{16,}=*)")),
     ("url_credentials", re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<s>[^\s/@]+)@")),
-    # key = value, also after an opening quote that never closes; a value that is exactly the
-    # mask (already handled above) is skipped
+    # key = value without quotes (quoted values are handled above); a value that is exactly the
+    # mask is skipped
     ("assignment", re.compile(
         r"(?i)\b(?:[a-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret))"
-        r"\s*[=:]\s*[\"']?(?!\[redacted\](?:[\"'\s,;]|$))(?P<s>[^\s\"'`,;]{6,})")),
+        r"\s*[=:]\s*(?![\"']|\[redacted\](?:[\s,;]|$))(?P<s>[^\s\"'`,;]{6,})")),
 ]
 
 
