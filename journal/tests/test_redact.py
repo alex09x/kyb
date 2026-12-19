@@ -50,6 +50,14 @@ class RedactTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(redact(text), (text, 0))
 
+    def test_a_quoted_value_with_spaces_is_masked_whole(self):
+        for text in ('password="correct horse battery"', "client_secret: 'a b, c; d'"):
+            with self.subTest(text):
+                out, n = redact(text)
+                self.assertEqual(n, 1)
+                for word in ("horse", "battery", "b, c"):
+                    self.assertNotIn(word, out)
+
     def test_a_secret_matched_by_two_patterns_is_masked_once(self):
         out, n = redact("token=" + PLANTED["github"])
         self.assertEqual((out, n), ("token=" + MASK, 1))

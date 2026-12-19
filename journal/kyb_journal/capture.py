@@ -68,16 +68,23 @@ def record(agent: str, hook: str, payload: dict) -> str | None:
         files = [ti[k] for k in ("file_path", "notebook_path") if isinstance(ti.get(k), str)]
         files = [str(Path(f).resolve().relative_to(repo.top)) if Path(f).is_absolute() and str(Path(f).resolve()).startswith(str(repo.top)) else f for f in files]
         kind = "edit" if tool in EDIT_TOOLS else "tool"
+        # redact the whole input and output first, clip afterwards: clipping first could
+        # cut a secret's end marker so the pattern no longer matches what is kept
+        raw_in = ti if isinstance(ti, str) else json.dumps(ti, ensure_ascii=False)
+        out = payload.get("tool_response", "")
+        raw_out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
         data = {"tool": tool, "tool_use_id": payload.get("tool_use_id"), "files": files,
-                "command": ti.get("command") if tool == "Bash" else None,
-                "input": _clip(ti, 800), "output": _clip(payload.get("tool_response", ""))}
+                "command": ti.get("command") if tool == "Bash" else None, "input": raw_in, "output": raw_out}
     elif hook == "Stop":
         kind, data = "reply", {"reply": _last_reply(payload.get("transcript_path"))}
     else:
         return None
     data, masked = redact_obj(data)
+    if kind in ("edit", "tool"):
+        data["input"], data["output"] = _clip(data["input"], 800), _clip(data["output"])
+    branch, mb = redact_obj(branch)
     ev = {"v": 1, "type": kind, "session": session, "seq": _next_seq(repo, session), "agent": agent,
-          "at": int(time.time()), "head": head, "branch": branch, "data": data, "redacted": masked}
+          "at": int(time.time()), "head": head, "branch": branch, "data": data, "redacted": masked + mb}
     commit = repo.append(session, ev, with_snapshot=(kind == "reply"))
     index.add(index.connect(repo), commit, ev)
     return commit
@@ -95,10 +102,11 @@ def link_commit(repo: Repo, window_s: int = 6 * 3600) -> str | None:
     since = db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE session = ? AND type = 'commit'", (session,)).fetchone()[0]
     first, last = db.execute("SELECT MIN(seq), MAX(seq) FROM events WHERE session = ? AND seq > ?", (session, since)).fetchone()
     files = repo.git("diff-tree", "--no-commit-id", "--name-only", "-r", head, check=False).split()
+    data, masked = redact_obj({"commit": head, "files": files, "events": [first, last],
+                               "summary": repo.git("log", "-1", "--format=%s", head).strip()})
+    branch, mb = redact_obj(branch)
     ev = {"v": 1, "type": "commit", "session": session, "seq": _next_seq(repo, session), "agent": "git",
-          "at": int(time.time()), "head": head, "branch": branch,
-          "data": {"commit": head, "files": files, "events": [first, last],
-                   "summary": repo.git("log", "-1", "--format=%s", head).strip()}, "redacted": 0}
+          "at": int(time.time()), "head": head, "branch": branch, "data": data, "redacted": masked + mb}
     commit = repo.append(session, ev)
     index.add(db, commit, ev)
     repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last], "event_commit": commit}))

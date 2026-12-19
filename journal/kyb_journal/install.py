@@ -22,32 +22,49 @@ MARK = "# kyb-journal hook"
 EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
 
 PRE_PUSH = f"""#!/bin/sh
-{MARK}: refuse to push the local session journal or its notes
+{MARK}: refuse to push the local session journal or its notes, then run the project's own hook
+refs_in="$(mktemp)"; trap 'rm -f "$refs_in"' EXIT
+cat > "$refs_in"
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$local_ref $remote_ref" in
     *refs/kyb/*|*refs/notes/kyb*)
       echo "kyb-journal: refusing to push $local_ref -> $remote_ref (the session journal stays local)" >&2
       exit 1 ;;
   esac
-done
+done < "$refs_in"
+if [ -x "@CHAIN@" ]; then "@CHAIN@" "$@" < "$refs_in" || exit $?; fi
 exit 0
+"""
+
+POST_COMMIT = """#!/bin/sh
+{mark}: run the project's own hook, then link the commit to the session that made it
+if [ -x "@CHAIN@" ]; then "@CHAIN@" "$@"; fi
+{exe} link >/dev/null 2>&1 || true
 """
 
 
 def _hook_file(repo: Repo, name: str, body: str) -> str:
+    """Install our hook; a project's own hook is kept as <name>.pre-kyb and run from ours,
+    with the same arguments and stdin, so the guard is never skipped."""
     hooks = Path(repo.git("rev-parse", "--git-path", "hooks").strip())
     hooks = hooks if hooks.is_absolute() else repo.top / hooks
     hooks.mkdir(parents=True, exist_ok=True)
     p = hooks / name
+    kept = hooks / f"{name}.pre-kyb"
+    note = ""
     if p.exists() and MARK not in p.read_text(errors="replace"):
-        return f"skipped {p}: an existing hook is not ours; add the journal call to it by hand"
-    p.write_text(body)
+        if kept.exists():
+            raise RuntimeError(f"{kept} already exists; resolve the hooks in {hooks} by hand")
+        p.rename(kept)
+        note = f" (the project's own hook kept as {kept.name} and still run)"
+    p.write_text(body.replace("@CHAIN@", str(kept)))
     p.chmod(0o755)
-    return f"installed {p}"
+    return f"installed {p}{note}"
 
 
 def install(repo: Repo, exe: str) -> list[str]:
-    done = []
+    # the push guard goes in first: capture is enabled only once it is in place
+    done = [_hook_file(repo, "pre-push", PRE_PUSH)]
     settings = repo.top / ".claude" / "settings.local.json"
     settings.parent.mkdir(exist_ok=True)
     cfg = json.loads(settings.read_text()) if settings.exists() else {}
@@ -62,7 +79,5 @@ def install(repo: Repo, exe: str) -> list[str]:
             entries.append(entry)
     settings.write_text(json.dumps(cfg, indent=2) + "\n")
     done.append(f"hooks in {settings}")
-    done.append(_hook_file(repo, "post-commit", f"#!/bin/sh\n{MARK}: link the commit to the session that made it\n"
-                                                f"{shlex.quote(exe)} link >/dev/null 2>&1 || true\n"))
-    done.append(_hook_file(repo, "pre-push", PRE_PUSH))
+    done.append(_hook_file(repo, "post-commit", POST_COMMIT.format(mark=MARK, exe=shlex.quote(exe))))
     return done

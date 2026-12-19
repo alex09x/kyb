@@ -108,6 +108,48 @@ class JournalTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(git(str(remote), "for-each-ref", "refs/kyb").stdout, "")
 
+    def _objects(self) -> str:
+        """The text of every event the journal holds, plus all refs' history."""
+        out = git(self.dir, "log", "--all", "-p", "--format=%B").stdout
+        for ref in self.repo.sessions():
+            for sha, ev in self.repo.events(ref):
+                out += json.dumps(ev)
+        return out
+
+    def test_a_long_output_is_redacted_before_it_is_clipped(self):
+        key = "-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD" * 1000 + "\n-----END RSA PRIVATE KEY-----"
+        capture.record("claude", "PostToolUse", {"session_id": "s-2", "cwd": str(self.dir), "tool_name": "Bash",
+                                                 "tool_input": {"command": "cat id_rsa"}, "tool_response": key})
+        self.assertNotIn("QUJDQUJD", self._objects())
+
+    def test_commit_subject_and_branch_are_redacted(self):
+        token = "ghp_" + "Y" * 36
+        git(self.dir, "switch", "-q", "-c", f"feature/{token}")
+        self._session("s-3")
+        git(self.dir, "commit", "-q", "-am", f"fix login, password=hunter2-real")
+        capture.link_commit(self.repo)
+        # only the journal's own events count: the code commit's message is the user's
+        journal_text = "".join(json.dumps(ev) for ref in self.repo.sessions() for _, ev in self.repo.events(ref))
+        self.assertNotIn(token, journal_text)
+        self.assertNotIn("hunter2-real", journal_text)
+
+    def test_an_existing_pre_push_hook_is_kept_and_the_guard_still_runs(self):
+        hooks = self.dir / ".git" / "hooks"
+        own = hooks / "pre-push"
+        marker = Path(self.tmp.name) / "own-hook-ran"
+        own.write_text(f"#!/bin/sh\ncat > /dev/null\ntouch {marker}\nexit 0\n")
+        own.chmod(0o755)
+        self._session("s-4")
+        install(self.repo, BIN)
+        self.assertTrue((hooks / "pre-push.pre-kyb").exists())
+        remote = Path(self.tmp.name) / "remote2.git"
+        git(self.tmp.name, "init", "-q", "--bare", str(remote))
+        git(self.dir, "remote", "add", "origin", str(remote))
+        self.assertEqual(git(self.dir, "push", "-q", "origin", "main", check=False).returncode, 0)
+        self.assertTrue(marker.exists(), "the project's own pre-push hook must still run")
+        self.assertNotEqual(git(self.dir, "push", "--mirror", "origin", check=False).returncode, 0)
+        self.assertEqual(git(str(remote), "for-each-ref", "refs/kyb", "refs/notes").stdout, "")
+
     def test_install_merges_claude_settings(self):
         settings = self.dir / ".claude" / "settings.local.json"
         settings.parent.mkdir()
