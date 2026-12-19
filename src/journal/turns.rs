@@ -131,14 +131,15 @@ fn when(t: i64) -> String {
     chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
-/// One turn of `session` from the prompt at `start`, read from `t` (see query::events_table),
-/// so the events around a hit are only those the hit's scope sees.
+/// One turn of `session` from the prompt at `start`. Its bounds come from every prompt, seen
+/// or not, so a hidden prompt still ends the turn before it; its events are read from `t`
+/// (see query::events_table), so only those the hit's scope sees are shown, and a hidden
+/// request is left out rather than replaced by another.
 fn turn(db: &Connection, t: &str, session: &str, start: i64, focus: &[(i64, usize)], terms: &[String], budget: usize) -> Result<Value> {
-    let next: Option<i64> = db.query_row(
-        &format!("SELECT MIN(seq) FROM {t} WHERE session = ?1 AND type = 'prompt' AND seq > ?2"),
-        params![session, start],
-        |r| r.get(0),
-    )?;
+    let next: Option<i64> =
+        db.query_row("SELECT MIN(seq) FROM events WHERE session = ?1 AND type = 'prompt' AND seq > ?2", params![session, start], |r| {
+            r.get(0)
+        })?;
     let mut st =
         db.prepare(&format!("SELECT seq, type, at, text, files FROM {t} WHERE session = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq"))?;
     let rows: Vec<Row> = st
@@ -218,9 +219,9 @@ pub fn search_turns(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Em
     let mut order: Vec<(String, i64)> = vec![];
     let mut focus: HashMap<(String, i64), Vec<(i64, usize)>> = HashMap::new();
     for h in hits {
-        // the turn starts at the prompt before the hit that this scope sees
+        // the turn starts at the prompt before the hit, seen or not (see turn)
         let start: i64 = db.query_row(
-            &format!("SELECT COALESCE(MAX(seq), 1) FROM {t} WHERE session = ?1 AND type = 'prompt' AND seq <= ?2"),
+            "SELECT COALESCE(MAX(seq), 1) FROM events WHERE session = ?1 AND type = 'prompt' AND seq <= ?2",
             params![h.session, h.seq],
             |r| r.get(0),
         )?;

@@ -70,7 +70,7 @@ pub fn connect(repo: &Repo) -> Result<Connection> {
     // the branch scope of this connection, empty until scope::prepare fills it
     db.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS journal_scope(worktree TEXT, branch TEXT, main TEXT);
-         CREATE TEMP TABLE IF NOT EXISTS journal_merged(session TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL);
+         CREATE TEMP TABLE IF NOT EXISTS journal_merged(session TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, worktree TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS temp.journal_merged_session ON journal_merged(session);
          CREATE TEMP TABLE IF NOT EXISTS journal_reach(sha TEXT PRIMARY KEY);",
     )?;

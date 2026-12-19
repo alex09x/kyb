@@ -124,6 +124,7 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
         Value::Null => "unknown".into(),
         other => other.to_string(),
     };
+    let mut args_masked = 0; // masked in an argument list before the event's own pass
     let (kind, data) = match hook {
         "UserPromptSubmit" => ("prompt", json!({"prompt": payload["prompt"].as_str().unwrap_or("")})),
         "PostToolUse" => {
@@ -136,7 +137,13 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
                 Value::Array(a) => {
                     let args: Vec<String> = a.iter().filter_map(Value::as_str).map(str::to_string).collect();
                     // credential values masked one argument at a time, before shell quoting
-                    let args = if redact::enabled() { redact::argv(&args).0 } else { args };
+                    let args = if redact::enabled() {
+                        let (masked, n) = redact::argv(&args);
+                        args_masked = n;
+                        masked
+                    } else {
+                        args
+                    };
                     let quoted: Vec<String> = args
                         .iter()
                         .map(|s| if s.is_empty() || s.contains(char::is_whitespace) { super::install::quote(s) } else { s.to_string() })
@@ -160,7 +167,7 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
         "Stop" => ("reply", json!({"reply": reply_of(payload)})),
         _ => return Ok(None),
     };
-    write(&repo, &Place::of(&repo), &session, agent, kind, data, chrono::Utc::now().timestamp()).map(Some)
+    write(&repo, &Place::of(&repo), &session, agent, kind, data, chrono::Utc::now().timestamp(), args_masked).map(Some)
 }
 
 /// Where events are written from, looked up once per process: HEAD, its branch and the index.
@@ -179,10 +186,20 @@ impl Place {
 
 /// Redact, clip and append one event. Every field that reaches git is redacted, the session
 /// and agent names too: the session also names the ref and goes into the project's notes.
-fn write(repo: &Repo, place: &Place, session: &str, agent: &str, kind: &str, mut data: Value, at: i64) -> Result<String> {
+/// `masked` counts what the caller masked already.
+#[allow(clippy::too_many_arguments)]
+fn write(
+    repo: &Repo,
+    place: &Place,
+    session: &str,
+    agent: &str,
+    kind: &str,
+    mut data: Value,
+    at: i64,
+    mut masked: usize,
+) -> Result<String> {
     let (head, branch) = (&place.head, &place.branch);
     let mut meta = json!({"session": session, "agent": agent, "branch": branch});
-    let mut masked = 0;
     if redact::enabled() {
         masked += redact::redact_value(&mut data);
         masked += redact::redact_value(&mut meta);
@@ -233,5 +250,5 @@ fn import_at(repo: &Repo, place: &Place, line: &Value) -> Result<String> {
         _ => anyhow::bail!("data must be a JSON object"),
     };
     let at = line["at"].as_i64().unwrap_or_else(|| chrono::Utc::now().timestamp());
-    write(repo, place, session, line["agent"].as_str().unwrap_or("import"), kind, data, at)
+    write(repo, place, session, line["agent"].as_str().unwrap_or("import"), kind, data, at, 0)
 }

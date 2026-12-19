@@ -58,8 +58,9 @@ fn patterns() -> &'static [Pat] {
             p(r#"(?i)\bauthorization["']?\s*[:=]\s*"(?P<s>(?:\\.|[^"\\\n])+)""#, Kind::Quoted),
             p(r#"(?i)\bauthorization["']?\s*[:=]\s*'(?P<s>(?:\\.|[^'\\\n])+)'"#, Kind::Quoted),
             p(r#"(?i)\bauthorization["']?[ \t]*[:=][ \t]*(?:\n[ \t]+)?(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
-            // a Cookie header: every pair, not just the first (`Cookie: a=1; b=2`)
-            p(r#"(?i)\b(?:set-)?cookie["']?[ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
+            // a Cookie header: every pair, not just the first (`Cookie: a=1; b=2`), up to the
+            // quote that closes a shell-quoted header (`-H 'Cookie: a=1; b=2' URL`)
+            p(r#"(?i)\b(?:set-)?cookie["']?[ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n"']*)"#, Kind::Quoted),
             // JSON inside a JSON string: {\"password\":\"hunter2\"}, its own escapes included
             p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:\\\\\\"|\\[^"]|[^"\\])+)\\""#), Kind::Quoted),
             // a command-line option with its value after a space: `--password hunter2`
@@ -145,7 +146,9 @@ pub fn argv(args: &[String]) -> (Vec<String>, usize) {
     let mut count = 0;
     let mut after_option = false;
     for a in args {
-        if std::mem::take(&mut after_option) && !a.is_empty() && a != MASK {
+        // a credential option right after another (`--no-token --password x`) is an option,
+        // not a value: it is kept and gets its own value masked
+        if std::mem::take(&mut after_option) && !a.is_empty() && a != MASK && !opt.is_match(a) {
             out.push(MASK.to_string());
             count += 1;
             continue;

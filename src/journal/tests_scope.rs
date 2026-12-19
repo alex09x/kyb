@@ -253,11 +253,38 @@ fn a_commit_event_whose_index_write_fails_is_caught_up() {
             "CREATE TRIGGER no_commit BEFORE INSERT ON events WHEN new.type = 'commit' BEGIN SELECT RAISE(FAIL, 'refused'); END;",
         )
         .unwrap();
-    work(&t.dir, "c1", "c.txt", "kingfisher subject");
+    prompt(&t.dir, "c1", "c1 asks");
+    std::fs::write(t.dir.join("c.txt"), "c\n").unwrap();
+    let p = json!({"session_id": "c1", "cwd": t.dir.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": t.dir.join("c.txt").to_string_lossy(), "content": "c\n"}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    git(&t.dir, &["add", "c.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "kingfisher subject"]);
+    assert!(link::link_commit(&t.repo).is_err(), "the failure is reported, the event kept and marked");
     index::connect(&t.repo).unwrap().execute_batch("DROP TRIGGER no_commit;").unwrap();
     prompt(&t.dir, "c1", "c1 after the refusal");
     let db = index::open(&t.repo).unwrap();
     let n: i64 = db.query_row("SELECT COUNT(*) FROM events WHERE session = 'c1'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 4, "prompt, edit, commit, prompt");
     assert_eq!(search::search(&db, "kingfisher", 5, None).unwrap().len(), 1);
+}
+
+#[test]
+fn a_session_working_in_two_worktrees_shows_only_the_merged_worktrees_events() {
+    let t = setup();
+    let (a, b) = (t.tmp.path().join("a"), t.tmp.path().join("b"));
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat-a", a.to_str().unwrap()]);
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat-b", b.to_str().unwrap()]);
+    prompt(&a, "s", "s lanterns in a");
+    prompt(&b, "s", "s orchids in b, never merged");
+    std::fs::write(a.join("a.txt"), "a line\n").unwrap();
+    let p = json!({"session_id": "s", "cwd": a.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": a.join("a.txt").to_string_lossy(), "content": "a line\n"}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    git(&a, &["add", "a.txt"]);
+    git(&a, &["commit", "-q", "-m", "a"]);
+    link::link_commit(&Repo::find(&a).unwrap()).unwrap();
+    git(&t.dir, &["merge", "-q", "--no-ff", "-m", "merge a", "feat-a"]);
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["s"]));
+    assert!(seen(&t.dir, "orchids").is_empty(), "b's event between a's is not a's");
 }

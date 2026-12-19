@@ -23,6 +23,7 @@
 //! as merged, and the new commit gets a note naming all of them, so `why` answers from it.
 
 use super::git::Repo;
+use super::link::Span;
 use super::{index, link};
 use anyhow::{bail, Result};
 use regex::Regex;
@@ -104,30 +105,60 @@ fn rebase_key(repo: &Repo, c: &str) -> String {
 /// The lines a commit removed and added, in order, apart: how git interleaves them depends
 /// on the context.
 fn hunk_lines(repo: &Repo, c: &str) -> (Vec<String>, Vec<String>) {
-    let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c]);
     let (mut removed, mut added) = (vec![], vec![]);
-    let mut in_hunk = false;
-    for l in diff.lines() {
-        if l.starts_with("diff --git ") {
-            in_hunk = false; // a file header: its ---/+++ lines are not content
-        } else if l.starts_with("@@") {
-            in_hunk = true;
-        } else if in_hunk && l.starts_with('-') {
-            removed.push(l.to_string());
-        } else if in_hunk && l.starts_with('+') {
-            added.push(l.to_string());
+    for (_, l) in file_lines(repo, c) {
+        if l.starts_with('-') {
+            removed.push(l);
+        } else {
+            added.push(l);
         }
     }
     (removed, added)
 }
 
-/// Whether the squash `c` carries the change of `source`: every line it removed and added is
-/// among c's. Used when several commits share a subject, where the subject decides nothing.
-fn carried(repo: &Repo, c_lines: &(BTreeSet<String>, BTreeSet<String>), source: &str) -> bool {
-    let (removed, added) = hunk_lines(repo, source);
-    (!removed.is_empty() || !added.is_empty())
-        && removed.iter().all(|l| c_lines.0.contains(l))
-        && added.iter().all(|l| c_lines.1.contains(l))
+/// (file, `-line` or `+line`) for every removed and added line of a commit, in order.
+fn file_lines(repo: &Repo, c: &str) -> Vec<(String, String)> {
+    let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c]);
+    let mut out = vec![];
+    let mut file = String::new();
+    let mut in_hunk = false;
+    for l in diff.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git ") {
+            in_hunk = false; // a file header: its ---/+++ lines are not content
+            file = rest.split_once(" b/").map(|(_, b)| b.to_string()).unwrap_or_default();
+        } else if l.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk && (l.starts_with('-') || l.starts_with('+')) {
+            out.push((file.clone(), l.to_string()));
+        }
+    }
+    out
+}
+
+/// Each (file, line) of a commit's change with how many times it occurs.
+type LineCounts = BTreeMap<(String, String), usize>;
+
+fn line_counts(repo: &Repo, c: &str) -> LineCounts {
+    let mut m = LineCounts::new();
+    for k in file_lines(repo, c) {
+        *m.entry(k).or_default() += 1;
+    }
+    m
+}
+
+/// Whether the squash `c` carries the change of `source`, file by file: the file ends as
+/// `source` left it (binary data and mode changes too), or each line it removed and added is
+/// among c's changes to that file, as often. Used when several commits share a subject,
+/// where the subject decides nothing.
+fn carried(repo: &Repo, c: &str, c_lines: &LineCounts, source: &str) -> bool {
+    let files = changed_files(repo, source);
+    let lines = line_counts(repo, source);
+    let blob = |commit: &str, f: &str| repo.git(&["rev-parse", "-q", "--verify", &format!("{commit}:{f}")]).trim().to_string();
+    !files.is_empty()
+        && files.iter().all(|f| {
+            let mut own = lines.iter().filter(|((lf, _), _)| lf == f).peekable();
+            blob(source, f) == blob(c, f) || (own.peek().is_some() && own.all(|(k, n)| c_lines.get(k).is_some_and(|m| m >= n)))
+        })
 }
 
 /// A linked commit: its sha and the files it changed.
@@ -187,7 +218,9 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     // files, and when several such commits share the subject (two worktrees, the same fix
     // message), only those whose lines the squash carries
     let body = repo.git(&["log", "-1", "--format=%b", c]);
-    let mut c_lines: Option<(BTreeSet<String>, BTreeSet<String>)> = None;
+    // (two commits of one squash with the same subject, the second rewriting the first's
+    // lines, then tie neither: no tie without evidence)
+    let mut c_lines: Option<LineCounts> = None;
     for line in body.lines().filter_map(|l| l.trim().strip_prefix("* ")) {
         let heads: BTreeSet<String> = linked_with_subject(repo, db, line.trim())
             .into_iter()
@@ -198,36 +231,35 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
             out.extend(heads);
             continue;
         }
-        let lines = c_lines.get_or_insert_with(|| {
-            let (r, a) = hunk_lines(repo, c);
-            (r.into_iter().collect(), a.into_iter().collect())
-        });
-        out.extend(heads.into_iter().filter(|h| carried(repo, lines, h)));
+        let lines = c_lines.get_or_insert_with(|| line_counts(repo, c));
+        out.extend(heads.into_iter().filter(|h| carried(repo, c, lines, h)));
     }
     out.remove(c);
     out
 }
 
-/// (session, first event, last event) for each session a linked commit is tied to: its note
-/// (every session of a merge note), else its commit events.
-fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, i64, i64)> {
+/// Each session a linked commit is tied to with its span: its note (every session of a merge
+/// note), else its commit events' own spans.
+fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, Span)> {
     let n: Value = serde_json::from_str(&repo.read_note(commit)).unwrap_or_default();
-    let range = |v: &Value| match (v["session"].as_str(), v["events"][0].as_i64(), v["events"][1].as_i64()) {
-        (Some(s), Some(a), Some(b)) => Some((s.to_string(), a, b)),
-        _ => None,
-    };
+    let range = |v: &Value| Some((v["session"].as_str()?.to_string(), Span::of(v)?));
     if let Some(all) = n["sessions"].as_array() {
         return all.iter().filter_map(range).collect();
     }
     if let Some(one) = range(&n) {
         return vec![one];
     }
-    let Ok(mut st) = db.prepare("SELECT session, MAX(seq) FROM events WHERE type = 'commit' AND head = ?1 GROUP BY session") else {
+    let Ok(mut st) = db.prepare("SELECT session, commit_sha FROM events WHERE type = 'commit' AND head = ?1") else {
         return vec![];
     };
-    st.query_map([commit], |r| Ok((r.get::<_, String>(0)?, 1, r.get::<_, i64>(1)?)))
-        .map(|r| r.filter_map(|x| x.ok()).collect())
-        .unwrap_or_default()
+    let rows: Vec<(String, String)> =
+        st.query_map([commit], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|(session, sha)| {
+            let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).ok()?;
+            Some((session, Span::of(&ev["data"])?))
+        })
+        .collect()
 }
 
 fn has_commit_event(db: &Connection, session: &str, c: &str) -> bool {
@@ -257,29 +289,33 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
             // made here, or tied already; a tie cut short before all its commit events were
             // written is finished
             if link::is_merge_note(&existing) {
-                for (s, a, b) in sessions_of(repo, &db, c) {
+                for (s, span) in sessions_of(repo, &db, c) {
                     if !has_commit_event(&db, &s, c) {
-                        link::write(repo, &db, &s, link::commit_event(repo, &s, c, branch, &changed, a, b))?;
+                        link::write(repo, &db, &s, link::commit_event(repo, &s, c, branch, &changed, &span))?;
                     }
                 }
             }
             continue;
         }
         // one entry per session, its ranges joined
-        let mut sessions: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+        let mut sessions: BTreeMap<String, Span> = BTreeMap::new();
         for s in sources_of(repo, &db, c, &changed) {
-            for (sid, a, b) in sessions_of(repo, &db, &s) {
-                let r = sessions.entry(sid).or_insert((a, b));
-                *r = (r.0.min(a), r.1.max(b));
+            for (sid, span) in sessions_of(repo, &db, &s) {
+                let joined = sessions.get(&sid).map(|r| r.join(&span)).unwrap_or(span);
+                sessions.insert(sid, joined);
             }
         }
-        let Some((first, (fa, fb))) = sessions.iter().next().map(|(s, r)| (s.clone(), *r)) else { continue };
+        let Some((first, fs)) = sessions.iter().next().map(|(s, r)| (s.clone(), r.clone())) else { continue };
         // the note first, as in link: a commit event never marks events as linked without it
-        let list: Vec<Value> = sessions.iter().map(|(s, (a, b))| json!({"session": s, "events": [a, b]})).collect();
-        let note = json!({"kyb_journal": 1, "session": first, "events": [fa, fb], "sessions": list, "merged": true});
+        let entry = |s: &str, r: &Span| json!({"session": s, "events": [r.first, r.last], "worktree": r.worktree});
+        let list: Vec<Value> = sessions.iter().map(|(s, r)| entry(s, r)).collect();
+        let mut note = entry(&first, &fs);
+        note["kyb_journal"] = json!(1);
+        note["sessions"] = Value::from(list);
+        note["merged"] = json!(true);
         repo.note(c, &note.to_string(), false)?;
-        for (s, (a, b)) in &sessions {
-            link::write(repo, &db, s, link::commit_event(repo, s, c, branch, &changed, *a, *b))?;
+        for (s, span) in &sessions {
+            link::write(repo, &db, s, link::commit_event(repo, s, c, branch, &changed, span))?;
         }
         done.push(format!("{} <- {}", &c[..12.min(c.len())], sessions.keys().cloned().collect::<Vec<_>>().join(", ")));
     }

@@ -227,3 +227,12 @@ fn yaml_with_comment_or_crlf_cookie_pairs_and_argv_values_are_masked() {
     let (out, n) = argv(&args(&["cmd", "--api-key=a b'synthetic", "--token=", "--name", "x"]));
     assert_eq!((out, n), (args(&["cmd", &format!("--api-key={MASK}"), "--token=", "--name", "x"]), 1));
 }
+
+#[test]
+fn a_credential_option_after_another_and_a_quoted_cookie_header() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let (out, n) = argv(&args(&["cmd", "--no-token", "--password", "two words"]));
+    assert_eq!((out, n), (args(&["cmd", "--no-token", "--password", MASK]), 1));
+    let (out, _) = redact("curl -H 'Cookie: a=first-pair; b=second-pair' https://example.com/x");
+    assert!(!out.contains("second-pair") && out.ends_with("' https://example.com/x"), "{out}");
+}

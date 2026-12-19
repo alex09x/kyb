@@ -21,17 +21,43 @@ use std::collections::BTreeSet;
 
 const LINK_WINDOW_S: i64 = 6 * 3600;
 
-pub(super) fn commit_event(
-    repo: &Repo,
-    session: &str,
-    head: &str,
-    branch: &str,
-    changed: &BTreeSet<String>,
-    first: i64,
-    last: i64,
-) -> Value {
+/// The events of one session a commit is tied to: first and last event number, and the
+/// worktree they were made in ("" when unknown or several).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Span {
+    pub first: i64,
+    pub last: i64,
+    pub worktree: String,
+}
+
+impl Span {
+    /// From a note or a commit event's data: `events: [first, last]` and `worktree`.
+    pub(super) fn of(v: &Value) -> Option<Span> {
+        Some(Span {
+            first: v["events"][0].as_i64()?,
+            last: v["events"][1].as_i64()?,
+            worktree: v["worktree"].as_str().unwrap_or("").to_string(),
+        })
+    }
+
+    /// Both spans as one: the outer bounds, a worktree only if they share it.
+    pub(super) fn join(&self, o: &Span) -> Span {
+        Span {
+            first: self.first.min(o.first),
+            last: self.last.max(o.last),
+            worktree: if self.worktree == o.worktree { self.worktree.clone() } else { String::new() },
+        }
+    }
+}
+
+pub(super) fn commit_event(repo: &Repo, session: &str, head: &str, branch: &str, changed: &BTreeSet<String>, span: &Span) -> Value {
     let summary = repo.git(&["log", "-1", "--format=%s", head]).trim().to_string();
-    let mut data = json!({"commit": head, "files": changed, "events": [first, last], "summary": summary});
+    let mut data = json!({"commit": head, "files": changed, "events": [span.first, span.last], "summary": summary});
+    if !span.worktree.is_empty() {
+        // the span's events were made there; events of the session in between from another
+        // worktree are not part of this commit
+        data["worktree"] = Value::from(span.worktree.as_str());
+    }
     let mut br = Value::from(branch);
     let mut masked = 0;
     if redact::enabled() {
@@ -50,14 +76,19 @@ pub(super) fn is_merge_note(note: &str) -> bool {
 
 pub(super) fn write(repo: &Repo, db: &Connection, session: &str, mut ev: Value) -> Result<String> {
     let commit = repo.append(session, &mut ev)?;
-    index::add_or_mark(repo, Ok(db), &commit, &ev)?;
+    if let Err(e) = index::add(db, &commit, &ev) {
+        // marked for the next catch-up, and still a failure: `merged` goes on reading this
+        // index, so it stops here, and its next run finishes the tie from the note
+        index::mark_behind(repo)?;
+        return Err(e.context(format!("event {} recorded, its index write failed", &commit[..12.min(commit.len())])));
+    }
     Ok(commit)
 }
 
 /// A note written before a crash kept its commit event from being written: finish it once.
 fn recover(repo: &Repo, db: &Connection, head: &str, branch: &str, changed: &BTreeSet<String>, note: &str) -> Result<Option<String>> {
     let Ok(n) = serde_json::from_str::<Value>(note) else { return Ok(None) };
-    let (Some(session), Some(first), Some(last)) = (n["session"].as_str(), n["events"][0].as_i64(), n["events"][1].as_i64()) else {
+    let (Some(session), Some(span)) = (n["session"].as_str(), Span::of(&n)) else {
         return Ok(None);
     };
     let done: Option<i64> = db
@@ -66,7 +97,7 @@ fn recover(repo: &Repo, db: &Connection, head: &str, branch: &str, changed: &BTr
     if done.is_some() {
         return Ok(None);
     }
-    let ev = commit_event(repo, session, head, branch, changed, first, last);
+    let ev = commit_event(repo, session, head, branch, changed, &span);
     write(repo, db, session, ev).map(Some)
 }
 
@@ -132,12 +163,15 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         if rows.is_empty() || edited.is_disjoint(&changed) {
             continue; // only a session that edited one of this commit's files can claim it
         }
-        let first = rows.iter().map(|r| r.0).min().unwrap_or(0);
-        let last = rows.iter().map(|r| r.0).max().unwrap_or(0);
+        let span = Span {
+            first: rows.iter().map(|r| r.0).min().unwrap_or(0),
+            last: rows.iter().map(|r| r.0).max().unwrap_or(0),
+            worktree: repo.worktree_id(),
+        };
         // the note first: if it fails, no commit event marks these events as linked
-        let note = json!({"kyb_journal": 1, "session": session, "events": [first, last]}).to_string();
+        let note = json!({"kyb_journal": 1, "session": session, "events": [span.first, span.last], "worktree": span.worktree}).to_string();
         repo.note(&head, &note, false)?;
-        let ev = commit_event(repo, &session, &head, &branch, &changed, first, last);
+        let ev = commit_event(repo, &session, &head, &branch, &changed, &span);
         return write(repo, &db, &session, ev).map(Some);
     }
     Ok(None)

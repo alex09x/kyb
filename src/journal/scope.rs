@@ -20,6 +20,7 @@
 //! merged stays out of view for good; `scope:all` shows everything.
 
 use super::git::Repo;
+use super::link::Span;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use std::collections::HashSet;
@@ -87,33 +88,36 @@ pub fn prepare(repo: &Repo, db: &Connection) -> Result<()> {
     for sha in &reach {
         tx.execute("INSERT OR IGNORE INTO temp.journal_reach(sha) VALUES (?1)", [sha])?;
     }
-    for (session, first, last) in merged_spans(repo, &tx)? {
-        tx.execute("INSERT INTO temp.journal_merged(session, first, last) VALUES (?1, ?2, ?3)", params![session, first, last])?;
+    for (session, s) in merged_spans(repo, &tx)? {
+        tx.execute(
+            "INSERT INTO temp.journal_merged(session, first, last, worktree) VALUES (?1, ?2, ?3, ?4)",
+            params![session, s.first, s.last, s.worktree],
+        )?;
     }
     tx.commit()?;
     Ok(())
 }
 
 /// The event spans of the commits HEAD's history holds: each commit event names the events
-/// it ties to its commit. A session is seen up to what was merged of it, not whole: its work
-/// after that commit, on a branch never merged, stays out of view.
-fn merged_spans(repo: &Repo, db: &Connection) -> Result<Vec<(String, i64, i64)>> {
+/// it ties to its commit and the worktree they were made in. A session is seen as far as it
+/// was merged, not whole: its work after that commit, or from another worktree in between,
+/// on a branch never merged, stays out of view.
+fn merged_spans(repo: &Repo, db: &Connection) -> Result<Vec<(String, Span)>> {
     let mut st =
-        db.prepare("SELECT commit_sha, session, seq FROM events WHERE type = 'commit' AND head IN (SELECT sha FROM temp.journal_reach)")?;
-    let rows: Vec<(String, String, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        db.prepare("SELECT commit_sha, session FROM events WHERE type = 'commit' AND head IN (SELECT sha FROM temp.journal_reach)")?;
+    let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     if rows.is_empty() {
         return Ok(vec![]);
     }
     let journal = super::fast::open(&repo.journal_dir());
     Ok(rows
         .into_iter()
-        .map(|(sha, session, seq)| {
-            let ev = journal.as_ref().and_then(|j| git2::Oid::from_str(&sha).ok().and_then(|o| super::fast::event(j, o)));
-            let span = ev.as_ref().map(|e| &e["data"]["events"]).and_then(|s| Some((s[0].as_i64()?, s[1].as_i64()?)));
-            // an event the store cannot give back (sha256, damaged) keeps the old rule: all of
-            // the session up to its commit
-            let (first, last) = span.unwrap_or((1, seq));
-            (session, first, last)
+        .filter_map(|(sha, session)| {
+            let fast = journal.as_ref().and_then(|j| git2::Oid::from_str(&sha).ok().and_then(|o| super::fast::event(j, o)));
+            // a store libgit2 cannot read (sha256) through git itself
+            let ev = fast.or_else(|| serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).ok())?;
+            // an event nobody can read shows nothing of its session but the commit event itself
+            Some((session, Span::of(&ev["data"])?))
         })
         .collect())
 }
