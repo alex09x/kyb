@@ -262,3 +262,23 @@ fn a_duplicated_or_reindented_line_counts_as_written() {
     git(&t.dir, &["commit", "-q", "-am", "dup by hand"]);
     assert_eq!(super::commands::why(&t.repo, "app.py", 3)["session"], "dup");
 }
+
+#[test]
+fn writers_starting_together_lose_no_event_and_share_no_number() {
+    let t = setup();
+    let writers: Vec<_> = (0..8)
+        .map(|w| {
+            let repo = Repo::find(&t.dir).unwrap();
+            std::thread::spawn(move || {
+                let lines = (0..30).map(move |i| Ok(json!({"session": "same", "type": "reply", "data": {"reply": format!("w{w} n{i}")}})));
+                capture::import_all(&repo, lines).unwrap()
+            })
+        })
+        .collect();
+    assert_eq!(writers.into_iter().map(|h| h.join().unwrap()).sum::<usize>(), 240);
+    let seqs: std::collections::BTreeSet<i64> = t.events("same").iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+    assert_eq!(seqs.len(), 240, "every event in git, each with its own number");
+    let db = index::open(&t.repo).unwrap();
+    let indexed: i64 = db.query_row("SELECT COUNT(*) FROM events WHERE session = 'same'", [], |r| r.get(0)).unwrap();
+    assert_eq!(indexed, 240, "and in the index, caught up where a write failed");
+}

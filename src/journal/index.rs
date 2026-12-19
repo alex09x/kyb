@@ -52,8 +52,21 @@ pub fn connect(repo: &Repo) -> Result<Connection> {
     let db = Connection::open(&path)?;
     set_mode(&path, 0o600)?;
     db.busy_timeout(Duration::from_secs(10))?;
-    db.pragma_update(None, "journal_mode", "WAL")?;
-    db.execute_batch(SCHEMA)?;
+    // writers starting together on a new index race to switch it to WAL and create the
+    // schema, and SQLite answers some of them BUSY without waiting: retry for a while
+    let started = std::time::Instant::now();
+    loop {
+        match db.pragma_update(None, "journal_mode", "WAL").and_then(|_| db.execute_batch(SCHEMA)) {
+            Ok(()) => break,
+            Err(rusqlite::Error::SqliteFailure(f, _))
+                if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                    && started.elapsed() < Duration::from_secs(10) =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
     // the branch scope of this connection, empty until scope::prepare fills it
     db.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS journal_scope(worktree TEXT, branch TEXT, main TEXT);

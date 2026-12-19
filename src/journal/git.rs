@@ -288,17 +288,7 @@ impl Repo {
         let refname = Repo::ref_for(session);
         self.ensure_journal()?;
         if let Some(r) = super::fast::open(&self.journal_dir()) {
-            for _ in 0..8 {
-                let prev = super::fast::tip(&r, &refname);
-                let seq = prev.and_then(|p| super::fast::event(&r, p)).and_then(|v| v["seq"].as_i64()).map(|s| s + 1).unwrap_or(1);
-                event["seq"] = Value::from(seq);
-                let body = serde_json::to_string_pretty(event)?;
-                let title = format!("{} #{} {}", event["type"].as_str().unwrap_or(""), event["seq"], event["agent"].as_str().unwrap_or(""));
-                if let Some(c) = super::fast::append(&r, &refname, prev, body.as_bytes(), title.trim(), (AUTHOR, AUTHOR_EMAIL))? {
-                    return Ok(c.to_string());
-                }
-            }
-            bail!("could not update {refname}: concurrent writers");
+            return super::fast::append_event(&r, &refname, event, (AUTHOR, AUTHOR_EMAIL));
         }
         for _ in 0..8 {
             let prev = self.tip(&refname);

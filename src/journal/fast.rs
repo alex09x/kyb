@@ -18,6 +18,7 @@ use anyhow::{bail, Result};
 use git2::{Oid, Repository, Signature};
 use serde_json::Value;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub(super) fn open(dir: &Path) -> Option<Repository> {
     Repository::open_bare(dir).ok()
@@ -64,6 +65,40 @@ pub(super) fn append(
         Err(e) if matches!(e.code(), git2::ErrorCode::Modified | git2::ErrorCode::Exists | git2::ErrorCode::Locked) => Ok(None),
         Err(e) => bail!("update {refname}: {e}"),
     }
+}
+
+/// How long a writer keeps trying when others move the same ref under it.
+const APPEND_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Append `event` to `refname`, numbered after the event it lands on; returns its commit.
+/// Writers that lose the compare-and-swap retry after a random pause, growing to 64 ms, so
+/// they fall out of step instead of colliding again; they give up only at the deadline.
+pub(super) fn append_event(r: &Repository, refname: &str, event: &mut Value, who: (&str, &str)) -> Result<String> {
+    let started = Instant::now();
+    for attempt in 0u32.. {
+        let prev = tip(r, refname);
+        let seq = prev.and_then(|p| super::fast::event(r, p)).and_then(|v| v["seq"].as_i64()).map(|s| s + 1).unwrap_or(1);
+        event["seq"] = Value::from(seq);
+        let body = serde_json::to_string_pretty(event)?;
+        let title = format!("{} #{} {}", event["type"].as_str().unwrap_or(""), event["seq"], event["agent"].as_str().unwrap_or(""));
+        if let Some(c) = append(r, refname, prev, body.as_bytes(), title.trim(), who)? {
+            return Ok(c.to_string());
+        }
+        if started.elapsed() > APPEND_DEADLINE {
+            break;
+        }
+        let cap = 1u64 << attempt.min(6);
+        std::thread::sleep(Duration::from_millis(1 + jitter() % cap));
+    }
+    bail!("could not update {refname}: other writers kept moving it for {}s", APPEND_DEADLINE.as_secs())
+}
+
+/// A cheap random number: the clock's nanoseconds mixed with the process and thread.
+fn jitter() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (std::time::SystemTime::now(), std::process::id(), std::thread::current().id()).hash(&mut h);
+    h.finish()
 }
 
 /// (commit, event) oldest first along first parents, stopping at the first commit that is

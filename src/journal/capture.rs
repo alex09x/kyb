@@ -196,14 +196,15 @@ fn write(repo: &Repo, place: &Place, session: &str, agent: &str, kind: &str, mut
                         "at": at, "head": head, "branch": meta["branch"],
                         "worktree": repo.worktree_id(), "data": data, "redacted": masked});
     let commit = repo.append(&session, &mut ev)?;
-    // the event is in git now; a failed index write marks the index for a full catch-up
+    // the event is in git now, and recorded: a failed index write only marks the index for
+    // a full catch-up on the next read
     let added = match &place.db {
         Ok(db) => index::add(db, &commit, &ev),
-        Err(e) => Err(anyhow::anyhow!("index: {e:#}")),
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     if let Err(e) = added {
         index::mark_behind(repo);
-        return Err(e);
+        eprintln!("kyb journal: event {} recorded, its index write failed ({e:#}); the next read catches up", &commit[..12]);
     }
     Ok(commit)
 }
