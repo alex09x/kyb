@@ -36,10 +36,13 @@ def main(argv: list[str] | None = None) -> int:
         except NotARepo:
             pass
         except Exception as e:  # noqa: BLE001
-            log = os.path.expanduser("~/.cache/kyb-journal.log")
-            os.makedirs(os.path.dirname(log), exist_ok=True)
-            with open(log, "a") as f:
-                f.write(f"{type(e).__name__}: {e}\n")
+            try:  # logging is best effort too: the hook must exit 0 whatever happens
+                log = os.path.expanduser("~/.cache/kyb-journal.log")
+                os.makedirs(os.path.dirname(log), exist_ok=True)
+                with open(log, "a") as f:
+                    f.write(f"{type(e).__name__}: {e}\n")
+            except Exception:  # noqa: BLE001
+                pass
         return 0
     try:
         repo = Repo.find(os.getcwd())

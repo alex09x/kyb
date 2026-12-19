@@ -11,7 +11,9 @@ post-commit into journal events. Every string is redacted before it is written."
 from __future__ import annotations
 
 import json
+import os
 import time
+from contextlib import closing
 from pathlib import Path
 
 from . import index
@@ -20,14 +22,19 @@ from .redact import redact_obj
 
 TOOL_OUTPUT_LIMIT = 2000
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+# a work-tree snapshot writes file contents into git objects without redaction: opt-in only
+SNAPSHOTS = os.environ.get("KYB_JOURNAL_SNAPSHOTS") == "1"
+LINK_WINDOW_S = 6 * 3600
 
 
-def _next_seq(repo: Repo, session: str) -> int:
-    tip = repo.tip(repo.ref_for(session))
-    if not tip:
-        return 1
-    raw = repo.git("show", f"{tip}:event.json", check=False)
-    return (json.loads(raw).get("seq", 0) + 1) if raw else 1
+def _is_prompt(m: dict) -> bool:
+    """A user message that starts a turn: plain text, or content blocks with text/images,
+    not the tool results Claude Code also sends with role user."""
+    c = m.get("content")
+    if isinstance(c, str):
+        return True
+    return isinstance(c, list) and any(isinstance(p, dict) and p.get("type") in ("text", "image") for p in c) \
+        and not any(isinstance(p, dict) and p.get("type") == "tool_result" for p in c)
 
 
 def _last_reply(transcript: str | None) -> str:
@@ -41,11 +48,10 @@ def _last_reply(transcript: str | None) -> str:
         except json.JSONDecodeError:
             continue
         m = d.get("message") or {}
-        c = m.get("content")
-        if m.get("role") == "user" and isinstance(c, str):
+        if m.get("role") == "user" and _is_prompt(m):
             texts = []
-        elif m.get("role") == "assistant" and isinstance(c, list):
-            texts += [p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"]
+        elif m.get("role") == "assistant" and isinstance(m.get("content"), list):
+            texts += [p.get("text", "") for p in m["content"] if isinstance(p, dict) and p.get("type") == "text"]
     return "\n\n".join(t for t in texts if t.strip())
 
 
@@ -54,27 +60,32 @@ def _clip(v, limit: int = TOOL_OUTPUT_LIMIT):
     return s if len(s) <= limit else s[:limit] + f"… [{len(s) - limit} more chars]"
 
 
+def _rel(repo: Repo, f: str) -> str:
+    p = Path(f)
+    if p.is_absolute():
+        rp = p.resolve()
+        if rp.is_relative_to(repo.top.resolve()):
+            return str(rp.relative_to(repo.top.resolve()))
+    return f
+
+
 def record(agent: str, hook: str, payload: dict) -> str | None:
-    """Write one event for a hook payload; returns the event commit, or None when not in a repo."""
+    """Write one event for a hook payload; returns the event commit, or None for other hooks."""
     repo = Repo.find(payload.get("cwd") or ".")
     session = str(payload.get("session_id") or "unknown")
     head, branch = repo.head()
-    data: dict = {}
     if hook == "UserPromptSubmit":
         kind, data = "prompt", {"prompt": payload.get("prompt", "")}
     elif hook == "PostToolUse":
         tool = payload.get("tool_name", "")
         ti = payload.get("tool_input") or {}
-        files = [ti[k] for k in ("file_path", "notebook_path") if isinstance(ti.get(k), str)]
-        files = [str(Path(f).resolve().relative_to(repo.top)) if Path(f).is_absolute() and str(Path(f).resolve()).startswith(str(repo.top)) else f for f in files]
+        files = [_rel(repo, ti[k]) for k in ("file_path", "notebook_path") if isinstance(ti, dict) and isinstance(ti.get(k), str)]
         kind = "edit" if tool in EDIT_TOOLS else "tool"
-        # redact the whole input and output first, clip afterwards: clipping first could
-        # cut a secret's end marker so the pattern no longer matches what is kept
-        raw_in = ti if isinstance(ti, str) else json.dumps(ti, ensure_ascii=False)
-        out = payload.get("tool_response", "")
-        raw_out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+        # structured values are redacted as structures (credential-like keys masked whole),
+        # then serialized and clipped: clipping first could cut a secret's end marker
         data = {"tool": tool, "tool_use_id": payload.get("tool_use_id"), "files": files,
-                "command": ti.get("command") if tool == "Bash" else None, "input": raw_in, "output": raw_out}
+                "command": ti.get("command") if isinstance(ti, dict) and tool == "Bash" else None,
+                "input": ti, "output": payload.get("tool_response", "")}
     elif hook == "Stop":
         kind, data = "reply", {"reply": _last_reply(payload.get("transcript_path"))}
     else:
@@ -83,31 +94,45 @@ def record(agent: str, hook: str, payload: dict) -> str | None:
     if kind in ("edit", "tool"):
         data["input"], data["output"] = _clip(data["input"], 800), _clip(data["output"])
     branch, mb = redact_obj(branch)
-    ev = {"v": 1, "type": kind, "session": session, "seq": _next_seq(repo, session), "agent": agent,
-          "at": int(time.time()), "head": head, "branch": branch, "data": data, "redacted": masked + mb}
-    commit = repo.append(session, ev, with_snapshot=(kind == "reply"))
-    index.add(index.connect(repo), commit, ev)
+    ev = {"v": 1, "type": kind, "session": session, "seq": 0, "agent": agent, "at": int(time.time()),
+          "head": head, "branch": branch, "worktree": str(repo.top), "data": data, "redacted": masked + mb}
+    commit = repo.append(session, ev, with_snapshot=(kind == "reply" and SNAPSHOTS))
+    with closing(index.connect(repo)) as db:
+        index.add(db, commit, ev)
     return commit
 
 
-def link_commit(repo: Repo, window_s: int = 6 * 3600) -> str | None:
-    """git post-commit: tie HEAD to the most recently active session's events since its last commit."""
+def link_commit(repo: Repo) -> str | None:
+    """git post-commit: tie HEAD to the session that made it, or leave it unlinked.
+
+    The session must have worked in this same worktree recently, have events since its last
+    linked commit, and have edited at least one of the files this commit changes."""
     head, branch = repo.head()
-    db = index.connect(repo)
-    row = db.execute("SELECT session FROM events WHERE type != 'commit' AND at >= ? ORDER BY at DESC LIMIT 1",
-                     (int(time.time()) - window_s,)).fetchone()
-    if not row:
-        return None
-    session = row[0]
-    since = db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE session = ? AND type = 'commit'", (session,)).fetchone()[0]
-    first, last = db.execute("SELECT MIN(seq), MAX(seq) FROM events WHERE session = ? AND seq > ?", (session, since)).fetchone()
-    files = repo.git("diff-tree", "--no-commit-id", "--name-only", "-r", head, check=False).split()
-    data, masked = redact_obj({"commit": head, "files": files, "events": [first, last],
-                               "summary": repo.git("log", "-1", "--format=%s", head).strip()})
-    branch, mb = redact_obj(branch)
-    ev = {"v": 1, "type": "commit", "session": session, "seq": _next_seq(repo, session), "agent": "git",
-          "at": int(time.time()), "head": head, "branch": branch, "data": data, "redacted": masked + mb}
-    commit = repo.append(session, ev)
-    index.add(db, commit, ev)
-    repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last], "event_commit": commit}))
-    return commit
+    changed = set(repo.git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent",
+                           head, check=False).split("\n")) - {""}
+    with closing(index.connect(repo)) as db:
+        candidates = [r[0] for r in db.execute(
+            "SELECT session FROM events WHERE worktree = ? AND type != 'commit' AND at >= ?"
+            " GROUP BY session ORDER BY MAX(at) DESC", (str(repo.top), int(time.time()) - LINK_WINDOW_S))]
+        for session in candidates:
+            since = db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE session = ? AND type = 'commit'",
+                               (session,)).fetchone()[0]
+            rows = db.execute("SELECT seq, files FROM events WHERE session = ? AND seq > ? AND type != 'commit'",
+                              (session, since)).fetchall()
+            if not rows:
+                continue
+            edited = {f for _, fs in rows for f in index.files_of(fs)}
+            if changed and not (edited & changed):
+                continue
+            first, last = min(s for s, _ in rows), max(s for s, _ in rows)
+            data, masked = redact_obj({"commit": head, "files": sorted(changed), "events": [first, last],
+                                       "summary": repo.git("log", "-1", "--format=%s", head).strip()})
+            br, mb = redact_obj(branch)
+            ev = {"v": 1, "type": "commit", "session": session, "seq": 0, "agent": "git", "at": int(time.time()),
+                  "head": head, "branch": br, "worktree": str(repo.top), "data": data, "redacted": masked + mb}
+            commit = repo.append(session, ev)
+            index.add(db, commit, ev)
+            repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last],
+                                        "event_commit": commit}))
+            return commit
+    return None

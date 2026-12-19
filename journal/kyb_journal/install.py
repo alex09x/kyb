@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 from pathlib import Path
 
 from .gitstore import Repo
@@ -22,13 +23,19 @@ MARK = "# kyb-journal hook"
 EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
 
 PRE_PUSH = f"""#!/bin/sh
-{MARK}: refuse to push the local session journal or its notes
+{MARK}: refuse to push the local session journal or its notes, by name and by content
+# (journal events, snapshots and notes commits are all authored by kyb-journal@localhost)
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$local_ref $remote_ref" in
     *refs/kyb/*|*refs/notes/kyb*)
       echo "kyb-journal: refusing to push $local_ref -> $remote_ref (the session journal stays local)" >&2
       exit 1 ;;
   esac
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  if [ -n "$(git rev-list -n1 --author='<kyb-journal@localhost>' "$local_sha" --not --remotes 2>/dev/null)" ]; then
+    echo "kyb-journal: refusing to push $local_ref -> $remote_ref: it carries session journal commits" >&2
+    exit 1
+  fi
 done
 exit 0
 """
@@ -74,6 +81,13 @@ def install(repo: Repo, exe: str) -> list[str]:
     # the push guard goes in first: capture is enabled only once it is in place
     done = [_hook_file(repo, "pre-push", PRE_PUSH)]
     settings = repo.top / ".claude" / "settings.local.json"
+    rel = str(settings.relative_to(repo.top))
+    if subprocess.run(["git", "check-ignore", "-q", rel], cwd=repo.top).returncode != 0:
+        exclude = repo.common / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        with open(exclude, "a") as f:
+            f.write(f"\n# kyb-journal: local Claude Code hooks for this checkout\n/{rel}\n")
+        done.append(f"added /{rel} to {exclude} (it was not ignored)")
     settings.parent.mkdir(exist_ok=True)
     cfg = json.loads(settings.read_text()) if settings.exists() else {}
     hooks = cfg.setdefault("hooks", {})

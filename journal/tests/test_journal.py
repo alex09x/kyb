@@ -57,7 +57,11 @@ class JournalTest(unittest.TestCase):
 
     def test_events_chain_in_a_local_ref_with_a_snapshot(self):
         index_before = hashlib.sha256((self.dir / ".git" / "index").read_bytes()).hexdigest()
-        reply = self._session()
+        capture.SNAPSHOTS = True
+        try:
+            reply = self._session()
+        finally:
+            capture.SNAPSHOTS = False
         ref = self.repo.ref_for("s-1")
         events = self.repo.events(ref)
         self.assertEqual([e["type"] for _, e in events], ["prompt", "edit", "reply"])
@@ -147,6 +151,73 @@ class JournalTest(unittest.TestCase):
         with self.assertRaises(ForeignHook):
             install(self.repo, BIN)
         self.assertFalse((self.dir / ".claude" / "settings.local.json").exists())
+
+    def test_snapshots_are_off_by_default_and_never_a_first_parent(self):
+        reply = capture.record("claude", "Stop", {"session_id": "s-5", "cwd": str(self.dir)})
+        self.assertEqual(len(git(self.dir, "rev-list", "--parents", "-n1", reply).stdout.split()), 1)
+        capture.SNAPSHOTS = True
+        try:
+            first = capture.record("claude", "Stop", {"session_id": "s-6", "cwd": str(self.dir)})
+        finally:
+            capture.SNAPSHOTS = False
+        # the first event of a session has no parent at all, so events() never walks into project history
+        self.assertEqual(len(git(self.dir, "rev-list", "--parents", "-n1", first).stdout.split()), 1)
+        self.assertEqual([e["type"] for _, e in self.repo.events(self.repo.ref_for("s-6"))], ["reply"])
+
+    def test_a_second_commit_without_new_events_and_an_unrelated_session_are_not_linked(self):
+        self._session()
+        git(self.dir, "commit", "-q", "-am", "first")
+        capture.link_commit(self.repo)
+        (self.dir / "other.txt").write_text("x\n")
+        git(self.dir, "add", "other.txt")
+        git(self.dir, "commit", "-q", "-m", "second, by hand")
+        self.assertIsNone(capture.link_commit(self.repo))
+        # a session that worked on a different file does not claim the commit either
+        capture.record("claude", "PostToolUse", {"session_id": "s-7", "cwd": str(self.dir), "tool_name": "Edit",
+                                                 "tool_input": {"file_path": str(self.dir / "app.py")}})
+        (self.dir / "third.txt").write_text("y\n")
+        git(self.dir, "add", "third.txt")
+        git(self.dir, "commit", "-q", "-m", "third")
+        self.assertIsNone(capture.link_commit(self.repo))
+        head = git(self.dir, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(commands.why(self.repo, "third.txt", 1)["session"], None)
+        self.assertEqual(git(self.dir, "notes", "--ref", NOTES_REF, "show", head, check=False).returncode != 0, True)
+
+    def test_pre_push_refuses_journal_commits_pushed_by_sha(self):
+        self._session()
+        install(self.repo, BIN)
+        remote = Path(self.tmp.name) / "remote3.git"
+        git(self.tmp.name, "init", "-q", "--bare", str(remote))
+        git(self.dir, "remote", "add", "origin", str(remote))
+        tip = self.repo.tip(self.repo.ref_for("s-1"))
+        r = git(self.dir, "push", "origin", f"{tip}:refs/heads/leaked", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("carries session journal commits", r.stderr)
+        self.assertEqual(git(str(remote), "for-each-ref").stdout, "")
+
+    def test_structured_secrets_paths_with_spaces_and_phrase_search(self):
+        (self.dir / "my file.md").write_text("doc\n")
+        capture.record("claude", "PostToolUse", {
+            "session_id": "s-8", "cwd": str(self.dir), "tool_name": "Write",
+            "tool_input": {"file_path": str(self.dir / "my file.md"), "content": '{"password": "hunter2"}',
+                           "api_key": "abc"},
+            "tool_response": {"config": {"client_secret": "zz9", "note": "lock order matters"}}})
+        text = "".join(json.dumps(ev) for _, ev in self.repo.events(self.repo.ref_for("s-8")))
+        for secret in ("hunter2", '"abc"', "zz9"):
+            self.assertNotIn(secret, text)
+        hits = commands.search(self.repo, '"lock order"')
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["files"], ["my file.md"])
+
+    def test_a_prompt_with_an_image_starts_a_new_reply(self):
+        t = Path(self.tmp.name) / "img.jsonl"
+        t.write_text("\n".join(json.dumps(x) for x in [
+            {"message": {"role": "user", "content": "first"}},
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "old answer"}]}},
+            {"message": {"role": "user", "content": [{"type": "image", "source": {}}, {"type": "text", "text": "look"}]}},
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "new answer"}]}},
+        ]) + "\n")
+        self.assertEqual(capture._last_reply(str(t)), "new answer")
 
     def test_install_merges_claude_settings(self):
         settings = self.dir / ".claude" / "settings.local.json"

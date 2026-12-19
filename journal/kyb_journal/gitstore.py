@@ -92,18 +92,27 @@ class Repo:
             args[2:2] = ["-p", head]
         return self.git(*args).strip()
 
+    def _seq_after(self, commit: str) -> int:
+        if not commit:
+            return 1
+        raw = self.git("show", f"{commit}:event.json", check=False)
+        return (json.loads(raw).get("seq", 0) + 1) if raw else 1
+
     def append(self, session: str, event: dict, with_snapshot: bool = False) -> str:
-        """Append one event; returns the new event commit. Compare-and-swap on the ref."""
+        """Append one event; returns the new event commit. Compare-and-swap on the ref; the
+        sequence number is taken from the parent of each attempt, so concurrent writers never
+        share one. A snapshot is only ever a second parent, never the first."""
         ref = self.ref_for(session)
-        for _ in range(5):
+        for _ in range(8):
             prev = self.tip(ref)
+            event["seq"] = self._seq_after(prev)
             blob = self.git("hash-object", "-w", "--stdin", input=json.dumps(event, ensure_ascii=False, indent=1)).strip()
             tree = self.git("mktree", input=f"100644 blob {blob}\tevent.json\n").strip()
             args = ["commit-tree", tree]
             if prev:
                 args += ["-p", prev]
-            if with_snapshot:
-                args += ["-p", self.snapshot()]
+                if with_snapshot:
+                    args += ["-p", self.snapshot()]
             title = f"{event.get('type')} #{event.get('seq')} {event.get('agent', '')}".strip()
             commit = self.git(*args, "-m", title).strip()
             r = subprocess.run(["git", "update-ref", ref, commit, prev or "0" * 40], cwd=self.top,
@@ -113,12 +122,16 @@ class Repo:
         raise RuntimeError(f"could not update {ref}: concurrent writers")
 
     def events(self, session_ref: str) -> list[tuple[str, dict]]:
-        """(commit, event) oldest first, following first parents only."""
+        """(commit, event) oldest first, following first parents and stopping at the first
+        commit that is not a journal event (so project history is never read as events)."""
         out = []
-        for sha in self.git("rev-list", "--first-parent", "--reverse", session_ref).split():
-            raw = self.git("show", f"{sha}:event.json", check=False)
-            if raw:
-                out.append((sha, json.loads(raw)))
+        for sha in self.git("rev-list", "--first-parent", session_ref).split():
+            meta = self.git("log", "-1", "--format=%ae", sha, check=False).strip()
+            raw = self.git("show", f"{sha}:event.json", check=False) if meta == IDENT["GIT_AUTHOR_EMAIL"] else ""
+            if not raw:
+                break
+            out.append((sha, json.loads(raw)))
+        out.reverse()
         return out
 
     def sessions(self) -> list[str]:

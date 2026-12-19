@@ -11,29 +11,34 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import closing
 
 from . import index
 from .gitstore import JOURNAL_PREFIX, Repo
 
 
+def _when(t: int) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+
+
 def search(repo: Repo, q: str, limit: int = 10) -> list[dict]:
-    rows = index.search(index.connect(repo), q, limit)
-    return [{"session": r["session"], "seq": r["seq"], "type": r["type"], "agent": r["agent"],
-             "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(r["at"])), "files": r["files"],
-             "snippet": r["snip"], "commit": r["commit_sha"][:12]} for r in rows]
+    with closing(index.connect(repo)) as db:
+        rows = index.search(db, q, limit)
+    return [{"session": r["session"], "seq": r["seq"], "type": r["type"], "agent": r["agent"], "at": _when(r["at"]),
+             "files": index.files_of(r["files"]), "snippet": r["snip"], "commit": r["commit_sha"][:12]} for r in rows]
 
 
 def recent(repo: Repo, limit: int = 5) -> list[dict]:
-    db = index.connect(repo)
     out = []
-    for (session, start, end, n) in db.execute(
-            "SELECT session, MIN(at), MAX(at), COUNT(*) FROM events GROUP BY session ORDER BY MAX(at) DESC LIMIT ?", (limit,)):
-        first = db.execute("SELECT text FROM events WHERE session = ? AND type = 'prompt' ORDER BY seq LIMIT 1", (session,)).fetchone()
-        commits = [r[0] for r in db.execute("SELECT text FROM events WHERE session = ? AND type = 'commit' ORDER BY seq", (session,))]
-        files = sorted({f for (fs,) in db.execute("SELECT files FROM events WHERE session = ? AND type = 'edit'", (session,)) for f in (fs or "").split()})
-        out.append({"session": session, "from": time.strftime("%Y-%m-%d %H:%M", time.localtime(start)),
-                    "to": time.strftime("%Y-%m-%d %H:%M", time.localtime(end)), "events": n,
-                    "first_prompt": (first[0][:300] if first else ""), "commits": commits, "files_edited": files[:30]})
+    with closing(index.connect(repo)) as db:
+        for (session, start, end, n) in db.execute(
+                "SELECT session, MIN(at), MAX(at), COUNT(*) FROM events GROUP BY session ORDER BY MAX(at) DESC LIMIT ?", (limit,)).fetchall():
+            first = db.execute("SELECT text FROM events WHERE session = ? AND type = 'prompt' ORDER BY seq LIMIT 1", (session,)).fetchone()
+            commits = [r[0] for r in db.execute("SELECT text FROM events WHERE session = ? AND type = 'commit' ORDER BY seq", (session,))]
+            files = sorted({f for (fs,) in db.execute("SELECT files FROM events WHERE session = ? AND type = 'edit'", (session,))
+                            for f in index.files_of(fs)})
+            out.append({"session": session, "from": _when(start), "to": _when(end), "events": n,
+                        "first_prompt": (first[0][:300] if first else ""), "commits": commits, "files_edited": files[:30]})
     return out
 
 
@@ -43,25 +48,27 @@ def show(repo: Repo, session: str, start: int = 1, end: int | None = None) -> li
 
 
 def why(repo: Repo, path: str, line: int) -> dict:
-    """Line -> commit (git blame) -> note -> session events; plus the last edit event for the file."""
+    """Line -> commit (git blame) -> note -> session events that produced it."""
     blame = repo.git("blame", "-L", f"{line},{line}", "--porcelain", "--", path, check=False)
     if not blame:
         return {"error": f"cannot blame {path}:{line}"}
     commit = blame.split()[0]
     out: dict = {"file": path, "line": line, "commit": commit,
-                 "subject": repo.git("log", "-1", "--format=%s", commit, check=False).strip()}
+                 "subject": repo.git("log", "-1", "--format=%s", commit, check=False).strip(), "session": None}
     note = repo.read_note(commit)
-    if note:
-        try:
-            n = json.loads(note)
-            out["session"] = n["session"]
-            first, last = n["events"]
-            evs = show(repo, n["session"], first or 1, last)
-            out["prompts"] = [e["data"].get("prompt", "")[:500] for e in evs if e["type"] == "prompt"]
-            out["edits"] = [{"seq": e["seq"], "tool": e["data"].get("tool"), "files": e["data"].get("files")}
-                            for e in evs if e["type"] == "edit" and path in (e["data"].get("files") or [])]
-        except (ValueError, KeyError):
-            out["note"] = note
-    else:
-        out["session"] = None
+    if not note:
+        return out
+    try:
+        n = json.loads(note)
+        first, last = n["events"]
+    except (ValueError, KeyError, TypeError):
+        out["note"] = note
+        return out
+    if not isinstance(first, int) or not isinstance(last, int):
+        return out  # a link without a valid event range attributes nothing
+    out["session"] = n["session"]
+    evs = show(repo, n["session"], first, last)
+    out["prompts"] = [e["data"].get("prompt", "")[:500] for e in evs if e["type"] == "prompt"]
+    out["edits"] = [{"seq": e["seq"], "tool": e["data"].get("tool"), "files": e["data"].get("files")}
+                    for e in evs if e["type"] == "edit" and path in (e["data"].get("files") or [])]
     return out

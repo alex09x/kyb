@@ -67,6 +67,14 @@ class RedactTest(unittest.TestCase):
                 self.assertEqual(n, 1)
         self.assertIn("next line", redact("token='x y z\nnext line")[0])
 
+    def test_json_keys_and_short_values_are_masked(self):
+        for text in ('{"password": "hunter2"}', "{'api_key': 'abc'}", "password=abc12", '"client_secret":42'):
+            with self.subTest(text):
+                out, n = redact(text)
+                for word in ("hunter2", "abc", "42"):
+                    self.assertNotIn(word, out)
+                self.assertEqual(n, 1)
+
     def test_edge_values_are_masked_and_the_key_is_kept(self):
         self.assertEqual(redact('token="token')[0], 'token="' + MASK)
         self.assertNotIn("hunter2", redact('password="hunter2\\')[0])
