@@ -59,7 +59,15 @@ pub fn load_embedder() -> Option<(Embedder, String)> {
     let at = |m: &std::fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
     // which model, tokenizer and recipe made a stored vector: a change throws the old vectors out
     let stamp = format!("{}|{}|{}|{}|{}|cls|512|int8|chunk", dir.display(), meta.len(), at(&meta)?, tok.len(), at(&tok)?);
-    Embedder::load(&dir).ok().map(|e| (e, stamp))
+    Embedder::load_with(&dir, threads()).ok().map(|e| (e, stamp))
+}
+
+/// The journal embeds while an agent waits on its first search after new events (about
+/// 100 ms a chunk on four threads): half the machine, 4 to 16 threads, unless
+/// KYB_EMBED_THREADS says otherwise.
+fn threads() -> usize {
+    let half = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(4);
+    crate::embed::intra_threads(half.clamp(4, 16))
 }
 
 const HIT_SQL: &str = "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, c.start";

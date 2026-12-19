@@ -20,6 +20,15 @@ const PASSAGE_PREFIX: &str = "";
 /// Long bodies are truncated: the head of an entry carries its topic.
 const MAX_TOKENS: usize = 512;
 
+/// ONNX Runtime threads for one embedding run: KYB_EMBED_THREADS (1 to 64), else `default`.
+pub fn intra_threads(default: usize) -> usize {
+    std::env::var("KYB_EMBED_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| (1..=64).contains(n))
+        .unwrap_or(default)
+}
+
 pub struct Embedder {
     session: ort::session::Session,
     tokenizer: tokenizers::Tokenizer,
@@ -29,7 +38,13 @@ pub struct Embedder {
 }
 
 impl Embedder {
+    /// The server's embedder: 4 threads, so a long-running server leaves the machine room.
     pub fn load(dir: &Path) -> Result<Embedder> {
+        Embedder::load_with(dir, intra_threads(4))
+    }
+
+    /// With `threads` ONNX Runtime threads per run.
+    pub fn load_with(dir: &Path, threads: usize) -> Result<Embedder> {
         let model = dir.join("model.onnx");
         let tok = dir.join("tokenizer.json");
         if !model.exists() || !tok.exists() {
@@ -39,7 +54,7 @@ impl Embedder {
             .map_err(|e| anyhow!("ort builder: {e}"))?
             .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
             .map_err(|e| anyhow!("ort opt level: {e}"))?
-            .with_intra_threads(4)
+            .with_intra_threads(threads)
             .map_err(|e| anyhow!("ort threads: {e}"))?
             .commit_from_file(&model)
             .map_err(|e| anyhow!("load {}: {e}", model.display()))?;
