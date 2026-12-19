@@ -65,7 +65,7 @@ fn patterns() -> &'static [Pat] {
             p(r#"(?i)"(?:set-)?cookie[ \t]*:[ \t]*(?P<s>(?:\\.|[^"\\\n])+)""#, Kind::Quoted),
             // a quoted header cut off before its closing quote: through the end of the line
             p(r#"(?im)'(?:set-)?cookie[ \t]*:[ \t]*(?P<s>[^'\n]+)$"#, Kind::Quoted),
-            p(r#"(?im)"(?:set-)?cookie[ \t]*:[ \t]*(?P<s>(?:\\.|[^"\\\n])+)$"#, Kind::Quoted),
+            p(r#"(?im)"(?:set-)?cookie[ \t]*:[ \t]*(?P<s>(?:\\.|[^"\\\n]|\\$)+)$"#, Kind::Quoted),
             // bare, or with a quoted key (`"Cookie": a=1; b=2`)
             p(r#"(?i)(?:^|[^'"\w-])(?:set-)?cookie[ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
             p(r#"(?i)["'](?:set-)?cookie["'][ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),

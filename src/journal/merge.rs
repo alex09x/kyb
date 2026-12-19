@@ -116,18 +116,20 @@ fn hunk_lines(repo: &Repo, c: &str) -> (Vec<String>, Vec<String>) {
     (removed, added)
 }
 
-/// (file, `-line` or `+line`) for every removed and added line of a commit, in diff order.
-/// The names come from `changed_files` (NUL-separated): one diff for the commit, each header
-/// matched to a known name; a name git quotes in the header gets a diff of its own.
+/// (file, `-line` or `+line`) for every removed and added line of a commit, by path, each
+/// file's lines in diff order. The names come from `changed_files` (NUL-separated): one diff
+/// for the commit, each header looked up among the known names; a name git quotes in the
+/// header gets a diff of its own.
 fn file_lines(repo: &Repo, c: &str) -> Vec<(String, String)> {
     let files = changed_files(repo, c);
+    let headers: BTreeMap<String, &String> = files.iter().map(|f| (format!("a/{f} b/{f}"), f)).collect();
     let parse = |diff: &str, fixed: Option<&str>, out: &mut Vec<(String, String)>, seen: &mut BTreeSet<String>| {
         let mut file: Option<String> = None;
         let mut in_hunk = false;
         for l in diff.lines() {
             if let Some(rest) = l.strip_prefix("diff --git ") {
                 in_hunk = false; // a file header: its ---/+++ lines are not content
-                file = fixed.map(String::from).or_else(|| files.iter().find(|f| rest == format!("a/{f} b/{f}")).cloned());
+                file = fixed.map(String::from).or_else(|| headers.get(rest).map(|f| f.to_string()));
                 if let Some(f) = &file {
                     seen.insert(f.clone());
                 }
@@ -148,6 +150,8 @@ fn file_lines(repo: &Repo, c: &str) -> Vec<(String, String)> {
         let one = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c, "--", &format!(":(literal){f}")]);
         parse(&one, Some(f), &mut out, &mut BTreeSet::new());
     }
+    // by path, whichever diff a file came from: stable, so each file keeps its line order
+    out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
 
