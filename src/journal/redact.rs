@@ -52,18 +52,14 @@ fn patterns() -> &'static [Pat] {
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", Kind::Plain),
             // a key cut off before its end marker (`head id_rsa`): mask through the end of the text
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*", Kind::Plain),
-            // an HTTP Authorization header in text: the whole value, whatever the scheme
-            p(r#"(?i)\bauthorization["']?[ \t]*[:=][ \t]*["']?(?P<s>[^\n"']+)"#, Kind::Quoted),
-            // a YAML block scalar (`password: |` and the indented lines under it, blank lines
-            // inside it included)
-            p(
-                &format!(
-                    r#"(?im)(?P<pre>^|[^a-z0-9_])["']?{KEY_NAME}["']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*\n(?P<s>[ \t]+\S[^\n]*(?:\n(?:[ \t]*\n)*[ \t]+\S[^\n]*)*)"#
-                ),
-                Kind::Plain,
-            ),
-            // JSON inside a JSON string: {\"password\":\"hunter2\"}
-            p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:[^"\\]|\\[^"])+)\\""#), Kind::Quoted),
+            // an HTTP Authorization header: the whole value whatever the scheme, Digest's
+            // quoted parameters included; quoted (JSON) or to the end of the line, which may
+            // be the next one
+            p(r#"(?i)\bauthorization["']?\s*[:=]\s*"(?P<s>(?:\\.|[^"\\\n])+)""#, Kind::Quoted),
+            p(r#"(?i)\bauthorization["']?\s*[:=]\s*'(?P<s>(?:\\.|[^'\\\n])+)'"#, Kind::Quoted),
+            p(r#"(?i)\bauthorization["']?[ \t]*[:=][ \t]*(?:\n[ \t]+)?(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
+            // JSON inside a JSON string: {\"password\":\"hunter2\"}, its own escapes included
+            p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:\\\\\\"|\\[^"]|[^"\\])+)\\""#), Kind::Quoted),
             // a command-line option with its value after a space: `--password hunter2`
             p(&format!(r#"(?i)(?:^|\s)--?{KEY_NAME}\s+(?P<s>"[^"\n]*"|'[^'\n]*'|[^\s"'\-][^\s"']*)"#), Kind::Assignment),
             // key = "value" masked whole, spaces and punctuation included
@@ -101,10 +97,43 @@ fn skip_assignment(text: &str, s_start: usize) -> bool {
     text[s_start..].starts_with(MASK)
 }
 
+/// YAML block scalars under a credential key (`password: |` and the lines under it, blank
+/// lines inside included). The block ends at the first line indented no deeper than its key,
+/// which a regex without back-references cannot say.
+fn yaml_blocks(text: &str) -> (String, usize) {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let head = R.get_or_init(|| {
+        Regex::new(&format!(r#"(?i)^(?P<ind>[ \t]*)(?:-[ \t]+)?["']?{KEY_NAME}["']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*$"#))
+            .expect("yaml pattern")
+    });
+    let mut out: Vec<String> = vec![];
+    let mut count = 0;
+    let mut block: Option<usize> = None; // the indent of the key whose block this is
+    for line in text.split('\n') {
+        if let Some(ind) = block {
+            let depth = line.len() - line.trim_start_matches([' ', '\t']).len();
+            if line.trim().is_empty() {
+                out.push(line.to_string());
+                continue;
+            }
+            if depth > ind {
+                out.push(format!("{}{MASK}", &line[..depth]));
+                continue;
+            }
+            block = None;
+        }
+        if let Some(c) = head.captures(line) {
+            block = Some(c["ind"].len());
+            count += 1;
+        }
+        out.push(line.to_string());
+    }
+    (out.join("\n"), count)
+}
+
 /// (masked text, number of masked spans)
 pub fn redact(text: &str) -> (String, usize) {
-    let mut out = text.to_string();
-    let mut count = 0;
+    let (mut out, mut count) = yaml_blocks(text);
     for pat in patterns() {
         let current = out.clone();
         let replaced = pat.re.replace_all(&current, |c: &Captures| {

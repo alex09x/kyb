@@ -16,6 +16,7 @@ use super::index::files_of;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 const SHOW_CHARS: usize = 40000;
 const DIGEST_ERRORS: usize = 8;
@@ -78,6 +79,11 @@ pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>) -> Vec<Val
                     *v = Value::from(clip(v, SHOW_CHARS / 4));
                 }
             }
+            if item.to_string().len() > SHOW_CHARS {
+                // still over (nested structures, wide characters): the data as cut JSON text
+                let text = Value::from(item["data"].to_string());
+                item["data"] = Value::from(clip(&text, SHOW_CHARS / 8));
+            }
             item["clipped"] = Value::from(true);
         }
         let size = item.to_string().len();
@@ -109,11 +115,21 @@ fn written(input: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(input) else { return input.to_string() };
     let mut out = String::new();
     // an edit's new text minus the lines it only kept as context
+    // (lines compared whole, indentation included, and counted: a duplicated line or one that
+    // only moved in or out is new)
     let mut added = |new: &str, old: &str| {
-        let old: std::collections::HashSet<&str> = old.lines().map(str::trim).collect();
-        for l in new.lines().filter(|l| !old.contains(l.trim())) {
-            out.push_str(l);
-            out.push('\n');
+        let mut kept: HashMap<&str, usize> = HashMap::new();
+        for l in old.lines() {
+            *kept.entry(l).or_default() += 1;
+        }
+        for l in new.lines() {
+            match kept.get_mut(l) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => {
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
         }
     };
     for e in std::iter::once(&v).chain(v["edits"].as_array().into_iter().flatten()) {

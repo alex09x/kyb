@@ -132,7 +132,14 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
             let command = match &input["command"] {
                 Value::Null => Value::Null,
                 Value::String(s) => Value::from(s.as_str()),
-                Value::Array(a) => Value::from(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+                // an argument with spaces stays one quoted value, so a redacted option takes all of it
+                Value::Array(a) => Value::from(
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| if s.is_empty() || s.contains(char::is_whitespace) { super::install::quote(s) } else { s.to_string() })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
                 other => Value::from(other.to_string()),
             };
             if input["command"].is_array() {
@@ -175,7 +182,11 @@ fn write(repo: &Repo, session: &str, agent: &str, kind: &str, mut data: Value, a
                         "at": at, "head": head, "branch": meta["branch"],
                         "worktree": repo.worktree_id(), "data": data, "redacted": masked});
     let commit = repo.append(&session, &mut ev)?;
-    index::add(&index::connect(repo)?, &commit, &ev)?;
+    // the event is in git now; a failed index write marks the index for a full catch-up
+    if let Err(e) = index::connect(repo).and_then(|db| index::add(&db, &commit, &ev)) {
+        index::mark_behind(repo);
+        return Err(e);
+    }
     Ok(commit)
 }
 

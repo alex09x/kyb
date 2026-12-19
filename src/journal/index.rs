@@ -154,24 +154,68 @@ fn insert(tx: &Connection, commit: &str, ev: &Value, text: &str, files: &str) ->
     Ok(())
 }
 
-/// Index what git has and the index missed (an index write can fail after its event was
-/// appended, behind a long rebuild for one): every session whose tip the index lacks is
-/// added again, which skips what it has. One git call when nothing is missing.
-pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
-    let refs = repo.jgit_soft(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"]);
-    for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
-        let known = db.query_row("SELECT 1 FROM events WHERE commit_sha = ?1", [tip], |_| Ok(())).is_ok();
-        if !known {
-            for (sha, ev) in repo.events(r) {
-                add(db, &sha, &ev)?;
+fn behind_marker(repo: &Repo) -> Option<std::path::PathBuf> {
+    repo.kyb_dir().ok().map(|d| d.join("index-behind"))
+}
+
+/// An index write failed after its event reached git: the next catch-up checks every event.
+pub fn mark_behind(repo: &Repo) {
+    if let Some(p) = behind_marker(repo) {
+        let _ = std::fs::write(p, "");
+    }
+}
+
+fn known(db: &Connection, sha: &str) -> bool {
+    db.query_row("SELECT 1 FROM events WHERE commit_sha = ?1", [sha], |_| Ok(())).is_ok()
+}
+
+/// Index the events of one session the index lacks, newest first; `whole` looks past the
+/// first known one (a failed write can leave a gap under an indexed tip).
+fn fill(repo: &Repo, db: &Connection, refname: &str, whole: bool) -> Result<()> {
+    for sha in repo.jgit_soft(&["rev-list", refname]).lines() {
+        if known(db, sha) {
+            if whole {
+                continue;
             }
+            break;
+        }
+        let raw = repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")]);
+        if let Ok(ev) = serde_json::from_str::<Value>(&raw) {
+            add(db, sha, &ev)?;
         }
     }
     Ok(())
 }
 
+/// Index what git has and the index missed: an index write can fail after its event was
+/// appended (behind a long rebuild, say). Sessions whose tip the index lacks are filled back
+/// to what it has; after a recorded failure every event is checked. One git call when all is
+/// well.
+pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
+    let marker = behind_marker(repo);
+    let whole = marker.as_ref().is_some_and(|p| p.exists());
+    if whole {
+        // cleared first: a failure during this pass marks it again
+        let _ = std::fs::remove_file(marker.as_ref().expect("marker"));
+    }
+    let refs = repo.jgit_soft(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"]);
+    let run = || -> Result<()> {
+        for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
+            if whole || !known(db, tip) {
+                fill(repo, db, r, whole)?;
+            }
+        }
+        Ok(())
+    };
+    run().inspect_err(|_| {
+        if whole {
+            mark_behind(repo);
+        }
+    })
+}
+
 /// The index for reading: connected and caught up with git (best effort; a failed catch-up
-/// leaves the index as it was).
+/// leaves the index as it was, and the next one tries again).
 pub fn open(repo: &Repo) -> Result<Connection> {
     let db = connect(repo)?;
     let _ = catch_up(repo, &db);
@@ -183,8 +227,13 @@ pub fn open(repo: &Repo) -> Result<Connection> {
 pub fn rebuild(repo: &Repo) -> Result<usize> {
     let db = connect(repo)?;
     db.execute_batch("BEGIN IMMEDIATE")?;
-    let fill = || -> Result<usize> {
-        db.execute_batch("DELETE FROM vectors; DELETE FROM chunks; DELETE FROM chunks_fts; DELETE FROM events; DELETE FROM meta;")?;
+    let refill = || -> Result<usize> {
+        // events gc turned cold stay cold, so they are not embedded again
+        db.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS keep_cold(sha TEXT PRIMARY KEY); DELETE FROM keep_cold;
+             INSERT INTO keep_cold SELECT commit_sha FROM events WHERE cold = 1;
+             DELETE FROM vectors; DELETE FROM chunks; DELETE FROM chunks_fts; DELETE FROM events; DELETE FROM meta;",
+        )?;
         let mut n = 0;
         for r in repo.sessions() {
             for (sha, ev) in repo.events(&r) {
@@ -192,12 +241,10 @@ pub fn rebuild(repo: &Repo) -> Result<usize> {
                 n += 1;
             }
         }
-        // events gc already turned cold stay cold, so they are not embedded again
-        let cutoff = chrono::Utc::now().timestamp() - super::maintain::cold_days() * 86400;
-        db.execute("UPDATE events SET cold = 1 WHERE at < ?1", [cutoff])?;
+        db.execute("UPDATE events SET cold = 1 WHERE commit_sha IN (SELECT sha FROM keep_cold)", [])?;
         Ok(n)
     };
-    match fill() {
+    match refill() {
         Ok(n) => {
             db.execute_batch("COMMIT")?;
             Ok(n)

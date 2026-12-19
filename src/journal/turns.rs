@@ -151,9 +151,20 @@ fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], term
     // turn's budget before any event text does
     let files_more = files.len().saturating_sub(MAX_LISTED);
     files.truncate(MAX_LISTED);
-    let commits: Vec<String> =
+    let mut commits: Vec<String> =
         rows.iter().filter(|r| r.kind == "commit").take(MAX_LISTED).map(|r| take_chars(&r.text, COMMIT_CHARS).0.to_string()).collect();
-    let fixed = request.chars().count() + json!(files).to_string().len() + json!(commits).to_string().len() + TURN_OVERHEAD;
+    // the lists take at most a third of a small budget, shortened from the end
+    let mut files_more = files_more;
+    while json!(files).to_string().len() + json!(commits).to_string().len() > budget / 3 && !(files.is_empty() && commits.is_empty()) {
+        if json!(files).to_string().len() >= json!(commits).to_string().len() {
+            files.pop();
+            files_more += 1;
+        } else {
+            commits.pop();
+        }
+    }
+    // characters as they come out: JSON escapes count
+    let fixed = json!(request).to_string().len() + json!(files).to_string().len() + json!(commits).to_string().len() + TURN_OVERHEAD;
     let mut left = budget.saturating_sub(fixed) as i64;
     let body: Vec<&Row> = rows.iter().filter(|r| r.kind != "prompt").collect();
     let mut picked: HashMap<i64, String> = HashMap::new();
@@ -164,7 +175,7 @@ fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], term
         }
         let size = FOCUS_CHARS.min(((left / 2) as usize).max(300));
         let w = window(&row.text, terms, size, Some(*offset));
-        left -= (w.chars().count() + EVENT_OVERHEAD) as i64;
+        left -= (json!(w).to_string().len() + EVENT_OVERHEAD) as i64;
         picked.insert(*seq, w);
     }
     let fseqs: Vec<i64> = focus.iter().map(|f| f.0).collect();
@@ -175,7 +186,7 @@ fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], term
             break;
         }
         let w = window(&row.text, terms, NEIGHBOUR_CHARS.min(left as usize), None);
-        left -= (w.chars().count() + EVENT_OVERHEAD) as i64;
+        left -= (json!(w).to_string().len() + EVENT_OVERHEAD) as i64;
         picked.insert(row.seq, w);
     }
     let events: Vec<Value> =

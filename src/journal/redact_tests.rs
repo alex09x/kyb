@@ -190,3 +190,19 @@ fn second_review_cases_are_masked() {
     }
     assert!(redact("password: |\n  a\n\n  b\nport: 1").0.contains("port: 1"));
 }
+
+#[test]
+fn third_review_cases() {
+    let cases = [
+        (r#"Authorization: Digest username="alice", response="cred-response-value""#, "cred-response-value"),
+        ("authorization: |\n  block-secret-value\n", "block-secret-value"),
+        ("Authorization: \n  Bearer short-token", "short-token"),
+        (r#"{"out": "{\"password\":\"before\\\"after-part\"}"}"#, "after-part"),
+    ];
+    for (text, secret) in cases {
+        let (out, _) = redact(text);
+        assert!(!out.contains(secret), "{secret:?} survived in {out}");
+    }
+    let (out, _) = redact("db:\n  password: |\n    secret\n\n  host: production\n  user: app");
+    assert!(out.contains("host: production") && out.contains("user: app") && !out.contains("secret\n"), "{out}");
+}

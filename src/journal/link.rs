@@ -72,7 +72,9 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     if changed.is_empty() {
         return Ok(None); // an empty commit is attributed to nobody
     }
-    let db = index::open(repo)?;
+    // attribution writes a permanent note: it needs the index caught up, not a best effort
+    let db = index::connect(repo)?;
+    index::catch_up(repo, &db)?;
     let existing = repo.read_note(&head);
     if !existing.is_empty() {
         // already attributed: never overwrite, but finish a link whose commit event is missing

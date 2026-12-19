@@ -243,7 +243,8 @@ impl Repo {
             // any change could make two sessions share a ref: tell them apart by a hash
             let digest = Sha256::digest(session.as_bytes());
             let tag: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-            clean = if clean.is_empty() { tag } else { format!("{clean}-{tag}") };
+            // `=` never survives cleaning, so encoded names and ids kept as they are never meet
+            clean = if clean.is_empty() { format!("={tag}") } else { format!("={clean}-{tag}") };
         }
         format!("{JOURNAL_PREFIX}{clean}")
     }

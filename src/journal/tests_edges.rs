@@ -222,3 +222,43 @@ fn one_long_event_does_not_hide_the_others() {
     assert_eq!(search::search(&db, "kestrel", 4, None).unwrap().len(), 4);
     assert_ne!(Repo::ref_for("refs/kyb/journal/foo"), Repo::ref_for("foo"));
 }
+
+#[test]
+fn a_gap_under_an_indexed_tip_is_filled_after_a_failed_index_write() {
+    let t = setup();
+    let mut ev =
+        json!({"v": 1, "type": "reply", "session": "g", "seq": 0, "agent": "x", "at": 1, "data": {"reply": "gap answer about herons"}});
+    t.repo.append("g", &mut ev).unwrap(); // its index write "failed"
+    index::mark_behind(&t.repo);
+    capture::import(&t.repo, &json!({"session": "g", "type": "reply", "data": {"reply": "tip answer"}})).unwrap();
+    let db = index::open(&t.repo).unwrap();
+    assert_eq!(search::search(&db, "herons", 5, None).unwrap().len(), 1);
+}
+
+#[test]
+fn reinstalling_from_another_path_replaces_only_the_journal_command() {
+    let t = setup();
+    let rel = t.dir.join(".claude/settings.local.json");
+    std::fs::create_dir_all(rel.parent().unwrap()).unwrap();
+    let mine = json!({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "'/old/bin/kyb-server' journal hook claude Stop"},
+        {"type": "command", "command": "notify-me journal hook claude Stop"}]}]}});
+    std::fs::write(&rel, mine.to_string()).unwrap();
+    super::install::install(&t.repo, "/new/bin/kyb-server", &["claude".to_string()]).unwrap();
+    let cfg = std::fs::read_to_string(&rel).unwrap();
+    assert!(!cfg.contains("/old/bin/kyb-server") && cfg.contains("notify-me journal hook claude Stop"), "{cfg}");
+    assert!(cfg.contains("'/new/bin/kyb-server' journal hook claude Stop"));
+}
+
+#[test]
+fn a_duplicated_or_reindented_line_counts_as_written() {
+    let t = setup();
+    let line = "    value = compute_backoff(attempt)";
+    let file = t.dir.join("app.py").to_string_lossy().to_string();
+    let p = json!({"session_id": "dup", "cwd": t.dir.to_string_lossy(), "tool_name": "Edit",
+                   "tool_input": {"file_path": file, "old_string": line, "new_string": format!("{line}\n{line}")}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    std::fs::write(t.dir.join("app.py"), format!("def a():\n{line}\n{line}\n")).unwrap();
+    git(&t.dir, &["commit", "-q", "-am", "dup by hand"]);
+    assert_eq!(super::commands::why(&t.repo, "app.py", 3)["session"], "dup");
+}

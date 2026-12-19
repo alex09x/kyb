@@ -123,13 +123,19 @@ fn agent_hooks(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
     let before = cfg.clone();
     for ev in EVENTS {
         let cmd = format!("{} journal hook {agent} {ev}", quote(exe));
-        // a journal handler from an earlier install (another binary path) is replaced, not kept
-        let tail = format!(" journal hook {agent} {ev}");
-        let stale = |e: &Value| {
-            e["hooks"].as_array().is_some_and(|h| h.iter().any(|x| x["command"].as_str().is_some_and(|c| c.ends_with(&tail) && c != cmd)))
-        };
-        let list: Vec<Value> = cfg["hooks"][*ev].as_array().cloned().unwrap_or_default().into_iter().filter(|e| !stale(e)).collect();
-        if list.len() != cfg["hooks"][*ev].as_array().map_or(0, Vec::len) {
+        // our handler from an earlier install (another binary path) is replaced; nothing else
+        // in its entry is touched, and an entry is dropped only when nothing else is left
+        let ours_tail = format!("kyb-server' journal hook {agent} {ev}");
+        let stale = |x: &Value| x["command"].as_str().is_some_and(|c| c.starts_with('\'') && c.ends_with(&ours_tail) && c != cmd);
+        let mut list: Vec<Value> = cfg["hooks"][*ev].as_array().cloned().unwrap_or_default();
+        let had = list.clone();
+        for e in list.iter_mut() {
+            if let Some(h) = e["hooks"].as_array_mut() {
+                h.retain(|x| !stale(x));
+            }
+        }
+        list.retain(|e| e["hooks"].as_array().is_none_or(|h| !h.is_empty()));
+        if list != had {
             cfg["hooks"][*ev] = Value::Array(list.clone());
         }
         let present =
@@ -157,7 +163,8 @@ fn agent_hooks(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
 pub fn stable_exe() -> Result<String> {
     let me = std::env::current_exe()?;
     let real = me.canonicalize().unwrap_or_else(|_| me.clone());
-    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+    // only absolute PATH entries: git runs hooks from each worktree's root
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|d| d.is_absolute()) {
         let candidate = dir.join("kyb-server");
         if candidate.canonicalize().ok().as_ref() == Some(&real) {
             return Ok(candidate.to_string_lossy().to_string());
