@@ -58,10 +58,19 @@ def search_turns(repo: Repo, q: str, limit: int = 5) -> list[dict]:
             reply = "\n\n".join(t for _, ty, _, t, _ in rows if ty == "reply")
             files = sorted({f for _, ty, _, _, fs in rows if ty == "edit" for f in index.files_of(fs)})
             commits = [t for _, ty, _, t, _ in rows if ty == "commit"]
+            # tool results of the turn (already clipped when recorded); the hit's own event first
+            tools = [(s, t) for s, ty, _, t, _ in rows if ty in ("tool", "edit")]
+            tools.sort(key=lambda x: x[0] != seq)
+            tool_text, used = [], 0
+            for _, t in tools:
+                if used + len(t) > TURN_TEXT_LIMIT:
+                    break
+                tool_text.append(t)
+                used += len(t)
             out.append({"session": session, "turn_events": [rows[0][0], rows[-1][0]] if rows else [start, start],
                         "at": _when(rows[0][2] if rows else hit["at"]),
                         "request": prompt[:TURN_TEXT_LIMIT], "reply": reply[:TURN_TEXT_LIMIT],
-                        "files_edited": files, "commits": commits, "matched": hit["snip"]})
+                        "tool_results": tool_text, "files_edited": files, "commits": commits, "matched": hit["snip"]})
             if len(out) >= limit:
                 break
     return out
