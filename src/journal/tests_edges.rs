@@ -132,3 +132,45 @@ fn install_lets_links_follow_rebase_and_amend() {
     super::install::install(&t.repo, "/usr/bin/true", &[]).unwrap();
     assert_eq!(out(&t.dir, &["config", "--get-all", "notes.rewriteRef"]), NOTES_REF, "added once");
 }
+
+#[test]
+fn a_new_worktree_gets_the_agent_hooks_and_writes_the_shared_journal() {
+    let t = setup();
+    super::install::install(&t.repo, "/opt/kyb/kyb-server", &["claude".to_string()]).unwrap();
+    let wt = t.tmp.path().join("wt");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    // what the post-checkout hook runs in the new worktree
+    let wrepo = Repo::find(&wt).unwrap();
+    super::install::worktree(&wrepo, "/opt/kyb/kyb-server").unwrap();
+    let cfg = std::fs::read_to_string(wt.join(".claude/settings.local.json")).unwrap();
+    assert!(cfg.contains("journal hook claude PostToolUse"), "{cfg}");
+    assert_eq!(out(&wt, &["status", "--porcelain"]), "", "excluded in every worktree");
+    let p = json!({"session_id": "w-1", "cwd": wt.to_string_lossy(), "prompt": "worktree request about caching"});
+    capture::record("claude", "UserPromptSubmit", &p).unwrap();
+    let db = index::connect(&t.repo).unwrap();
+    assert_eq!(search::search(&db, "caching", 5, None).unwrap()[0].session, "w-1", "the main checkout sees it");
+}
+
+#[test]
+fn why_finds_the_session_of_a_squashed_line_by_its_text() {
+    let t = setup();
+    git(&t.dir, &["checkout", "-q", "-b", "feat"]);
+    let line = "    return compute_backoff(attempt, jitter=True)";
+    std::fs::write(t.dir.join("app.py"), format!("def a():\n{line}\n")).unwrap();
+    let file = t.dir.join("app.py").to_string_lossy().to_string();
+    let p = json!({"session_id": "sq-1", "cwd": t.dir.to_string_lossy(), "tool_name": "Edit",
+                   "tool_input": {"file_path": file, "old_string": "    return 1", "new_string": line}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    git(&t.dir, &["commit", "-q", "-am", "backoff"]);
+    link::link_commit(&t.repo).unwrap();
+    // the server squashes: a new commit on main, never seen by post-commit
+    git(&t.dir, &["checkout", "-q", "main"]);
+    git(&t.dir, &["merge", "-q", "--squash", "feat"]);
+    git(&t.dir, &["commit", "-q", "-m", "backoff (#12)"]);
+    let w = super::commands::why(&t.repo, "app.py", 2);
+    assert_eq!(w["session"], "sq-1", "{w}");
+    assert_eq!(w["matched_by"], "line text");
+    assert_eq!(w["edits"][0]["tool"], "Edit");
+    // a short common line names nobody
+    assert_eq!(super::commands::why(&t.repo, "app.py", 1)["session"], serde_json::Value::Null);
+}

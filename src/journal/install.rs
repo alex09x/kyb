@@ -12,7 +12,9 @@
 //! - agent hooks: Claude Code in `.claude/settings.local.json`, Codex in `.codex/hooks.json`,
 //!   Qwen Code in `.qwen/settings.json` (merged, never replaced; kept out of git through
 //!   `.git/info/exclude`; a file git already tracks is left alone and that agent skipped);
-//! - git hooks post-commit (link the commit) and pre-push (refuse journal refs).
+//! - git hooks post-commit (link the commit), pre-push (refuse journal refs) and
+//!   post-checkout (a new worktree gets the same agent hooks; git hooks, the journal and its
+//!   index are already shared by every worktree through the common git directory).
 //!
 //! An existing git hook is never overwritten: install is refused with a message instead, and
 //! the push guard goes in before any capture is enabled.
@@ -118,6 +120,7 @@ fn agent_hooks(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
     if !cfg.is_object() {
         bail!("{rel} is not a JSON object");
     }
+    let before = cfg.clone();
     for ev in EVENTS {
         let cmd = format!("{} journal hook {agent} {ev}", quote(exe));
         let list = cfg["hooks"][*ev].as_array().cloned().unwrap_or_default();
@@ -133,9 +136,30 @@ fn agent_hooks(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
             cfg["hooks"][*ev] = Value::Array(list);
         }
     }
-    std::fs::write(&path, serde_json::to_string_pretty(&cfg)? + "\n")?;
+    if cfg != before {
+        // untouched when the hooks are already there: post-checkout calls this on every checkout
+        std::fs::write(&path, serde_json::to_string_pretty(&cfg)? + "\n")?;
+    }
     notes.push(format!("{agent} hooks in {}", path.display()));
     Ok(notes.join("\n"))
+}
+
+fn agents_file(repo: &Repo) -> Result<PathBuf> {
+    Ok(repo.kyb_dir()?.join("agents"))
+}
+
+/// From git post-checkout, which git runs in every new worktree (`git worktree add`): give
+/// this checkout the agent hooks the project was installed with. Git hooks and the journal
+/// are shared by all worktrees; agent hook files belong to each checkout.
+pub fn worktree(repo: &Repo, exe: &str) -> Result<Vec<String>> {
+    let Ok(list) = std::fs::read_to_string(agents_file(repo)?) else { return Ok(vec![]) };
+    let mut done = vec![];
+    for agent in list.split_whitespace() {
+        if check_agent(repo, agent).is_ok() {
+            done.push(agent_hooks(repo, exe, agent)?);
+        }
+    }
+    Ok(done)
 }
 
 /// An agent install would succeed: a known agent, and its file absent or a JSON object.
@@ -180,6 +204,21 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
     }
     for agent in agents {
         done.push(agent_hooks(repo, exe, agent)?);
+    }
+    // new worktrees get the same agent hooks from post-checkout; a project's own
+    // post-checkout is left alone, and then `install` is run in each new worktree by hand
+    let mut known: Vec<String> =
+        std::fs::read_to_string(agents_file(repo)?).unwrap_or_default().split_whitespace().map(String::from).collect();
+    known.extend(agents.iter().cloned());
+    known.sort();
+    known.dedup();
+    std::fs::write(agents_file(repo)?, known.join("\n") + "\n")?;
+    let checkout = hooks.join("post-checkout");
+    if checkout.exists() && !ours(&checkout) {
+        done.push(format!("{} is the project's own hook: run install in each new worktree", checkout.display()));
+    } else {
+        let body = format!("#!/bin/sh\n{MARK}: agent hooks for a new worktree\n{} journal checkout >/dev/null 2>&1 || true\n", quote(exe));
+        done.push(write_hook(&hooks, "post-checkout", &body)?);
     }
     done.push(format!(
         "search tools for the agents (MCP over stdio): {} journal mcp - e.g. `claude mcp add --scope local kyb-journal -- {} journal mcp`",

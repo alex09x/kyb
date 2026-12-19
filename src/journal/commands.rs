@@ -90,7 +90,38 @@ pub fn repo_path(repo: &Repo, path: &str, cwd: &std::path::Path) -> String {
     p.strip_prefix(&top).map(|r| r.to_string_lossy().to_string()).unwrap_or_else(|_| path.to_string())
 }
 
-/// Line -> commit (git blame) -> note -> the session events that produced it.
+/// Shorter lines (`}`, `return x;`) are too common to name one edit.
+const MIN_LINE_CHARS: usize = 12;
+
+/// The newest edit of `path` whose recorded input holds the blamed line's text, as
+/// (session, start of its turn, the edit).
+fn by_text(repo: &Repo, blame: &str, path: &str) -> Option<(String, i64, i64)> {
+    let text = blame.lines().find_map(|l| l.strip_prefix('\t'))?.trim();
+    if text.chars().count() < MIN_LINE_CHARS {
+        return None;
+    }
+    // tool input is stored as JSON text, where quotes and backslashes are escaped
+    let escaped = serde_json::to_string(text).ok()?;
+    let escaped = &escaped[1..escaped.len() - 1];
+    let db = super::index::connect(repo).ok()?;
+    let mut st = db
+        .prepare("SELECT session, seq, files FROM events WHERE type = 'edit' AND (instr(text, ?1) > 0 OR instr(text, ?2) > 0) ORDER BY at DESC LIMIT 50")
+        .ok()?;
+    let rows: Vec<(String, i64, String)> =
+        st.query_map(params![text, escaped], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?.filter_map(|r| r.ok()).collect();
+    let (session, seq, _) = rows.into_iter().find(|r| files_of(&r.2).iter().any(|f| f == path))?;
+    let start: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(seq), ?2) FROM events WHERE session = ?1 AND type = 'prompt' AND seq <= ?2",
+            params![session, seq],
+            |r| r.get(0),
+        )
+        .ok()?;
+    Some((session, start, seq))
+}
+
+/// Line -> commit (git blame) -> note -> the session events that produced it; without a
+/// note, the edit that wrote the line's text.
 pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
     let blame = repo.git(&["blame", "-L", &format!("{line},{line}"), "--porcelain", "--", path]);
     let Some(commit) = blame.split_whitespace().next() else {
@@ -99,14 +130,21 @@ pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
     let mut out = json!({"file": path, "line": line, "commit": commit,
                          "subject": repo.git(&["log", "-1", "--format=%s", commit]).trim(), "session": null});
     let note = repo.read_note(commit);
-    if note.is_empty() {
-        return out;
-    }
-    let n: Value = serde_json::from_str(&note).unwrap_or(Value::Null);
-    let (Some(session), Some(first), Some(last)) = (n["session"].as_str(), n["events"][0].as_i64(), n["events"][1].as_i64()) else {
-        out["note"] = Value::from(note);
-        return out;
+    let (session, first, last) = if note.is_empty() {
+        // no link on this commit: a squash or rebase on the server made a new one. The edit
+        // that wrote the line still holds its text.
+        let Some(found) = by_text(repo, &blame, path) else { return out };
+        out["matched_by"] = Value::from("line text");
+        found
+    } else {
+        let n: Value = serde_json::from_str(&note).unwrap_or(Value::Null);
+        let (Some(session), Some(first), Some(last)) = (n["session"].as_str(), n["events"][0].as_i64(), n["events"][1].as_i64()) else {
+            out["note"] = Value::from(note);
+            return out;
+        };
+        (session.to_string(), first, last)
     };
+    let session = session.as_str();
     out["session"] = Value::from(session);
     // the whole linked range from git, not show's first page: a long output early in the
     // range must not hide the prompts and edits after it

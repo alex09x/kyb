@@ -38,6 +38,7 @@ pub const USAGE: &str = "kyb-server journal <command>
   install [--agent claude|codex|qwen]...   hooks for this project (default: the agents set up on this machine)
   hook AGENT EVENT                         record one hook payload from stdin (used by the hooks)
   link                                     tie HEAD to the session that made it (git post-commit)
+  checkout                                 agent hooks for a new worktree (git post-checkout)
   search [--events] [--limit N] QUERY      matching turns (or events); qualifiers file: agent: after: session: type:
   recent [N]                               the latest sessions
   show SESSION [START [END]]               events of a session
@@ -185,6 +186,13 @@ pub fn cli(args: &[String]) -> Result<i32> {
             }
             let exe = std::env::current_exe()?.to_string_lossy().to_string();
             for line in install::install(&repo, &exe, &agents)? {
+                println!("{line}");
+            }
+        }
+        // from git post-checkout: a new worktree gets the agent hooks the project was installed with
+        "checkout" => {
+            let exe = std::env::current_exe()?.to_string_lossy().to_string();
+            for line in install::worktree(&repo, &exe)? {
                 println!("{line}");
             }
         }

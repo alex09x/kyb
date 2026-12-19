@@ -160,7 +160,10 @@ fn write(repo: &Repo, session: &str, agent: &str, kind: &str, mut data: Value, a
         masked += redact::redact_value(&mut meta);
     }
     if kind == "tool" || kind == "edit" {
-        data["input"] = Value::from(clip(&data["input"], INPUT_LIMIT));
+        // an edit's input is the code it wrote: kept like an output, so `why` can find a line
+        // by its text after a squash or rebase
+        let input_limit = if kind == "edit" { tool_output_limit() } else { INPUT_LIMIT };
+        data["input"] = Value::from(clip(&data["input"], input_limit));
         data["output"] = Value::from(clip(&data["output"], tool_output_limit()));
     }
     let session = meta["session"].as_str().unwrap_or("unknown").to_string();
