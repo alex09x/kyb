@@ -229,7 +229,7 @@ fn a_gap_under_an_indexed_tip_is_filled_after_a_failed_index_write() {
     let mut ev =
         json!({"v": 1, "type": "reply", "session": "g", "seq": 0, "agent": "x", "at": 1, "data": {"reply": "gap answer about herons"}});
     t.repo.append("g", &mut ev).unwrap(); // its index write "failed"
-    index::mark_behind(&t.repo);
+    index::mark_behind(&t.repo).unwrap();
     capture::import(&t.repo, &json!({"session": "g", "type": "reply", "data": {"reply": "tip answer"}})).unwrap();
     let db = index::open(&t.repo).unwrap();
     assert_eq!(search::search(&db, "herons", 5, None).unwrap().len(), 1);

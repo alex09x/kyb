@@ -68,7 +68,13 @@ pub(super) fn append(
 }
 
 /// How long a writer keeps trying when others move the same ref under it.
-const APPEND_DEADLINE: Duration = Duration::from_secs(10);
+pub(super) const APPEND_DEADLINE: Duration = Duration::from_secs(10);
+
+/// A random pause before retry `attempt`, growing to 64 ms, so writers fall out of step.
+pub(super) fn pause(attempt: u32) {
+    let cap = 1u64 << attempt.min(6);
+    std::thread::sleep(Duration::from_millis(1 + jitter() % cap));
+}
 
 /// Append `event` to `refname`, numbered after the event it lands on; returns its commit.
 /// Writers that lose the compare-and-swap retry after a random pause, growing to 64 ms, so
@@ -87,8 +93,7 @@ pub(super) fn append_event(r: &Repository, refname: &str, event: &mut Value, who
         if started.elapsed() > APPEND_DEADLINE {
             break;
         }
-        let cap = 1u64 << attempt.min(6);
-        std::thread::sleep(Duration::from_millis(1 + jitter() % cap));
+        pause(attempt);
     }
     bail!("could not update {refname}: other writers kept moving it for {}s", APPEND_DEADLINE.as_secs())
 }

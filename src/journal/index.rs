@@ -181,10 +181,12 @@ fn behind_marker(repo: &Repo) -> Option<std::path::PathBuf> {
 }
 
 /// An index write failed after its event reached git: the next catch-up checks every event.
-pub fn mark_behind(repo: &Repo) {
-    if let Some(p) = behind_marker(repo) {
-        let _ = std::fs::write(p, "");
-    }
+/// Each mark is unique, so a catch-up clears only the mark it started from.
+pub fn mark_behind(repo: &Repo) -> Result<()> {
+    let p = behind_marker(repo).ok_or_else(|| anyhow::anyhow!("no kyb directory for the index-behind mark"))?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    std::fs::write(p, format!("{nanos} {}", std::process::id()))?;
+    Ok(())
 }
 
 fn known(db: &Connection, sha: &str) -> bool {
@@ -194,7 +196,7 @@ fn known(db: &Connection, sha: &str) -> bool {
 /// Index the events of one session the index lacks, newest first; `whole` looks past the
 /// first known one (a failed write can leave a gap under an indexed tip).
 fn fill(repo: &Repo, db: &Connection, refname: &str, whole: bool) -> Result<()> {
-    for sha in repo.jgit_soft(&["rev-list", refname]).lines() {
+    for sha in repo.jgit(&["rev-list", refname], None)?.lines() {
         if known(db, sha) {
             if whole {
                 continue;
@@ -215,25 +217,22 @@ fn fill(repo: &Repo, db: &Connection, refname: &str, whole: bool) -> Result<()> 
 /// well.
 pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
     let marker = behind_marker(repo);
-    let whole = marker.as_ref().is_some_and(|p| p.exists());
-    if whole {
-        // cleared first: a failure during this pass marks it again
-        let _ = std::fs::remove_file(marker.as_ref().expect("marker"));
+    // the mark stays until a whole pass succeeded, and only the mark this pass started from is
+    // cleared: a writer that fails meanwhile leaves a new one for the next pass
+    let mark = marker.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let whole = mark.is_some();
+    let refs = repo.jgit(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"], None)?;
+    for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
+        if whole || !known(db, tip) {
+            fill(repo, db, r, whole)?;
+        }
     }
-    let refs = repo.jgit_soft(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"]);
-    let run = || -> Result<()> {
-        for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
-            if whole || !known(db, tip) {
-                fill(repo, db, r, whole)?;
-            }
+    if let (Some(p), Some(m)) = (marker, mark) {
+        if std::fs::read_to_string(&p).ok().as_deref() == Some(m.as_str()) {
+            let _ = std::fs::remove_file(p);
         }
-        Ok(())
-    };
-    run().inspect_err(|_| {
-        if whole {
-            mark_behind(repo);
-        }
-    })
+    }
+    Ok(())
 }
 
 /// The index for reading: connected and caught up with git (best effort; a failed catch-up

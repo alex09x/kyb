@@ -193,7 +193,8 @@ impl Repo {
         let kyb = self.kyb_dir()?;
         let fmt = self.git(&["rev-parse", "--show-object-format"]).trim().to_string();
         let fmt = if fmt.is_empty() { "sha1".to_string() } else { fmt };
-        let tmp = kyb.join(format!("journal.git.{}.tmp", std::process::id()));
+        // unique per thread too: threads of one process may create the store at once
+        let tmp = kyb.join(format!("journal.git.{}.{:?}.tmp", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         let _ = std::fs::remove_dir_all(&tmp);
         let tmp_s = tmp.to_string_lossy().to_string();
         let ok = isolated_git()
@@ -290,7 +291,15 @@ impl Repo {
         if let Some(r) = super::fast::open(&self.journal_dir()) {
             return super::fast::append_event(&r, &refname, event, (AUTHOR, AUTHOR_EMAIL));
         }
-        for _ in 0..8 {
+        // the same retry policy as in process: random pauses until the deadline
+        let started = std::time::Instant::now();
+        for attempt in 0u32.. {
+            if attempt > 0 {
+                if started.elapsed() > super::fast::APPEND_DEADLINE {
+                    break;
+                }
+                super::fast::pause(attempt);
+            }
             let prev = self.tip(&refname);
             event["seq"] = Value::from(self.seq_after(&prev));
             let body = serde_json::to_string_pretty(event)?;
@@ -309,7 +318,7 @@ impl Repo {
                 return Ok(commit);
             }
         }
-        bail!("could not update {refname}: concurrent writers")
+        bail!("could not update {refname}: other writers kept moving it")
     }
 
     /// (commit, event) oldest first, following first parents and stopping at the first commit

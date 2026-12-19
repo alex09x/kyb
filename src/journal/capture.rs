@@ -203,8 +203,14 @@ fn write(repo: &Repo, place: &Place, session: &str, agent: &str, kind: &str, mut
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     if let Err(e) = added {
-        index::mark_behind(repo);
-        eprintln!("kyb journal: event {} recorded, its index write failed ({e:#}); the next read catches up", &commit[..12]);
+        // without the mark nothing would bring this event into the index: that is an error
+        index::mark_behind(repo).map_err(|m| anyhow::anyhow!("event {commit} recorded, but neither indexed ({e:#}) nor marked ({m:#})"))?;
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "kyb journal: event {} recorded, its index write failed ({e:#}); the next read catches up",
+            &commit[..12]
+        );
     }
     Ok(commit)
 }
