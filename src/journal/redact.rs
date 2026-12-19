@@ -52,13 +52,18 @@ fn patterns() -> &'static [Pat] {
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", Kind::Plain),
             // a key cut off before its end marker (`head id_rsa`): mask through the end of the text
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*", Kind::Plain),
-            // an HTTP Authorization header in text, any scheme
-            p(r#"(?i)\bauthorization["']?\s*[:=]\s*["']?(?:basic|bearer|token|digest|negotiate)\s+(?P<s>[^\s"']+)"#, Kind::Plain),
-            // a YAML block scalar (`password: |` and the indented lines under it)
+            // an HTTP Authorization header in text: the whole value, whatever the scheme
+            p(r#"(?i)\bauthorization["']?[ \t]*[:=][ \t]*["']?(?P<s>[^\n"']+)"#, Kind::Quoted),
+            // a YAML block scalar (`password: |` and the indented lines under it, blank lines
+            // inside it included)
             p(
-                &format!(r#"(?im)(?P<pre>^|[^a-z0-9_])["']?{KEY_NAME}["']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*\n(?P<s>[ \t]+\S[^\n]*(?:\n[ \t]+\S[^\n]*)*)"#),
+                &format!(
+                    r#"(?im)(?P<pre>^|[^a-z0-9_])["']?{KEY_NAME}["']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*\n(?P<s>[ \t]+\S[^\n]*(?:\n(?:[ \t]*\n)*[ \t]+\S[^\n]*)*)"#
+                ),
                 Kind::Plain,
             ),
+            // JSON inside a JSON string: {\"password\":\"hunter2\"}
+            p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:[^"\\]|\\[^"])+)\\""#), Kind::Quoted),
             // a command-line option with its value after a space: `--password hunter2`
             p(&format!(r#"(?i)(?:^|\s)--?{KEY_NAME}\s+(?P<s>"[^"\n]*"|'[^'\n]*'|[^\s"'\-][^\s"']*)"#), Kind::Assignment),
             // key = "value" masked whole, spaces and punctuation included
@@ -75,8 +80,8 @@ fn patterns() -> &'static [Pat] {
             p(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b", Kind::Plain),
             p(r"(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/\-]{16,}=*)", Kind::Plain),
             p(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<s>[^\s/@]+)@", Kind::Plain),
-            // key = value without quotes, any length
-            p(&format!(r#"{k}(?P<s>[^\s"'`,;}}\]]+)"#), Kind::Assignment),
+            // key = value without quotes, any length; a scheme word goes with its credential
+            p(&format!(r#"{k}(?P<s>(?i:(?:basic|bearer|token|digest|negotiate)[ \t]+)?[^\s"'`,;}}\]]+)"#), Kind::Assignment),
         ]
     })
 }
@@ -91,15 +96,9 @@ pub fn enabled() -> bool {
     std::env::var("KYB_JOURNAL_REDACT").map(|v| v != "0").unwrap_or(true)
 }
 
+/// A value that already is the mask is left as it is.
 fn skip_assignment(text: &str, s_start: usize) -> bool {
-    let rest = &text[s_start..];
-    if rest.starts_with(MASK) {
-        return true;
-    }
-    let lower = rest.to_ascii_lowercase();
-    ["basic", "bearer", "token", "digest", "negotiate"]
-        .iter()
-        .any(|w| lower.starts_with(w) && rest[w.len()..].chars().next().is_some_and(char::is_whitespace))
+    text[s_start..].starts_with(MASK)
 }
 
 /// (masked text, number of masked spans)

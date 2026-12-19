@@ -52,7 +52,7 @@ struct Server {
 
 impl Server {
     fn call(&mut self, name: &str, a: &Value) -> Result<Value> {
-        let db = index::connect(&self.repo)?;
+        let db = index::open(&self.repo)?;
         Ok(match name {
             "journal_search" => {
                 let emb = self.embedder.get_or_insert_with(search::load_embedder);

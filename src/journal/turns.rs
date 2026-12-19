@@ -28,6 +28,9 @@ const REQUEST_CHARS: usize = 800;
 /// Files and commits listed per turn, and characters per commit.
 const MAX_LISTED: usize = 20;
 const COMMIT_CHARS: usize = 300;
+/// The JSON around a turn and around each event in it, in characters.
+const TURN_OVERHEAD: usize = 250;
+const EVENT_OVERHEAD: usize = 40;
 const FOCUS_CHARS: usize = 2400;
 const NEIGHBOUR_CHARS: usize = 700;
 
@@ -141,7 +144,17 @@ fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], term
         .collect::<rusqlite::Result<_>>()?;
     let prompts: Vec<&str> = rows.iter().filter(|r| r.kind == "prompt").map(|r| r.text.as_str()).collect();
     let request = window(&prompts.join("\n\n"), terms, REQUEST_CHARS.min(budget / 4), None);
-    let mut left = budget.saturating_sub(request.chars().count()) as i64;
+    let mut files: Vec<String> = rows.iter().filter(|r| r.kind == "edit").flat_map(|r| files_of(&r.files)).collect();
+    files.sort();
+    files.dedup();
+    // lists are bounded too, and they and the JSON around the events come out of the
+    // turn's budget before any event text does
+    let files_more = files.len().saturating_sub(MAX_LISTED);
+    files.truncate(MAX_LISTED);
+    let commits: Vec<String> =
+        rows.iter().filter(|r| r.kind == "commit").take(MAX_LISTED).map(|r| take_chars(&r.text, COMMIT_CHARS).0.to_string()).collect();
+    let fixed = request.chars().count() + json!(files).to_string().len() + json!(commits).to_string().len() + TURN_OVERHEAD;
+    let mut left = budget.saturating_sub(fixed) as i64;
     let body: Vec<&Row> = rows.iter().filter(|r| r.kind != "prompt").collect();
     let mut picked: HashMap<i64, String> = HashMap::new();
     for (seq, offset) in focus {
@@ -151,7 +164,7 @@ fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], term
         }
         let size = FOCUS_CHARS.min(((left / 2) as usize).max(300));
         let w = window(&row.text, terms, size, Some(*offset));
-        left -= w.chars().count() as i64;
+        left -= (w.chars().count() + EVENT_OVERHEAD) as i64;
         picked.insert(*seq, w);
     }
     let fseqs: Vec<i64> = focus.iter().map(|f| f.0).collect();
@@ -162,19 +175,11 @@ fn turn(db: &Connection, session: &str, start: i64, focus: &[(i64, usize)], term
             break;
         }
         let w = window(&row.text, terms, NEIGHBOUR_CHARS.min(left as usize), None);
-        left -= w.chars().count() as i64;
+        left -= (w.chars().count() + EVENT_OVERHEAD) as i64;
         picked.insert(row.seq, w);
     }
     let events: Vec<Value> =
         body.iter().filter_map(|r| picked.get(&r.seq).map(|t| json!({"seq": r.seq, "type": r.kind, "text": t}))).collect();
-    let mut files: Vec<String> = rows.iter().filter(|r| r.kind == "edit").flat_map(|r| files_of(&r.files)).collect();
-    files.sort();
-    files.dedup();
-    // lists are bounded too, so one turn cannot blow the search budget
-    let files_more = files.len().saturating_sub(MAX_LISTED);
-    files.truncate(MAX_LISTED);
-    let commits: Vec<String> =
-        rows.iter().filter(|r| r.kind == "commit").take(MAX_LISTED).map(|r| take_chars(&r.text, COMMIT_CHARS).0.to_string()).collect();
     Ok(json!({
         "session": session,
         "turn_events": [rows.first().map(|r| r.seq).unwrap_or(start), rows.last().map(|r| r.seq).unwrap_or(start)],

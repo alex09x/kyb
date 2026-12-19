@@ -174,3 +174,19 @@ fn cut_keys_yaml_blocks_cli_options_suffixed_keys_and_secret_keys_are_masked() {
     let s = v.to_string();
     assert!(!s.contains(&gh) && !s.contains("hunter2-c") && s.contains("\"note\":\"ok\""), "{s}");
 }
+
+#[test]
+fn second_review_cases_are_masked() {
+    let cases = [
+        ("password: |\n  first-secret\n\n  second-secret\nport: 1", "second-secret"),
+        ("Authorization: ApiKey abcdef-apikey-value", "abcdef-apikey-value"),
+        ("curl --password token https://example.com", " token "),
+        ("password = bearer short-one", "short-one"),
+        (r#"{"out": "{\"password\":\"hunter2-escaped\"}"}"#, "hunter2-escaped"),
+    ];
+    for (text, secret) in cases {
+        let (out, _) = redact(text);
+        assert!(!out.contains(secret), "{secret:?} survived in {out}");
+    }
+    assert!(redact("password: |\n  a\n\n  b\nport: 1").0.contains("port: 1"));
+}

@@ -121,7 +121,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
                 }
             }
             let q = words.join(" ");
-            let db = index::connect(&repo)?;
+            let db = index::open(&repo)?;
             let mut emb = search::load_embedder();
             let emb = emb.as_mut().map(|(e, s)| (e, s.as_str()));
             if events {
@@ -142,7 +142,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
         }
         "recent" => {
             let n = rest.first().and_then(|n| n.parse().ok()).unwrap_or(5);
-            print(&Value::from(commands::recent(&index::connect(&repo)?, n)?));
+            print(&Value::from(commands::recent(&index::open(&repo)?, n)?));
         }
         "show" => {
             let session = rest.first().ok_or_else(|| anyhow!("usage: journal show SESSION [START [END]]"))?;
@@ -157,7 +157,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
         }
         "digest" => {
             let session = rest.first().ok_or_else(|| anyhow!("usage: journal digest SESSION"))?;
-            print(&commands::digest(&index::connect(&repo)?, session)?);
+            print(&commands::digest(&index::open(&repo)?, session)?);
         }
         "import" => {
             let mut n = 0;
@@ -184,14 +184,14 @@ pub fn cli(args: &[String]) -> Result<i32> {
             if agents.is_empty() {
                 agents = install::default_agents();
             }
-            let exe = std::env::current_exe()?.to_string_lossy().to_string();
+            let exe = install::stable_exe()?;
             for line in install::install(&repo, &exe, &agents)? {
                 println!("{line}");
             }
         }
         // from git post-checkout: a new worktree gets the agent hooks the project was installed with
         "checkout" => {
-            let exe = std::env::current_exe()?.to_string_lossy().to_string();
+            let exe = install::stable_exe()?;
             for line in install::worktree(&repo, &exe)? {
                 println!("{line}");
             }

@@ -17,7 +17,7 @@
 use super::index::{dot_q, parse_query, quantize, Query};
 use crate::embed::Embedder;
 use anyhow::Result;
-use rusqlite::{params_from_iter, Connection};
+use rusqlite::{params, params_from_iter, Connection};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -78,23 +78,23 @@ fn hit_of(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
     })
 }
 
-/// The first chunk of each event, in rank order, up to `n` events.
-fn dedupe(hits: Vec<Hit>, n: usize) -> Vec<Hit> {
-    let mut seen = std::collections::HashSet::new();
-    hits.into_iter().filter(|h| seen.insert(h.rowid)).take(n).collect()
-}
-
 fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<Hit>> {
     let (filters, mut args) = q.filters();
+    // the best chunk of each event first, then the limit, so one long event cannot take every
+    // slot; equal scores go to the newer event. Event text is read for the winners only.
     let sql = format!(
-        "{HIT_SQL} FROM chunks_fts f JOIN chunks c ON c.id = f.rowid JOIN events e ON e.rowid = c.event
-         WHERE chunks_fts MATCH ?{filters} ORDER BY bm25(chunks_fts) LIMIT ?"
+        "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, b.start
+         FROM (SELECT rid, start, score, ROW_NUMBER() OVER (PARTITION BY rid ORDER BY score) AS rn
+               FROM (SELECT c.event AS rid, c.start AS start, bm25(chunks_fts) AS score
+                     FROM chunks_fts f JOIN chunks c ON c.id = f.rowid JOIN events e ON e.rowid = c.event
+                     WHERE chunks_fts MATCH ?{filters})) b
+         JOIN events e ON e.rowid = b.rid WHERE b.rn = 1 ORDER BY b.score, e.at DESC LIMIT ?"
     );
     args.insert(0, rusqlite::types::Value::Text(fts.to_string()));
-    args.push(rusqlite::types::Value::Integer((n * 4) as i64));
+    args.push(rusqlite::types::Value::Integer(n as i64));
     let mut st = db.prepare(&sql)?;
     let rows = st.query_map(params_from_iter(args), hit_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(dedupe(rows, n))
+    Ok(rows)
 }
 
 /// Embed the chunks of warm events that have no vector yet. The model runs outside any
@@ -122,10 +122,12 @@ pub fn ensure_vectors(db: &Connection, emb: &mut Embedder, stamp: &str) -> Resul
         let vecs = emb.embed_passages(&texts)?;
         let tx = db.unchecked_transaction()?;
         for ((id, _), v) in part.iter().zip(vecs) {
-            // only while the chunk still exists (a concurrent rebuild may have renumbered it)
+            // only while the chunk exists, its event is warm and the model is still this one:
+            // a rebuild, gc or a search with another model may have run meanwhile
             tx.execute(
-                "INSERT OR REPLACE INTO vectors(chunk, vec) SELECT id, ?2 FROM chunks WHERE id = ?1",
-                rusqlite::params![id, quantize(&v)],
+                "INSERT OR REPLACE INTO vectors(chunk, vec) SELECT c.id, ?2 FROM chunks c JOIN events e ON e.rowid = c.event
+                 WHERE c.id = ?1 AND e.cold = 0 AND (SELECT value FROM meta WHERE key = 'embedding') = ?3",
+                rusqlite::params![id, quantize(&v), stamp],
             )?;
         }
         tx.commit()?;
@@ -136,19 +138,31 @@ pub fn ensure_vectors(db: &Connection, emb: &mut Embedder, stamp: &str) -> Resul
 fn semantic(db: &Connection, q: &Query, emb: &mut Embedder, text: &str, n: usize) -> Result<Vec<Hit>> {
     let query = emb.embed_query(text)?;
     let (filters, args) = q.filters();
+    // score every vector without reading event text; the text is read for the winners only
     let sql = format!(
-        "{HIT_SQL}, v.vec FROM chunks c JOIN events e ON e.rowid = c.event JOIN vectors v ON v.chunk = c.id
+        "SELECT c.event, c.start, e.at, v.vec FROM chunks c JOIN events e ON e.rowid = c.event JOIN vectors v ON v.chunk = c.id
          WHERE 1 = 1{filters}"
     );
     let mut st = db.prepare(&sql)?;
-    let mut scored: Vec<(f32, Hit)> = st
+    let mut scored: Vec<(f32, i64, i64, i64)> = st
         .query_map(params_from_iter(args), |r| {
-            let vec: Vec<u8> = r.get(10)?;
-            Ok((dot_q(&query, &vec), hit_of(r)?))
+            let vec: Vec<u8> = r.get(3)?;
+            Ok((dot_q(&query, &vec), r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(dedupe(scored.into_iter().map(|(_, h)| h).collect(), n))
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.3.cmp(&a.3)));
+    let mut seen = std::collections::HashSet::new();
+    let mut st = db.prepare(&format!("{HIT_SQL} FROM events e JOIN chunks c ON c.event = e.rowid WHERE e.rowid = ?1 AND c.start = ?2"))?;
+    let mut out = vec![];
+    for (_, event, start, _) in scored {
+        if out.len() >= n {
+            break;
+        }
+        if seen.insert(event) {
+            out.extend(st.query_row(params![event, start], hit_of).ok());
+        }
+    }
+    Ok(out)
 }
 
 fn latest(db: &Connection, q: &Query, n: usize) -> Result<Vec<Hit>> {

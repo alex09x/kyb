@@ -23,7 +23,7 @@ use std::process::{Command, Stdio};
 
 const AUTO_EVERY_S: i64 = 7 * 86400;
 
-fn cold_days() -> i64 {
+pub(super) fn cold_days() -> i64 {
     std::env::var("KYB_JOURNAL_COLD_DAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(90)
 }
 

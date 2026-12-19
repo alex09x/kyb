@@ -72,7 +72,7 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     if changed.is_empty() {
         return Ok(None); // an empty commit is attributed to nobody
     }
-    let db = index::connect(repo)?;
+    let db = index::open(repo)?;
     let existing = repo.read_note(&head);
     if !existing.is_empty() {
         // already attributed: never overwrite, but finish a link whose commit event is missing
@@ -102,8 +102,11 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
             }
         }
         let rows: Vec<(i64, String, String, i64)> = {
-            let mut st = db.prepare("SELECT seq, type, files, at FROM events WHERE session = ?1 AND seq > ?2 AND type != 'commit'")?;
-            let r = st.query_map(params![session, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            // evidence from this checkout only: one session can work in several worktrees
+            let mut st = db.prepare(
+                "SELECT seq, type, files, at FROM events WHERE session = ?1 AND seq > ?2 AND type != 'commit' AND worktree = ?3",
+            )?;
+            let r = st.query_map(params![session, since, repo.worktree_id()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             r.collect::<rusqlite::Result<_>>()?
         };
         // the edit itself must be recent: an old unlinked edit does not claim a later commit

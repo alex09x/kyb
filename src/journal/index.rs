@@ -154,6 +154,30 @@ fn insert(tx: &Connection, commit: &str, ev: &Value, text: &str, files: &str) ->
     Ok(())
 }
 
+/// Index what git has and the index missed (an index write can fail after its event was
+/// appended, behind a long rebuild for one): every session whose tip the index lacks is
+/// added again, which skips what it has. One git call when nothing is missing.
+pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
+    let refs = repo.jgit_soft(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"]);
+    for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
+        let known = db.query_row("SELECT 1 FROM events WHERE commit_sha = ?1", [tip], |_| Ok(())).is_ok();
+        if !known {
+            for (sha, ev) in repo.events(r) {
+                add(db, &sha, &ev)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The index for reading: connected and caught up with git (best effort; a failed catch-up
+/// leaves the index as it was).
+pub fn open(repo: &Repo) -> Result<Connection> {
+    let db = connect(repo)?;
+    let _ = catch_up(repo, &db);
+    Ok(db)
+}
+
 /// Recreate the index from the journal refs; returns the number of events. One write
 /// transaction: a hook that writes meanwhile waits, and nothing it adds is half cleared.
 pub fn rebuild(repo: &Repo) -> Result<usize> {
@@ -168,6 +192,9 @@ pub fn rebuild(repo: &Repo) -> Result<usize> {
                 n += 1;
             }
         }
+        // events gc already turned cold stay cold, so they are not embedded again
+        let cutoff = chrono::Utc::now().timestamp() - super::maintain::cold_days() * 86400;
+        db.execute("UPDATE events SET cold = 1 WHERE at < ?1", [cutoff])?;
         Ok(n)
     };
     match fill() {
@@ -210,7 +237,7 @@ pub fn tokens(q: &str) -> Vec<String> {
 
 fn age_secs(v: &str) -> Option<i64> {
     let unit = v.chars().last()?;
-    let n: i64 = v[..v.len() - unit.len_utf8()].parse().ok()?;
+    let n: i64 = v[..v.len() - unit.len_utf8()].parse().ok().filter(|n: &i64| *n >= 0)?;
     n.checked_mul(match unit {
         'h' => 3600,
         'd' => 86400,
@@ -228,7 +255,7 @@ pub fn parse_query(q: &str, now: i64) -> Query {
             ("agent", false) => out.agent = Some(val.to_string()),
             ("session", false) => out.session = Some(val.to_string()),
             ("type", false) => out.kind = Some(val.to_string()),
-            ("after", false) if age_secs(val).is_some() => out.after = age_secs(val).map(|s| now - s),
+            ("after", false) if age_secs(val).is_some() => out.after = age_secs(val).map(|s| now.saturating_sub(s)),
             _ => out.words.push(tok),
         }
     }
@@ -236,7 +263,7 @@ pub fn parse_query(q: &str, now: i64) -> Query {
 }
 
 /// `%` and `_` are ordinary characters in file names and session ids, not wildcards.
-fn like_literal(s: &str) -> String {
+pub(super) fn like_literal(s: &str) -> String {
     s.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_")
 }
 

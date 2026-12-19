@@ -174,3 +174,51 @@ fn why_finds_the_session_of_a_squashed_line_by_its_text() {
     // a short common line names nobody
     assert_eq!(super::commands::why(&t.repo, "app.py", 1)["session"], serde_json::Value::Null);
 }
+
+#[test]
+fn a_command_array_is_redacted_as_one_line() {
+    let t = setup();
+    let p = json!({"session_id": "arr", "cwd": t.dir.to_string_lossy(), "tool_name": "Bash",
+                   "tool_input": {"command": ["curl", "--password", "hunter2-array", "https://x"]}});
+    capture::record("codex", "PostToolUse", &p).unwrap();
+    let ev = t.repo.events(&Repo::ref_for("arr")).pop().unwrap().1;
+    assert!(!ev.to_string().contains("hunter2-array"), "{ev}");
+}
+
+#[test]
+fn why_by_text_ignores_a_line_that_was_only_replaced_or_read() {
+    let t = setup();
+    let line = "    return compute_backoff(attempt, jitter=True)";
+    let file = t.dir.join("app.py").to_string_lossy().to_string();
+    std::fs::write(t.dir.join("app.py"), format!("def a():\n{line}\n")).unwrap();
+    git(&t.dir, &["commit", "-q", "-am", "by hand"]);
+    // a later session renames the function: the line rides along as context in both strings
+    let p = json!({"session_id": "later", "cwd": t.dir.to_string_lossy(), "tool_name": "Edit",
+                   "tool_input": {"file_path": file, "old_string": format!("def a():\n{line}"), "new_string": format!("def b():\n{line}")}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    assert_eq!(super::commands::why(&t.repo, "app.py", 2)["session"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_index_catches_up_with_events_it_missed() {
+    let t = setup();
+    capture::import(&t.repo, &json!({"session": "m", "type": "reply", "data": {"reply": "first answer about lanterns"}})).unwrap();
+    // an event appended to git whose index write never happened
+    let mut ev = json!({"v": 1, "type": "reply", "session": "m", "seq": 0, "agent": "x", "at": 1, "data": {"reply": "missed answer about lanterns"}});
+    t.repo.append("m", &mut ev).unwrap();
+    let db = index::open(&t.repo).unwrap();
+    assert_eq!(search::search(&db, "missed lanterns", 5, None).unwrap()[0].seq, 2);
+}
+
+#[test]
+fn one_long_event_does_not_hide_the_others() {
+    let t = setup();
+    let long = "kestrel migration note\n".repeat(2000);
+    capture::import(&t.repo, &json!({"session": "long", "type": "reply", "data": {"reply": long}})).unwrap();
+    for i in 0..3 {
+        capture::import(&t.repo, &json!({"session": format!("s{i}"), "type": "reply", "data": {"reply": "kestrel once"}})).unwrap();
+    }
+    let db = index::connect(&t.repo).unwrap();
+    assert_eq!(search::search(&db, "kestrel", 4, None).unwrap().len(), 4);
+    assert_ne!(Repo::ref_for("refs/kyb/journal/foo"), Repo::ref_for("foo"));
+}

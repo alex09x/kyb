@@ -69,8 +69,17 @@ pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>) -> Vec<Val
         if seq < start || end.is_some_and(|e| seq > e) {
             continue;
         }
-        let item = json!({"seq": seq, "type": ev["type"], "agent": ev["agent"], "at": when(ev["at"].as_i64().unwrap_or(0)),
+        let mut item = json!({"seq": seq, "type": ev["type"], "agent": ev["agent"], "at": when(ev["at"].as_i64().unwrap_or(0)),
                           "event": &sha[..12.min(sha.len())], "data": ev["data"]});
+        if item.to_string().len() > SHOW_CHARS {
+            // one event alone over the limit (a huge pasted prompt): its long strings are cut
+            if let Some(m) = item["data"].as_object_mut() {
+                for v in m.values_mut().filter(|v| v.as_str().is_some_and(|s| s.len() > SHOW_CHARS / 4)) {
+                    *v = Value::from(clip(v, SHOW_CHARS / 4));
+                }
+            }
+            item["clipped"] = Value::from(true);
+        }
         let size = item.to_string().len();
         if used + size > SHOW_CHARS && !out.is_empty() {
             out.push(json!({"truncated": true, "next_start": seq}));
@@ -93,8 +102,38 @@ pub fn repo_path(repo: &Repo, path: &str, cwd: &std::path::Path) -> String {
 /// Shorter lines (`}`, `return x;`) are too common to name one edit.
 const MIN_LINE_CHARS: usize = 12;
 
-/// The newest edit of `path` whose recorded input holds the blamed line's text, as
-/// (session, start of its turn, the edit).
+/// What an edit wrote, from its recorded input: the new text of Claude, Qwen and Codex edit
+/// tools, never the text it replaced. An input cut at the limit is no longer JSON; then the
+/// whole input stands in.
+fn written(input: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(input) else { return input.to_string() };
+    let mut out = String::new();
+    // an edit's new text minus the lines it only kept as context
+    let mut added = |new: &str, old: &str| {
+        let old: std::collections::HashSet<&str> = old.lines().map(str::trim).collect();
+        for l in new.lines().filter(|l| !old.contains(l.trim())) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    };
+    for e in std::iter::once(&v).chain(v["edits"].as_array().into_iter().flatten()) {
+        for (new, old) in [("new_string", "old_string"), ("new_str", "old_str"), ("content", ""), ("new_source", "")] {
+            if let Some(s) = e[new].as_str() {
+                added(s, e[old].as_str().unwrap_or(""));
+            }
+        }
+    }
+    // a Codex patch: the added lines
+    let patch = v["input"].as_str().or(v["patch"].as_str()).or(v.as_str()).unwrap_or("");
+    for l in patch.lines().filter_map(|l| l.strip_prefix('+')) {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
+/// The newest edit of `path` that wrote the blamed line's text, as (session, start of its
+/// turn, the edit).
 fn by_text(repo: &Repo, blame: &str, path: &str) -> Option<(String, i64, i64)> {
     let text = blame.lines().find_map(|l| l.strip_prefix('\t'))?.trim();
     if text.chars().count() < MIN_LINE_CHARS {
@@ -103,13 +142,23 @@ fn by_text(repo: &Repo, blame: &str, path: &str) -> Option<(String, i64, i64)> {
     // tool input is stored as JSON text, where quotes and backslashes are escaped
     let escaped = serde_json::to_string(text).ok()?;
     let escaped = &escaped[1..escaped.len() - 1];
-    let db = super::index::connect(repo).ok()?;
+    let file = serde_json::to_string(path).ok()?;
+    let db = super::index::open(repo).ok()?;
     let mut st = db
-        .prepare("SELECT session, seq, files FROM events WHERE type = 'edit' AND (instr(text, ?1) > 0 OR instr(text, ?2) > 0) ORDER BY at DESC LIMIT 50")
+        .prepare(
+            r"SELECT commit_sha, session, seq FROM events WHERE type = 'edit' AND files LIKE ?3 ESCAPE '\'
+              AND (instr(text, ?1) > 0 OR instr(text, ?2) > 0) ORDER BY at DESC",
+        )
         .ok()?;
-    let rows: Vec<(String, i64, String)> =
-        st.query_map(params![text, escaped], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?.filter_map(|r| r.ok()).collect();
-    let (session, seq, _) = rows.into_iter().find(|r| files_of(&r.2).iter().any(|f| f == path))?;
+    let like = format!("%{}%", super::index::like_literal(&file));
+    let rows: Vec<(String, String, i64)> =
+        st.query_map(params![text, escaped, like], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?.filter_map(|r| r.ok()).collect();
+    // the text must be in what the edit wrote, not only in the text it replaced or its output
+    let (_, session, seq) = rows.into_iter().find(|(sha, _, _)| {
+        let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
+        let w = written(ev["data"]["input"].as_str().unwrap_or(""));
+        ev["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path)) && (w.contains(text) || w.contains(escaped))
+    })?;
     let start: i64 = db
         .query_row(
             "SELECT COALESCE(MAX(seq), ?2) FROM events WHERE session = ?1 AND type = 'prompt' AND seq <= ?2",

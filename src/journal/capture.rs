@@ -128,13 +128,17 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
         "UserPromptSubmit" => ("prompt", json!({"prompt": payload["prompt"].as_str().unwrap_or("")})),
         "PostToolUse" => {
             let tool = payload["tool_name"].as_str().unwrap_or("").to_string();
-            let input = payload["tool_input"].clone();
+            let mut input = payload["tool_input"].clone();
             let command = match &input["command"] {
                 Value::Null => Value::Null,
                 Value::String(s) => Value::from(s.as_str()),
                 Value::Array(a) => Value::from(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
                 other => Value::from(other.to_string()),
             };
+            if input["command"].is_array() {
+                // as one line, so `--password` and its value are redacted together
+                input["command"] = command.clone();
+            }
             let kind = if EDIT_TOOLS.contains(&tool.as_str()) { "edit" } else { "tool" };
             let files = files_of_call(&repo, Path::new(cwd), &input);
             (

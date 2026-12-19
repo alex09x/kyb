@@ -216,10 +216,9 @@ impl Repo {
         digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
     }
 
+    /// The ref of a session id. Every id is encoded, one that looks like a ref name too, so
+    /// two ids never share a ref.
     pub fn ref_for(session: &str) -> String {
-        if session.starts_with(JOURNAL_PREFIX) {
-            return session.to_string();
-        }
         let mut clean = String::new();
         let mut dash = false;
         for c in session.chars() {
