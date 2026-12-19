@@ -14,6 +14,7 @@
 
 pub mod capture;
 pub mod commands;
+mod fast;
 pub mod git;
 pub mod index;
 pub mod install;
@@ -166,16 +167,12 @@ pub fn cli(args: &[String]) -> Result<i32> {
             print(&commands::digest(&index::open(&repo)?, session)?);
         }
         "import" => {
-            let mut n = 0;
-            for line in std::io::stdin().lock().lines() {
-                let line = line?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                capture::import(&repo, &serde_json::from_str(&line)?)?;
-                n += 1;
-            }
-            println!("{n} events imported");
+            let lines = std::io::stdin()
+                .lock()
+                .lines()
+                .filter(|l| l.as_ref().map_or(true, |l| !l.trim().is_empty()))
+                .map(|l| -> Result<Value> { Ok(serde_json::from_str(&l?)?) });
+            println!("{} events imported", capture::import_all(&repo, lines)?);
         }
         "rebuild" => println!("{} events indexed", index::rebuild(&repo)?),
         "gc" => print(&maintain::gc(&repo)?),

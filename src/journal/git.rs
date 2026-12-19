@@ -286,6 +286,20 @@ impl Repo {
     /// share one.
     pub fn append(&self, session: &str, event: &mut Value) -> Result<String> {
         let refname = Repo::ref_for(session);
+        self.ensure_journal()?;
+        if let Some(r) = super::fast::open(&self.journal_dir()) {
+            for _ in 0..8 {
+                let prev = super::fast::tip(&r, &refname);
+                let seq = prev.and_then(|p| super::fast::event(&r, p)).and_then(|v| v["seq"].as_i64()).map(|s| s + 1).unwrap_or(1);
+                event["seq"] = Value::from(seq);
+                let body = serde_json::to_string_pretty(event)?;
+                let title = format!("{} #{} {}", event["type"].as_str().unwrap_or(""), event["seq"], event["agent"].as_str().unwrap_or(""));
+                if let Some(c) = super::fast::append(&r, &refname, prev, body.as_bytes(), title.trim(), (AUTHOR, AUTHOR_EMAIL))? {
+                    return Ok(c.to_string());
+                }
+            }
+            bail!("could not update {refname}: concurrent writers");
+        }
         for _ in 0..8 {
             let prev = self.tip(&refname);
             event["seq"] = Value::from(self.seq_after(&prev));
@@ -311,6 +325,9 @@ impl Repo {
     /// (commit, event) oldest first, following first parents and stopping at the first commit
     /// that is not a journal event.
     pub fn events(&self, refname: &str) -> Vec<(String, Value)> {
+        if let Some(r) = self.journal_dir().join("HEAD").exists().then(|| super::fast::open(&self.journal_dir())).flatten() {
+            return super::fast::events(&r, refname);
+        }
         let mut out = vec![];
         for sha in self.jgit_soft(&["rev-list", "--first-parent", refname]).split_whitespace() {
             let raw = self.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")]);

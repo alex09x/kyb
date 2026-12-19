@@ -157,13 +157,27 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
         "Stop" => ("reply", json!({"reply": reply_of(payload)})),
         _ => return Ok(None),
     };
-    write(&repo, &session, agent, kind, data, chrono::Utc::now().timestamp()).map(Some)
+    write(&repo, &Place::of(&repo), &session, agent, kind, data, chrono::Utc::now().timestamp()).map(Some)
+}
+
+/// Where events are written from, looked up once per process: HEAD, its branch and the index.
+struct Place {
+    head: String,
+    branch: String,
+    db: Result<rusqlite::Connection>,
+}
+
+impl Place {
+    fn of(repo: &Repo) -> Place {
+        let (head, branch) = repo.head();
+        Place { head, branch, db: index::connect(repo) }
+    }
 }
 
 /// Redact, clip and append one event. Every field that reaches git is redacted, the session
 /// and agent names too: the session also names the ref and goes into the project's notes.
-fn write(repo: &Repo, session: &str, agent: &str, kind: &str, mut data: Value, at: i64) -> Result<String> {
-    let (head, branch) = repo.head();
+fn write(repo: &Repo, place: &Place, session: &str, agent: &str, kind: &str, mut data: Value, at: i64) -> Result<String> {
+    let (head, branch) = (&place.head, &place.branch);
     let mut meta = json!({"session": session, "agent": agent, "branch": branch});
     let mut masked = 0;
     if redact::enabled() {
@@ -183,16 +197,36 @@ fn write(repo: &Repo, session: &str, agent: &str, kind: &str, mut data: Value, a
                         "worktree": repo.worktree_id(), "data": data, "redacted": masked});
     let commit = repo.append(&session, &mut ev)?;
     // the event is in git now; a failed index write marks the index for a full catch-up
-    if let Err(e) = index::connect(repo).and_then(|db| index::add(&db, &commit, &ev)) {
+    let added = match &place.db {
+        Ok(db) => index::add(db, &commit, &ev),
+        Err(e) => Err(anyhow::anyhow!("index: {e:#}")),
+    };
+    if let Err(e) = added {
         index::mark_behind(repo);
         return Err(e);
     }
     Ok(commit)
 }
 
+/// `import` for many lines: one lookup of HEAD and one index connection for all of them.
+pub fn import_all(repo: &Repo, lines: impl Iterator<Item = Result<Value>>) -> Result<usize> {
+    let place = Place::of(repo);
+    let mut n = 0;
+    for line in lines {
+        import_at(repo, &place, &line?)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// Write an event from outside a hook (`kyb-server journal import`): a JSON line with
 /// session, type, at, agent and data (an object). Redacted and clipped like a hook's.
+#[cfg(test)]
 pub fn import(repo: &Repo, line: &Value) -> Result<String> {
+    import_at(repo, &Place::of(repo), line)
+}
+
+fn import_at(repo: &Repo, place: &Place, line: &Value) -> Result<String> {
     let session = line["session"].as_str().unwrap_or("import");
     let kind = line["type"].as_str().unwrap_or("tool");
     if !["prompt", "reply", "tool", "edit", "commit"].contains(&kind) {
@@ -204,5 +238,5 @@ pub fn import(repo: &Repo, line: &Value) -> Result<String> {
         _ => anyhow::bail!("data must be a JSON object"),
     };
     let at = line["at"].as_i64().unwrap_or_else(|| chrono::Utc::now().timestamp());
-    write(repo, session, line["agent"].as_str().unwrap_or("import"), kind, data, at)
+    write(repo, place, session, line["agent"].as_str().unwrap_or("import"), kind, data, at)
 }

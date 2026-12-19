@@ -1,0 +1,81 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! The journal store through libgit2, in process: an event costs no git process. The same
+//! objects, the same ref compare-and-swap and the same lock files as the git CLI path in
+//! `git.rs`, which stays the fallback for a store libgit2 cannot open (a sha256 store).
+//! Opened by path, so no inherited GIT_DIR or GIT_OBJECT_DIRECTORY can redirect it; the
+//! store's objects/info/alternates still lets it name the project's commits.
+
+use anyhow::{bail, Result};
+use git2::{Oid, Repository, Signature};
+use serde_json::Value;
+use std::path::Path;
+
+pub(super) fn open(dir: &Path) -> Option<Repository> {
+    Repository::open_bare(dir).ok()
+}
+
+pub(super) fn tip(r: &Repository, refname: &str) -> Option<Oid> {
+    r.refname_to_id(refname).ok()
+}
+
+/// The event a journal commit holds; None when it holds none.
+pub(super) fn event(r: &Repository, commit: Oid) -> Option<Value> {
+    let tree = r.find_commit(commit).ok()?.tree().ok()?;
+    let blob = r.find_blob(tree.get_name("event.json")?.id()).ok()?;
+    serde_json::from_slice(blob.content()).ok()
+}
+
+/// Write the event commit on `parent` and move `refname` to it only if it still points at
+/// `parent` (or, without one, does not exist yet). Ok(None) when another writer moved it.
+pub(super) fn append(
+    r: &Repository,
+    refname: &str,
+    parent: Option<Oid>,
+    body: &[u8],
+    title: &str,
+    who: (&str, &str),
+) -> Result<Option<Oid>> {
+    let blob = r.blob(body)?;
+    let mut tb = r.treebuilder(None)?;
+    tb.insert("event.json", blob, 0o100644)?;
+    let tree = r.find_tree(tb.write()?)?;
+    let sig = Signature::now(who.0, who.1)?;
+    let parents = match parent {
+        Some(p) => vec![r.find_commit(p)?],
+        None => vec![],
+    };
+    let refs: Vec<&git2::Commit> = parents.iter().collect();
+    let commit = r.commit(None, &sig, &sig, &format!("{title}\n"), &tree, &refs)?;
+    let moved = match parent {
+        Some(p) => r.reference_matching(refname, commit, true, p, title),
+        None => r.reference(refname, commit, false, title),
+    };
+    match moved {
+        Ok(_) => Ok(Some(commit)),
+        Err(e) if matches!(e.code(), git2::ErrorCode::Modified | git2::ErrorCode::Exists | git2::ErrorCode::Locked) => Ok(None),
+        Err(e) => bail!("update {refname}: {e}"),
+    }
+}
+
+/// (commit, event) oldest first along first parents, stopping at the first commit that is
+/// not a journal event.
+pub(super) fn events(r: &Repository, refname: &str) -> Vec<(String, Value)> {
+    let mut out = vec![];
+    let mut at = tip(r, refname);
+    while let Some(oid) = at {
+        let Some(ev) = event(r, oid) else { break };
+        out.push((oid.to_string(), ev));
+        at = r.find_commit(oid).ok().and_then(|c| c.parent_id(0).ok());
+    }
+    out.reverse();
+    out
+}
