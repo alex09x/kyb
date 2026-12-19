@@ -148,7 +148,8 @@ section = f"""{begin}
 
 We keep a shared, searchable knowledge base about our own systems: which servers exist and what
 runs on them, how services are wired and who calls whom, deploys, ports, configs, and the
-decisions we made and why. It is stored in git with full version history, it is shared by every
+decisions we made and why, and the current state of the projects we work on (what is chosen
+and in force now). It is stored in git with full version history, it is shared by every
 agent on every machine, and it is reached through the `kyb` CLI.
 
 - **`kyb brief` when you start work — important, do not skip it.** One call shows the owner's
@@ -180,7 +181,9 @@ agent on every machine, and it is reached through the `kyb` CLI.
   services or deploys — `kyb query "..."` first. One phrasing is not a search; try a couple.
 - **Write back what you learn.** Found nothing, or only a thin entry while you now understand
   the architecture? Enrich the base: `kyb add --key <slug> --title "..." [--tags a,b]` with the
-  body on stdin. Updating is the same command with the same key.
+  body on stdin. Updating is the same command with the same key. A value changed or a change
+  was reverted → rewrite the entry to the value that holds now and keep the old one as a dated
+  history line.
 - **Entries are English, and so are queries.** The server refuses a write with a word in
   another script and names the word; a base written in two languages fragments and half of
   it goes silently missing.

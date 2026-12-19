@@ -84,6 +84,9 @@ What a new agent would otherwise rediscover by reading the whole repo and inspec
 - **Configuration** — meaningful env vars, config paths, credential **pointers** (never values).
 - **Decisions and rationale** — the *why* stops the next agent from redoing a settled argument.
 - **Gotchas** — non-obvious behaviour that cost time.
+- **Current state of the project you work on** — the choices in force right now: chosen tools,
+  libraries and models, parameter values, file paths, statuses of work items and plans. Write
+  them when they are decided and again whenever they change.
 
 Skip: what the code says plainly, one-off task logs, anything stale next week.
 
@@ -193,6 +196,11 @@ as `--base <sha>` (MCP: `base`): if another agent wrote the entry after you read
 is refused with 409, the newest sha and what changed, and nothing is written. Merge their change,
 then write again with the new sha. A fact that went stale but is useful as history → update it;
 `kyb rm` only for entries that were simply wrong.
+
+**Changes and reverts: state what holds now.** When a value changes, or a change is reverted,
+rewrite the entry so its body states the value in force now (`batch_size: 64`) and move the
+superseded value to a dated history line (`2026-07-01: was 256, reverted to 64`). Never leave
+`64 -> 256` without saying which one holds: a reader of the current version must not have to guess.
 
 ---
 
