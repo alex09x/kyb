@@ -480,6 +480,8 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb whoami                                        (who the server takes you for, and your role)
   kyb login                                         (token on stdin; kept in ~/.config/kyb/token, owner-only)
   kyb logout
+  kyb journal <command>                             (this repository's private session journal, local only:
+                                                    install, search, recent, show, why, digest, gc; kyb journal help)
 
 incident reports (key must start with inc-, e.g. inc-2026-07-22-orders-api-oom):
   kyb incident --template                       (print the body skeleton to fill in)
@@ -1624,6 +1626,14 @@ print(json.dumps(req))' "$key" "$how" "$sha")"
   logout)
     rm -f "$HOME/.config/kyb/token"
     echo "token forgotten"
+    ;;
+  journal)
+    # The journal is local: kyb-server runs it in this repository and no request reaches the server.
+    self="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+    server="$(dirname "$self")/kyb-server"
+    [ -x "$server" ] || server="$(command -v kyb-server || true)"
+    [ -n "$server" ] || die "kyb journal needs kyb-server next to kyb or on PATH"
+    exec "$server" journal "$@"
     ;;
   *)
     usage

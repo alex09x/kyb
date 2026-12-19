@@ -1,0 +1,150 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Redaction with planted secrets: synthetic values shaped like real credentials, none of
+//! them a real secret.
+
+use super::*;
+use serde_json::json;
+
+fn planted() -> Vec<(String, String)> {
+    // (text containing the secret, the part that must disappear)
+    let gh = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    let pat = format!("github_pat_11ABCDEFG0{}", "x".repeat(60));
+    let ant = format!("sk-ant-api03-{}", "Zz9".repeat(12));
+    let oai = format!("sk-proj-{}", "Q".repeat(40));
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLXZhbHVl".to_string();
+    vec![
+        (gh.clone(), gh),
+        (pat.clone(), pat),
+        (ant.clone(), ant),
+        (oai.clone(), oai),
+        ("AKIAABCDEFGHIJKLMNOP".into(), "AKIAABCDEFGHIJKLMNOP".into()),
+        ("xoxb-123456789012-abcdefABCDEF".into(), "xoxb-123456789012-abcdefABCDEF".into()),
+        (jwt.clone(), jwt),
+        ("Bearer abcDEF123456ghiJKL789".into(), "abcDEF123456ghiJKL789".into()),
+        ("password=hunter2-correct-horse".into(), "hunter2-correct-horse".into()),
+        ("OPENROUTER_API_KEY: or-v1-0123456789abcdef".into(), "or-v1-0123456789abcdef".into()),
+        ("postgres://app:S3cretPassw0rd@db.example.internal/orders".into(), "S3cretPassw0rd".into()),
+        (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----".into(),
+            "b3BlbnNzaC1rZXktdjEAAAAA".into(),
+        ),
+    ]
+}
+
+#[test]
+fn every_planted_secret_is_masked() {
+    for (text, secret) in planted() {
+        let (out, n) = redact(&format!("before {text} after"));
+        assert!(!out.contains(&secret), "{text} -> {out}");
+        assert!(out.contains(MASK) && n >= 1, "{text} -> {out}");
+    }
+}
+
+#[test]
+fn ordinary_text_is_left_alone() {
+    for text in [
+        "batch_size: 64",
+        "see src/api.rs:42",
+        "commit e376af0382c0",
+        "token budget is 24 keys",
+        "the password field is required",
+        "Bearer of bad news",
+    ] {
+        assert_eq!(redact(text), (text.to_string(), 0), "{text}");
+    }
+}
+
+#[test]
+fn a_quoted_value_with_spaces_is_masked_whole() {
+    for text in [r#"password="correct horse battery""#, "client_secret: 'a b, c; d'"] {
+        let (out, n) = redact(text);
+        assert_eq!(n, 1, "{text} -> {out}");
+        for word in ["horse", "battery", "b, c"] {
+            assert!(!out.contains(word), "{text} -> {out}");
+        }
+    }
+}
+
+#[test]
+fn an_unterminated_quote_is_masked_to_the_end_of_the_line() {
+    for text in [r#"password="hunter2-unclosed"#, r#"password="abc private-suffix"#, "token='x y z\nnext line"] {
+        let (out, n) = redact(text);
+        for word in ["hunter2", "private-suffix", "abc", "x y z"] {
+            assert!(!out.contains(word), "{text} -> {out}");
+        }
+        assert_eq!(n, 1, "{text} -> {out}");
+    }
+    assert!(redact("token='x y z\nnext line").0.contains("next line"));
+}
+
+#[test]
+fn json_keys_and_short_values_are_masked() {
+    for text in [r#"{"password": "hunter2"}"#, "{'api_key': 'abc'}", "password=abc12", r#""client_secret":42"#] {
+        let (out, n) = redact(text);
+        for word in ["hunter2", "abc", "42"] {
+            assert!(!out.contains(word), "{text} -> {out}");
+        }
+        assert_eq!(n, 1, "{text} -> {out}");
+    }
+}
+
+#[test]
+fn edge_values_are_masked_and_the_key_is_kept() {
+    assert_eq!(redact(r#"token="token"#).0, format!(r#"token="{MASK}"#));
+    assert!(!redact(r#"password="hunter2\"#).0.contains("hunter2"));
+    assert!(!redact(r#"password="a\\""#).0.contains(r"a\\"));
+    assert_eq!(redact(r#"password="a""#).0, format!(r#"password="{MASK}""#));
+}
+
+#[test]
+fn a_quoted_secret_with_the_other_quote_or_an_escape_inside_is_masked_whole() {
+    let gh = format!(r#"password="ghp_{} don't expose""#, "C".repeat(36));
+    for text in [gh.as_str(), r"secret='it\'s private'", r#"api_key="a\"b c""#] {
+        let (out, _) = redact(text);
+        for word in ["expose", "private", "b c", "don"] {
+            assert!(!out.contains(word), "{text} -> {out}");
+        }
+    }
+}
+
+#[test]
+fn a_secret_matched_by_two_patterns_is_masked_once() {
+    let gh = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    assert_eq!(redact(&format!("token={gh}")), (format!("token={MASK}"), 1));
+}
+
+#[test]
+fn nested_values_are_redacted() {
+    let mut v = json!({
+        "input": {"command": "curl -H 'Authorization: Bearer abcDEF123456ghiJKL789' x"},
+        "list": ["AKIAABCDEFGHIJKLMNOP"]
+    });
+    assert_eq!(redact_value(&mut v), 2);
+    let s = v.to_string();
+    assert!(!s.contains("abcDEF123456ghiJKL789") && !s.contains("AKIAABCDEFGHIJKLMNOP"), "{s}");
+}
+
+#[test]
+fn values_under_credential_keys_go_whole() {
+    let mut v = json!({
+        "headers": {"Authorization": "Basic dXNlcjpwYXNz"},
+        "password": {"value": "nested-secret"},
+        "tokens": ["t1-secret", "t2-secret"],
+        "note": "lock order matters"
+    });
+    redact_value(&mut v);
+    let s = v.to_string();
+    for secret in ["dXNlcjpwYXNz", "nested-secret", "t1-secret"] {
+        assert!(!s.contains(secret), "{s}");
+    }
+    assert!(s.contains("lock order matters"));
+}

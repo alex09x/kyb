@@ -1,0 +1,167 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Mask secrets in text before it reaches git. Git objects outlive refs, so redaction must
+//! happen before the write, never after. On by default; `KYB_JOURNAL_REDACT=0` turns it off.
+//!
+//! The patterns are the prototype's; Rust's regex has no look-around or back-references, so
+//! each quote character gets its own pattern and the exceptions are checked in code.
+
+use regex::{Captures, Regex};
+use serde_json::Value;
+use std::sync::OnceLock;
+
+pub const MASK: &str = "[redacted]";
+
+const KEY_NAME: &str =
+    r"[a-z0-9_\-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie)";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// mask the whole match, or only group `s` when the pattern has one
+    Plain,
+    /// a quoted value: skipped when it already is the mask
+    Quoted,
+    /// an unquoted value: skipped when it is the mask or an auth scheme word
+    Assignment,
+}
+
+struct Pat {
+    re: Regex,
+    kind: Kind,
+}
+
+fn key() -> String {
+    // (?P<pre>...) stands in for the prototype's look-behind: the key starts a word
+    format!(r#"(?i)(?P<pre>^|[^a-z0-9_])["']?{KEY_NAME}["']?\s*[=:]\s*"#)
+}
+
+fn patterns() -> &'static [Pat] {
+    static P: OnceLock<Vec<Pat>> = OnceLock::new();
+    P.get_or_init(|| {
+        let k = key();
+        let p = |re: &str, kind| Pat { re: Regex::new(re).expect("redaction pattern"), kind };
+        vec![
+            // a whole PEM block first: the line-based patterns would mask only its first line
+            p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", Kind::Plain),
+            // an HTTP Authorization header in text, any scheme
+            p(r#"(?i)\bauthorization["']?\s*[:=]\s*["']?(?:basic|bearer|token|digest|negotiate)\s+(?P<s>[^\s"']+)"#, Kind::Plain),
+            // key = "value" masked whole, spaces and punctuation included
+            p(&format!(r#"{k}"(?P<s>(?:\\.|[^"\\\n])+)""#), Kind::Quoted),
+            p(&format!(r#"{k}'(?P<s>(?:\\.|[^'\\\n])+)'"#), Kind::Quoted),
+            // an opening quote that never closes on its line: mask through the end of the line
+            p(&format!(r#"(?m){k}"(?P<s>(?:\\.|[^"\\\n]|\\$)+)$"#), Kind::Quoted),
+            p(&format!(r#"(?m){k}'(?P<s>(?:\\.|[^'\\\n]|\\$)+)$"#), Kind::Quoted),
+            p(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b", Kind::Plain),
+            p(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}\b", Kind::Plain),
+            p(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", Kind::Plain),
+            p(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b", Kind::Plain),
+            p(r"\bAIza[0-9A-Za-z_\-]{35}\b", Kind::Plain),
+            p(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b", Kind::Plain),
+            p(r"(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/\-]{16,}=*)", Kind::Plain),
+            p(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<s>[^\s/@]+)@", Kind::Plain),
+            // key = value without quotes, any length
+            p(&format!(r#"{k}(?P<s>[^\s"'`,;}}\]]+)"#), Kind::Assignment),
+        ]
+    })
+}
+
+fn sensitive_key() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(&format!(r"(?i)^{KEY_NAME}s?$")).expect("key pattern"))
+}
+
+/// Whether the journal masks secrets (default) or stores text as it is.
+pub fn enabled() -> bool {
+    std::env::var("KYB_JOURNAL_REDACT").map(|v| v != "0").unwrap_or(true)
+}
+
+fn skip_assignment(text: &str, s_start: usize) -> bool {
+    let rest = &text[s_start..];
+    if rest.starts_with(MASK) {
+        return true;
+    }
+    let lower = rest.to_ascii_lowercase();
+    ["basic", "bearer", "token", "digest", "negotiate"]
+        .iter()
+        .any(|w| lower.starts_with(w) && rest[w.len()..].chars().next().is_some_and(char::is_whitespace))
+}
+
+/// (masked text, number of masked spans)
+pub fn redact(text: &str) -> (String, usize) {
+    let mut out = text.to_string();
+    let mut count = 0;
+    for pat in patterns() {
+        let current = out.clone();
+        let replaced = pat.re.replace_all(&current, |c: &Captures| {
+            let whole = c.get(0).expect("match");
+            let s = c.name("s");
+            if let Some(s) = s {
+                let keep = match pat.kind {
+                    Kind::Quoted => s.as_str() == MASK,
+                    Kind::Assignment => skip_assignment(&current, s.start()),
+                    Kind::Plain => false,
+                };
+                if keep {
+                    return whole.as_str().to_string();
+                }
+                count += 1;
+                let a = s.start() - whole.start();
+                let b = s.end() - whole.start();
+                return format!("{}{MASK}{}", &whole.as_str()[..a], &whole.as_str()[b..]);
+            }
+            count += 1;
+            // keep the character the key pattern consumed in front of the match
+            match c.name("pre") {
+                Some(pre) => format!("{}{MASK}", pre.as_str()),
+                None => MASK.to_string(),
+            }
+        });
+        out = replaced.into_owned();
+    }
+    (out, count)
+}
+
+/// Redact every string inside a JSON value; a value under a credential-like key is masked
+/// whole whatever it looks like. Returns the number of masked spans.
+pub fn redact_value(v: &mut Value) -> usize {
+    match v {
+        Value::String(s) => {
+            let (t, n) = redact(s);
+            *s = t;
+            n
+        }
+        Value::Array(a) => a.iter_mut().map(redact_value).sum(),
+        Value::Object(m) => {
+            let mut n = 0;
+            for (k, x) in m.iter_mut() {
+                let empty = match &*x {
+                    Value::Null | Value::Bool(_) => true,
+                    Value::String(s) => s.is_empty(),
+                    Value::Array(a) => a.is_empty(),
+                    Value::Object(o) => o.is_empty(),
+                    Value::Number(_) => false,
+                };
+                if !empty && sensitive_key().is_match(k) {
+                    *x = Value::from(MASK);
+                    n += 1;
+                } else {
+                    n += redact_value(x);
+                }
+            }
+            n
+        }
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+#[path = "redact_tests.rs"]
+mod tests;

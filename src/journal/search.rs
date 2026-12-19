@@ -1,0 +1,192 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Hybrid search over the chunks, as the KYB server does it: the lexical (BM25) and the
+//! vector rankings fused by reciprocal rank (k=5, vector weight 0.8), each side taking BUDGET
+//! events. A chunk hit stands for its event; the chunk's offset tells the reader where in a
+//! long event the match is. Equal scores put the newer event first, so a later value outranks
+//! the one it replaced.
+
+use super::index::{dot_q, parse_query, quantize, Query};
+use crate::embed::Embedder;
+use anyhow::Result;
+use rusqlite::{params_from_iter, Connection};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+const BUDGET: usize = 24;
+const RRF_K: f32 = 5.0;
+const W_SEM: f32 = 0.8;
+const EMBED_BATCH: usize = 32;
+
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub rowid: i64,
+    pub commit: String,
+    pub session: String,
+    pub seq: i64,
+    pub kind: String,
+    pub agent: String,
+    pub at: i64,
+    pub files: String,
+    /// byte offset of the matched chunk in the event's text
+    pub focus: usize,
+    pub text: String,
+}
+
+/// The embedding model, when one is installed: KYB_JOURNAL_MODEL, KYB_MODEL, or the
+/// default ~/.local/share/kyb/model. Without it search is lexical only.
+pub fn model_dir() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local/share/kyb/model"));
+    [std::env::var("KYB_JOURNAL_MODEL").ok().map(PathBuf::from), std::env::var("KYB_MODEL").ok().map(PathBuf::from), home]
+        .into_iter()
+        .flatten()
+        .find(|d| d.join("model.onnx").is_file() && d.join("tokenizer.json").is_file())
+}
+
+pub fn load_embedder() -> Option<(Embedder, String)> {
+    let dir = model_dir()?;
+    let meta = std::fs::metadata(dir.join("model.onnx")).ok()?;
+    let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    // which model and recipe made a stored vector: a change throws the old vectors out
+    let stamp = format!("{}|{}|{mtime}|cls|512|int8|chunk", dir.display(), meta.len());
+    Embedder::load(&dir).ok().map(|e| (e, stamp))
+}
+
+const HIT_SQL: &str = "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, c.start";
+
+fn hit_of(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
+    Ok(Hit {
+        rowid: r.get(0)?,
+        commit: r.get(1)?,
+        session: r.get(2)?,
+        seq: r.get(3)?,
+        kind: r.get(4)?,
+        agent: r.get(5)?,
+        at: r.get(6)?,
+        files: r.get(7)?,
+        text: r.get(8)?,
+        focus: r.get::<_, i64>(9)? as usize,
+    })
+}
+
+/// The first chunk of each event, in rank order, up to `n` events.
+fn dedupe(hits: Vec<Hit>, n: usize) -> Vec<Hit> {
+    let mut seen = std::collections::HashSet::new();
+    hits.into_iter().filter(|h| seen.insert(h.rowid)).take(n).collect()
+}
+
+fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<Hit>> {
+    let (filters, mut args) = q.filters();
+    let sql = format!(
+        "{HIT_SQL} FROM chunks_fts f JOIN chunks c ON c.id = f.rowid JOIN events e ON e.rowid = c.event
+         WHERE chunks_fts MATCH ?{filters} ORDER BY bm25(chunks_fts) LIMIT ?"
+    );
+    args.insert(0, rusqlite::types::Value::Text(fts.to_string()));
+    args.push(rusqlite::types::Value::Integer((n * 4) as i64));
+    let mut st = db.prepare(&sql)?;
+    let rows = st.query_map(params_from_iter(args), hit_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(dedupe(rows, n))
+}
+
+/// Embed the chunks of warm events that have no vector yet. The model runs outside any
+/// transaction and each batch is written in its own, so hooks never wait behind it.
+pub fn ensure_vectors(db: &Connection, emb: &mut Embedder, stamp: &str) -> Result<()> {
+    let old: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
+    if old.as_deref() != Some(stamp) {
+        db.execute("DELETE FROM vectors", [])?;
+        db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding', ?1)", [stamp])?;
+    }
+    let missing: Vec<(i64, String)> = {
+        let mut st = db.prepare(
+            "SELECT c.id, e.text, c.start, c.end FROM chunks c JOIN events e ON e.rowid = c.event
+             LEFT JOIN vectors v ON v.chunk = c.id WHERE v.chunk IS NULL AND e.cold = 0 AND e.text != ''",
+        )?;
+        let rows = st.query_map([], |r| {
+            let text: String = r.get(1)?;
+            let (s, e) = (r.get::<_, i64>(2)? as usize, r.get::<_, i64>(3)? as usize);
+            Ok((r.get(0)?, text.get(s..e).unwrap_or("").to_string()))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for part in missing.chunks(EMBED_BATCH) {
+        let texts: Vec<String> = part.iter().map(|(_, t)| t.clone()).collect();
+        let vecs = emb.embed_passages(&texts)?;
+        let tx = db.unchecked_transaction()?;
+        for ((id, _), v) in part.iter().zip(vecs) {
+            // only while the chunk still exists (a concurrent rebuild may have renumbered it)
+            tx.execute(
+                "INSERT OR REPLACE INTO vectors(chunk, vec) SELECT id, ?2 FROM chunks WHERE id = ?1",
+                rusqlite::params![id, quantize(&v)],
+            )?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn semantic(db: &Connection, q: &Query, emb: &mut Embedder, text: &str, n: usize) -> Result<Vec<Hit>> {
+    let query = emb.embed_query(text)?;
+    let (filters, args) = q.filters();
+    let sql = format!(
+        "{HIT_SQL}, v.vec FROM chunks c JOIN events e ON e.rowid = c.event JOIN vectors v ON v.chunk = c.id
+         WHERE 1 = 1{filters}"
+    );
+    let mut st = db.prepare(&sql)?;
+    let mut scored: Vec<(f32, Hit)> = st
+        .query_map(params_from_iter(args), |r| {
+            let vec: Vec<u8> = r.get(10)?;
+            Ok((dot_q(&query, &vec), hit_of(r)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(dedupe(scored.into_iter().map(|(_, h)| h).collect(), n))
+}
+
+fn latest(db: &Connection, q: &Query, n: usize) -> Result<Vec<Hit>> {
+    let (filters, mut args) = q.filters();
+    let sql = format!(
+        "{HIT_SQL} FROM events e JOIN chunks c ON c.event = e.rowid AND c.start = 0 WHERE 1 = 1{filters}
+         ORDER BY e.at DESC, e.seq DESC LIMIT ?"
+    );
+    args.push(rusqlite::types::Value::Integer(n as i64));
+    let mut st = db.prepare(&sql)?;
+    let rows = st.query_map(params_from_iter(args), hit_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Events matching `q`, best first. With no free words: the newest events passing the filters.
+pub fn search(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Embedder, &str)>) -> Result<Vec<Hit>> {
+    let now = chrono::Utc::now().timestamp();
+    let query = parse_query(q, now);
+    let Some(fts) = query.fts() else {
+        return latest(db, &query, limit);
+    };
+    let Some((emb, stamp)) = emb else {
+        return lexical(db, &query, &fts, limit);
+    };
+    let lex = lexical(db, &query, &fts, BUDGET)?;
+    ensure_vectors(db, emb, stamp)?;
+    let words = query.words.join(" ").replace('"', "");
+    let sem = semantic(db, &query, emb, &words, BUDGET)?;
+    let mut score: HashMap<i64, f32> = HashMap::new();
+    let mut by_id: HashMap<i64, Hit> = HashMap::new();
+    for (i, h) in lex.into_iter().enumerate() {
+        *score.entry(h.rowid).or_default() += (1.0 - W_SEM) / (RRF_K + i as f32 + 1.0);
+        by_id.insert(h.rowid, h);
+    }
+    for (i, h) in sem.into_iter().enumerate() {
+        *score.entry(h.rowid).or_default() += W_SEM / (RRF_K + i as f32 + 1.0);
+        by_id.entry(h.rowid).or_insert(h);
+    }
+    let mut ids: Vec<i64> = score.keys().copied().collect();
+    ids.sort_by(|a, b| score[b].partial_cmp(&score[a]).unwrap_or(std::cmp::Ordering::Equal).then(by_id[b].at.cmp(&by_id[a].at)));
+    Ok(ids.into_iter().take(limit).filter_map(|id| by_id.remove(&id)).collect())
+}

@@ -1,0 +1,191 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Turn agent hook payloads into journal events. Claude Code, Codex and Qwen Code send the
+//! same three hooks with the same fields: UserPromptSubmit (`prompt`), PostToolUse
+//! (`tool_name`, `tool_input`, `tool_response`) and Stop (`last_assistant_message`, or the
+//! transcript at `transcript_path`). Every string is redacted before it is written, and only
+//! then clipped: clipping first could cut a secret's end marker and leave its body behind.
+
+use super::git::Repo;
+use super::{index, redact};
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// File-changing tools of the three agents.
+const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "ApplyPatch", "edit", "write_file", "replace"];
+const INPUT_LIMIT: usize = 2000;
+
+/// Tool output kept per event. Search cuts a window around the match, so a long output no
+/// longer floods a result; 20000 measured better than 2000 on the MemROI corpus.
+pub fn tool_output_limit() -> usize {
+    std::env::var("KYB_JOURNAL_TOOL_CHARS").ok().and_then(|v| v.parse().ok()).unwrap_or(20000)
+}
+
+pub fn clip(v: &Value, limit: usize) -> String {
+    let s = match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    match s.char_indices().nth(limit) {
+        None => s,
+        Some((i, _)) => format!("{}… [{} more chars]", &s[..i], s.chars().count() - limit),
+    }
+}
+
+fn is_prompt(m: &Value) -> bool {
+    match &m["content"] {
+        Value::String(_) => true,
+        Value::Array(parts) => {
+            parts.iter().any(|p| matches!(p["type"].as_str(), Some("text" | "image"))) && !parts.iter().any(|p| p["type"] == "tool_result")
+        }
+        _ => false,
+    }
+}
+
+/// The assistant's text since the last user prompt, from a Claude Code transcript.
+pub fn last_reply(transcript: Option<&str>) -> String {
+    let Some(text) = transcript.and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return String::new();
+    };
+    let mut texts: Vec<String> = vec![];
+    for line in text.lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        let m = &d["message"];
+        if m["role"] == "user" && is_prompt(m) {
+            texts.clear();
+        } else if m["role"] == "assistant" {
+            if let Some(parts) = m["content"].as_array() {
+                texts.extend(parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).map(String::from));
+            }
+        }
+    }
+    texts.into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// A path inside the repository as a path from its root; other paths as given.
+pub fn rel(repo: &Repo, f: &str) -> String {
+    let p = Path::new(f);
+    if p.is_absolute() {
+        let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
+        let rp = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if let Ok(r) = rp.strip_prefix(&top) {
+            return r.to_string_lossy().to_string();
+        }
+    }
+    f.to_string()
+}
+
+/// Files a tool call wrote: the usual path keys, and the headers of a Codex patch.
+fn files_of_call(repo: &Repo, input: &Value) -> Vec<String> {
+    let mut out: Vec<String> =
+        ["file_path", "notebook_path", "path"].iter().filter_map(|k| input[*k].as_str()).map(|f| rel(repo, f)).collect();
+    let patch = input["patch"].as_str().or(input["input"].as_str()).or(input.as_str()).unwrap_or("");
+    for line in patch.lines() {
+        for head in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
+            if let Some(f) = line.strip_prefix(head) {
+                out.push(rel(repo, f.trim()));
+            }
+        }
+    }
+    out.dedup();
+    out
+}
+
+fn reply_of(payload: &Value) -> String {
+    for k in ["last_assistant_message", "message"] {
+        if let Some(s) = payload[k].as_str().filter(|s| !s.trim().is_empty()) {
+            return s.to_string();
+        }
+    }
+    last_reply(payload["transcript_path"].as_str())
+}
+
+/// Write one event for a hook payload; returns the event commit, or None for other hooks.
+pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>> {
+    let cwd = payload["cwd"].as_str().unwrap_or(".");
+    let repo = Repo::find(Path::new(cwd))?;
+    let session = match &payload["session_id"] {
+        Value::String(s) if !s.is_empty() => s.clone(),
+        Value::Null => "unknown".into(),
+        other => other.to_string(),
+    };
+    let (kind, mut data) = match hook {
+        "UserPromptSubmit" => ("prompt", json!({"prompt": payload["prompt"].as_str().unwrap_or("")})),
+        "PostToolUse" => {
+            let tool = payload["tool_name"].as_str().unwrap_or("").to_string();
+            let input = payload["tool_input"].clone();
+            let command = match &input["command"] {
+                Value::Null => Value::Null,
+                Value::String(s) => Value::from(s.as_str()),
+                Value::Array(a) => Value::from(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+                other => Value::from(other.to_string()),
+            };
+            let kind = if EDIT_TOOLS.contains(&tool.as_str()) { "edit" } else { "tool" };
+            let files = files_of_call(&repo, &input);
+            (
+                kind,
+                json!({"tool": tool, "tool_use_id": payload["tool_use_id"], "files": files,
+                          "command": command, "input": input, "output": payload["tool_response"]}),
+            )
+        }
+        "Stop" => ("reply", json!({"reply": reply_of(payload)})),
+        _ => return Ok(None),
+    };
+    let (head, branch) = repo.head();
+    let mut branch = Value::from(branch);
+    let mut masked = 0;
+    if redact::enabled() {
+        masked += redact::redact_value(&mut data);
+        masked += redact::redact_value(&mut branch);
+    }
+    if kind != "prompt" && kind != "reply" {
+        data["input"] = Value::from(clip(&data["input"], INPUT_LIMIT));
+        data["output"] = Value::from(clip(&data["output"], tool_output_limit()));
+    }
+    let mut ev = json!({"v": 1, "type": kind, "session": session, "seq": 0, "agent": agent,
+                        "at": chrono::Utc::now().timestamp(), "head": head, "branch": branch,
+                        "worktree": repo.worktree_id(), "data": data, "redacted": masked});
+    let commit = repo.append(&session, &mut ev)?;
+    let db = index::connect(&repo)?;
+    index::add(&db, &commit, &ev)?;
+    Ok(Some(commit))
+}
+
+/// Write an event from outside a hook (`kyb-server journal import`): a JSON line with
+/// session, type, at, agent and data. Redacted and clipped like a hook's.
+pub fn import(repo: &Repo, line: &Value) -> Result<String> {
+    let session = line["session"].as_str().unwrap_or("import").to_string();
+    let kind = line["type"].as_str().unwrap_or("tool").to_string();
+    if !["prompt", "reply", "tool", "edit", "commit"].contains(&kind.as_str()) {
+        anyhow::bail!("unknown event type {kind}");
+    }
+    let mut data = line["data"].clone();
+    let (head, branch) = repo.head();
+    let mut branch = Value::from(branch);
+    let mut masked = 0;
+    if redact::enabled() {
+        masked += redact::redact_value(&mut data);
+        masked += redact::redact_value(&mut branch);
+    }
+    if kind == "tool" || kind == "edit" {
+        data["input"] = Value::from(clip(&data["input"], INPUT_LIMIT));
+        data["output"] = Value::from(clip(&data["output"], tool_output_limit()));
+    }
+    let at = line["at"].as_i64().unwrap_or_else(|| chrono::Utc::now().timestamp());
+    let mut ev = json!({"v": 1, "type": kind, "session": session, "seq": 0,
+                        "agent": line["agent"].as_str().unwrap_or("import"), "at": at, "head": head,
+                        "branch": branch, "worktree": repo.worktree_id(), "data": data, "redacted": masked});
+    let commit = repo.append(&session, &mut ev)?;
+    index::add(&index::connect(repo)?, &commit, &ev)?;
+    Ok(commit)
+}

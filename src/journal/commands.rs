@@ -1,0 +1,166 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Read commands shared by the CLI and the MCP server; every one returns plain JSON.
+
+use super::capture::clip;
+use super::git::Repo;
+use super::index::files_of;
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+
+const SHOW_CHARS: usize = 40000;
+const DIGEST_ERRORS: usize = 8;
+
+pub fn when(t: i64) -> String {
+    chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+fn strings(db: &Connection, sql: &str, session: &str) -> Result<Vec<String>> {
+    let mut st = db.prepare(sql)?;
+    let rows = st.query_map([session], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn edited(db: &Connection, session: &str) -> Result<Vec<String>> {
+    let mut files: Vec<String> =
+        strings(db, "SELECT files FROM events WHERE session = ?1 AND type = 'edit'", session)?.iter().flat_map(|f| files_of(f)).collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// The latest sessions: first prompt, files edited, commits made.
+pub fn recent(db: &Connection, limit: usize) -> Result<Vec<Value>> {
+    let sessions: Vec<(String, i64, i64, i64)> = {
+        let mut st =
+            db.prepare("SELECT session, MIN(at), MAX(at), COUNT(*) FROM events GROUP BY session ORDER BY MAX(at) DESC LIMIT ?1")?;
+        let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut out = vec![];
+    for (session, from, to, n) in sessions {
+        let first = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'prompt' ORDER BY seq LIMIT 1", &session)?;
+        let commits = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'commit' ORDER BY seq", &session)?;
+        let mut files = edited(db, &session)?;
+        files.truncate(30);
+        out.push(json!({"session": session, "from": when(from), "to": when(to), "events": n,
+                        "first_prompt": first.first().map(|p| clip(&Value::from(p.as_str()), 300)).unwrap_or_default(),
+                        "commits": commits, "files_edited": files}));
+    }
+    Ok(out)
+}
+
+/// Events of one session in order, optionally a range of event numbers. The answer stops
+/// before SHOW_CHARS and says where, so a long session is read in ranges.
+pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>) -> Vec<Value> {
+    let mut out = vec![];
+    let mut used = 0;
+    for (sha, ev) in repo.events(&Repo::ref_for(session)) {
+        let seq = ev["seq"].as_i64().unwrap_or(0);
+        if seq < start || end.is_some_and(|e| seq > e) {
+            continue;
+        }
+        let item = json!({"seq": seq, "type": ev["type"], "agent": ev["agent"], "at": when(ev["at"].as_i64().unwrap_or(0)),
+                          "event": &sha[..12.min(sha.len())], "data": ev["data"]});
+        let size = item.to_string().len();
+        if used + size > SHOW_CHARS && !out.is_empty() {
+            out.push(json!({"truncated": true, "next_start": seq}));
+            break;
+        }
+        used += size;
+        out.push(item);
+    }
+    out
+}
+
+/// A path given relative to the caller's directory, as a path from the repository root.
+pub fn repo_path(repo: &Repo, path: &str, cwd: &std::path::Path) -> String {
+    let p = cwd.join(path);
+    let p = p.canonicalize().unwrap_or(p);
+    let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
+    p.strip_prefix(&top).map(|r| r.to_string_lossy().to_string()).unwrap_or_else(|_| path.to_string())
+}
+
+/// Line -> commit (git blame) -> note -> the session events that produced it.
+pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
+    let blame = repo.git(&["blame", "-L", &format!("{line},{line}"), "--porcelain", "--", path]);
+    let Some(commit) = blame.split_whitespace().next() else {
+        return json!({"error": format!("cannot blame {path}:{line}")});
+    };
+    let mut out = json!({"file": path, "line": line, "commit": commit,
+                         "subject": repo.git(&["log", "-1", "--format=%s", commit]).trim(), "session": null});
+    let note = repo.read_note(commit);
+    if note.is_empty() {
+        return out;
+    }
+    let n: Value = serde_json::from_str(&note).unwrap_or(Value::Null);
+    let (Some(session), Some(first), Some(last)) = (n["session"].as_str(), n["events"][0].as_i64(), n["events"][1].as_i64()) else {
+        out["note"] = Value::from(note);
+        return out;
+    };
+    out["session"] = Value::from(session);
+    let evs = show(repo, session, first, Some(last));
+    out["prompts"] = evs.iter().filter(|e| e["type"] == "prompt").map(|e| Value::from(clip(&e["data"]["prompt"], 500))).collect();
+    out["edits"] = evs
+        .iter()
+        .filter(|e| e["type"] == "edit" && e["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path)))
+        .map(|e| json!({"seq": e["seq"], "tool": e["data"]["tool"], "files": e["data"]["files"]}))
+        .collect();
+    out
+}
+
+fn error_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            ["error", "failed", "panic", "traceback", "exception"].iter().any(|w| low.contains(w))
+        })
+        .map(|l| clip(&Value::from(l.trim()), 200))
+        .take(3)
+        .collect()
+}
+
+/// What a session did, condensed for the step from this checkout's journal to the shared base:
+/// its requests, final reply, commits, files and the errors it ran into. The agent decides
+/// what of it is a verified fact worth keeping; the journal never writes to KYB itself.
+pub fn digest(db: &Connection, session: &str) -> Result<Value> {
+    let span: (Option<i64>, Option<i64>, i64) =
+        db.query_row("SELECT MIN(at), MAX(at), COUNT(*) FROM events WHERE session = ?1", [session], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+    if span.2 == 0 {
+        return Ok(json!({"error": format!("no session {session}")}));
+    }
+    let prompts: Vec<String> = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'prompt' ORDER BY seq", session)?
+        .iter()
+        .map(|p| clip(&Value::from(p.as_str()), 500))
+        .collect();
+    let reply = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'reply' ORDER BY seq DESC LIMIT 1", session)?;
+    let commits = strings(db, "SELECT text FROM events WHERE session = ?1 AND type = 'commit' ORDER BY seq", session)?;
+    let mut errors = vec![];
+    let mut st = db.prepare("SELECT seq, text FROM events WHERE session = ?1 AND type IN ('tool', 'edit') ORDER BY seq")?;
+    for row in st.query_map(params![session], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (seq, text) = row?;
+        let lines = error_lines(&text);
+        if !lines.is_empty() && errors.len() < DIGEST_ERRORS {
+            errors.push(json!({"seq": seq, "lines": lines}));
+        }
+    }
+    Ok(json!({
+        "session": session, "from": when(span.0.unwrap_or(0)), "to": when(span.1.unwrap_or(0)), "events": span.2,
+        "requests": prompts, "final_reply": reply.first().map(|r| clip(&Value::from(r.as_str()), 2000)).unwrap_or_default(),
+        "commits": commits, "files_edited": edited(db, session)?, "errors_seen": errors,
+        "keep": "Facts worth keeping beyond this checkout go to KYB once verified: `kyb add` for what \
+                 holds about a system (value now, old value as a dated history line), `kyb confident learn` \
+                 for what the owner taught, `kyb incident` for what broke. Never copy secrets."
+    }))
+}

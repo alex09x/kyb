@@ -1,0 +1,122 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! git post-commit: tie HEAD to the session that made it, or leave it unlinked. The session
+//! must have worked in this same checkout recently, have events since its last linked commit,
+//! and have edited at least one of the files this commit changes.
+
+use super::git::Repo;
+use super::{index, redact};
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+const LINK_WINDOW_S: i64 = 6 * 3600;
+
+fn commit_event(repo: &Repo, session: &str, head: &str, branch: &str, changed: &BTreeSet<String>, first: i64, last: i64) -> Value {
+    let summary = repo.git(&["log", "-1", "--format=%s", head]).trim().to_string();
+    let mut data = json!({"commit": head, "files": changed, "events": [first, last], "summary": summary});
+    let mut br = Value::from(branch);
+    let mut masked = 0;
+    if redact::enabled() {
+        masked += redact::redact_value(&mut data);
+        masked += redact::redact_value(&mut br);
+    }
+    json!({"v": 1, "type": "commit", "session": session, "seq": 0, "agent": "git",
+           "at": chrono::Utc::now().timestamp(), "head": head, "branch": br,
+           "worktree": repo.worktree_id(), "data": data, "redacted": masked})
+}
+
+fn write(repo: &Repo, db: &Connection, session: &str, mut ev: Value) -> Result<String> {
+    let commit = repo.append(session, &mut ev)?;
+    index::add(db, &commit, &ev)?;
+    Ok(commit)
+}
+
+/// A note written before a crash kept its commit event from being written: finish it once.
+fn recover(repo: &Repo, db: &Connection, head: &str, branch: &str, changed: &BTreeSet<String>, note: &str) -> Result<Option<String>> {
+    let Ok(n) = serde_json::from_str::<Value>(note) else { return Ok(None) };
+    let (Some(session), Some(first), Some(last)) = (n["session"].as_str(), n["events"][0].as_i64(), n["events"][1].as_i64()) else {
+        return Ok(None);
+    };
+    let done: Option<i64> = db
+        .query_row("SELECT 1 FROM events WHERE session = ?1 AND type = 'commit' AND head = ?2", params![session, head], |r| r.get(0))
+        .ok();
+    if done.is_some() {
+        return Ok(None);
+    }
+    let ev = commit_event(repo, session, head, branch, changed, first, last);
+    write(repo, db, session, ev).map(Some)
+}
+
+pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
+    let (head, branch) = repo.head();
+    if head.is_empty() {
+        return Ok(None);
+    }
+    // -z: paths with spaces, tabs or non-ASCII characters come through unquoted
+    let changed: BTreeSet<String> = repo
+        .git(&["diff-tree", "-z", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", &head])
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if changed.is_empty() {
+        return Ok(None); // an empty commit is attributed to nobody
+    }
+    let db = index::connect(repo)?;
+    let existing = repo.read_note(&head);
+    if !existing.is_empty() {
+        // already attributed: never overwrite, but finish a link whose commit event is missing
+        return recover(repo, &db, &head, &branch, &changed, &existing);
+    }
+    let since_at = chrono::Utc::now().timestamp() - LINK_WINDOW_S;
+    let candidates: Vec<String> = {
+        let mut st = db.prepare(
+            "SELECT session FROM events WHERE worktree = ?1 AND type != 'commit' AND at >= ?2
+             GROUP BY session ORDER BY MAX(at) DESC",
+        )?;
+        let rows = st.query_map(params![repo.worktree_id(), since_at], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for session in candidates {
+        // the last commit this session is linked to, by its note (a failed note leaves no link)
+        let mut since = 0;
+        {
+            let mut st = db.prepare("SELECT seq, head FROM events WHERE session = ?1 AND type = 'commit' ORDER BY seq DESC")?;
+            let rows: Vec<(i64, Option<String>)> =
+                st.query_map([&session], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            for (seq, h) in rows {
+                if h.is_some_and(|h| !repo.read_note(&h).is_empty()) {
+                    since = seq;
+                    break;
+                }
+            }
+        }
+        let rows: Vec<(i64, String, String)> = {
+            let mut st = db.prepare("SELECT seq, type, files FROM events WHERE session = ?1 AND seq > ?2 AND type != 'commit'")?;
+            let r = st.query_map(params![session, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            r.collect::<rusqlite::Result<_>>()?
+        };
+        let edited: BTreeSet<String> = rows.iter().filter(|r| r.1 == "edit").flat_map(|r| index::files_of(&r.2)).collect();
+        if rows.is_empty() || edited.is_disjoint(&changed) {
+            continue; // only a session that edited one of this commit's files can claim it
+        }
+        let first = rows.iter().map(|r| r.0).min().unwrap_or(0);
+        let last = rows.iter().map(|r| r.0).max().unwrap_or(0);
+        // the note first: if it fails, no commit event marks these events as linked
+        let note = json!({"kyb_journal": 1, "session": session, "events": [first, last]}).to_string();
+        repo.note(&head, &note, false)?;
+        let ev = commit_event(repo, &session, &head, &branch, &changed, first, last);
+        return write(repo, &db, &session, ev).map(Some);
+    }
+    Ok(None)
+}

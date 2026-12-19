@@ -1,0 +1,163 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Install into one project only:
+//! - agent hooks: Claude Code in `.claude/settings.local.json`, Codex in `.codex/hooks.json`,
+//!   Qwen Code in `.qwen/settings.json` (merged, never replaced; kept out of git through
+//!   `.git/info/exclude`; a file git already tracks is left alone and that agent skipped);
+//! - git hooks post-commit (link the commit) and pre-push (refuse journal refs).
+//!
+//! An existing git hook is never overwritten: install is refused with a message instead, and
+//! the push guard goes in before any capture is enabled.
+
+use super::git::Repo;
+use anyhow::{bail, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const MARK: &str = "# kyb-journal hook";
+const EVENTS: &[&str] = &["UserPromptSubmit", "PostToolUse", "Stop"];
+
+const PRE_PUSH: &str = r#"#!/bin/sh
+# kyb-journal hook: refuse to push the local session journal or its notes, by name and by content
+# (journal events and notes commits are all authored by kyb-journal@localhost)
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$local_ref $remote_ref" in
+    *refs/kyb/*|*refs/notes/kyb*)
+      echo "kyb-journal: refusing to push $local_ref -> $remote_ref (the session journal stays local)" >&2
+      exit 1 ;;
+  esac
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  if [ -n "$(git rev-list -n1 --author='<kyb-journal@localhost>' "$local_sha" --not --remotes 2>/dev/null)" ]; then
+    echo "kyb-journal: refusing to push $local_ref -> $remote_ref: it carries session journal commits" >&2
+    exit 1
+  fi
+done
+exit 0
+"#;
+
+pub fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+fn hooks_dir(repo: &Repo) -> Result<PathBuf> {
+    if !repo.git(&["config", "--get", "core.hooksPath"]).trim().is_empty() {
+        bail!("core.hooksPath is set (a hook manager such as Husky); install the journal hooks there by hand");
+    }
+    let p = PathBuf::from(repo.git(&["rev-parse", "--git-path", "hooks"]).trim());
+    Ok(if p.is_absolute() { p } else { repo.top.join(p) })
+}
+
+fn ours(p: &Path) -> bool {
+    std::fs::read_to_string(p).map(|t| t.contains(MARK)).unwrap_or(false)
+}
+
+fn write_hook(dir: &Path, name: &str, body: &str) -> Result<String> {
+    std::fs::create_dir_all(dir)?;
+    let p = dir.join(name);
+    std::fs::write(&p, body)?;
+    super::git::set_mode(&p, 0o755)?;
+    Ok(format!("installed {}", p.display()))
+}
+
+/// The agents whose home configuration exists on this machine.
+pub fn default_agents() -> Vec<String> {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    [("claude", ".claude"), ("codex", ".codex"), ("qwen", ".qwen")]
+        .iter()
+        .filter(|(_, d)| home.join(d).is_dir())
+        .map(|(a, _)| a.to_string())
+        .collect()
+}
+
+fn agent_file(agent: &str) -> Option<&'static str> {
+    match agent {
+        "claude" => Some(".claude/settings.local.json"),
+        "codex" => Some(".codex/hooks.json"),
+        "qwen" => Some(".qwen/settings.json"),
+        _ => None,
+    }
+}
+
+/// Merge the three journal hooks into one agent's project file (Claude's hook format, which
+/// Codex and Qwen Code share).
+fn agent_hooks(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
+    let Some(rel) = agent_file(agent) else { bail!("unknown agent {agent} (claude, codex, qwen)") };
+    if repo.git(&["ls-files", "--", rel]).trim() == rel {
+        return Ok(format!("skipped {agent}: {rel} is tracked by git and the journal's local hooks would be committed with it"));
+    }
+    let mut notes = vec![];
+    // check-ignore prints the path when it is ignored, nothing when it is not
+    if repo.git(&["check-ignore", "--", rel]).trim().is_empty() && !excluded(repo, rel) {
+        let exclude = repo.common.join("info").join("exclude");
+        std::fs::create_dir_all(exclude.parent().expect("info dir"))?;
+        let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+        text.push_str(&format!("\n# kyb-journal: local {agent} hooks for this checkout\n/{rel}\n"));
+        std::fs::write(&exclude, text)?;
+        notes.push(format!("added /{rel} to {}", exclude.display()));
+    }
+    let path = repo.top.join(rel);
+    std::fs::create_dir_all(path.parent().expect("agent dir"))?;
+    let mut cfg: Value = match std::fs::read_to_string(&path) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| anyhow::anyhow!("{rel} is not valid JSON: {e}"))?,
+        Err(_) => json!({}),
+    };
+    if !cfg.is_object() {
+        bail!("{rel} is not a JSON object");
+    }
+    for ev in EVENTS {
+        let cmd = format!("{} journal hook {agent} {ev}", quote(exe));
+        let list = cfg["hooks"][*ev].as_array().cloned().unwrap_or_default();
+        let present =
+            list.iter().any(|e| e["hooks"].as_array().is_some_and(|h| h.iter().any(|x| x["command"].as_str() == Some(cmd.as_str()))));
+        if !present {
+            let mut entry = json!({"hooks": [{"type": "command", "command": cmd, "timeout": 10}]});
+            if *ev == "PostToolUse" {
+                entry["matcher"] = Value::from(".*");
+            }
+            let mut list = list;
+            list.push(entry);
+            cfg["hooks"][*ev] = Value::Array(list);
+        }
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&cfg)? + "\n")?;
+    notes.push(format!("{agent} hooks in {}", path.display()));
+    Ok(notes.join("\n"))
+}
+
+fn excluded(repo: &Repo, rel: &str) -> bool {
+    std::fs::read_to_string(repo.common.join("info").join("exclude"))
+        .map(|t| t.lines().any(|l| l.trim() == format!("/{rel}")))
+        .unwrap_or(false)
+}
+
+pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>> {
+    // refuse before writing anything when either git hook belongs to the project
+    let hooks = hooks_dir(repo)?;
+    for name in ["pre-push", "post-commit"] {
+        let p = hooks.join(name);
+        if p.exists() && !ours(&p) {
+            bail!("{} is the project's own hook; journal capture is not enabled", p.display());
+        }
+    }
+    let mut done = vec![write_hook(&hooks, "pre-push", PRE_PUSH)?];
+    for agent in agents {
+        done.push(agent_hooks(repo, exe, agent)?);
+    }
+    let post =
+        format!("#!/bin/sh\n{MARK}: link the commit to the session that made it\n{} journal link >/dev/null 2>&1 || true\n", quote(exe));
+    done.push(write_hook(&hooks, "post-commit", &post)?);
+    done.push(format!(
+        "search tools for the agents (MCP over stdio): {} journal mcp - e.g. `claude mcp add --scope local kyb-journal -- {} journal mcp`",
+        quote(exe),
+        quote(exe)
+    ));
+    Ok(done)
+}

@@ -1,0 +1,196 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! The local session journal: what agents asked, answered, ran and saw in one project,
+//! recorded by their own hooks into a private git store next to the project and never pushed.
+//! KYB holds what a fleet verified and decided; the journal holds what happened, here.
+
+pub mod capture;
+pub mod commands;
+pub mod git;
+pub mod index;
+pub mod install;
+pub mod link;
+pub mod maintain;
+pub mod mcp;
+pub mod redact;
+pub mod search;
+pub mod turns;
+
+#[cfg(test)]
+mod tests;
+
+use anyhow::{anyhow, bail, Result};
+use git::Repo;
+use serde_json::Value;
+use std::io::{BufRead, Read};
+
+pub const USAGE: &str = "kyb-server journal <command>
+  install [--agent claude|codex|qwen]...   hooks for this project (default: the agents set up on this machine)
+  hook AGENT EVENT                         record one hook payload from stdin (used by the hooks)
+  link                                     tie HEAD to the session that made it (git post-commit)
+  search [--events] [--limit N] QUERY      matching turns (or events); qualifiers file: agent: after: session: type:
+  recent [N]                               the latest sessions
+  show SESSION [START [END]]               events of a session
+  why PATH:LINE                            the session behind a line of code
+  digest SESSION                           a session condensed, for keeping verified facts in KYB
+  import                                   events as JSON lines on stdin (session, type, at, agent, data)
+  rebuild                                  recreate the index from the journal
+  gc                                       turn old events cold and pack the store
+  mcp                                      the read tools as an MCP server on stdio";
+
+fn print(v: &Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+fn log_failure(e: &anyhow::Error) {
+    // best effort: a hook must exit 0 whatever happens, logging included
+    if let Ok(home) = std::env::var("HOME") {
+        let p = std::path::Path::new(&home).join(".cache").join("kyb-journal.log");
+        let _ = std::fs::create_dir_all(p.parent().expect("cache dir"));
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            use std::io::Write;
+            let _ = writeln!(f, "{} {e:#}", chrono::Utc::now().to_rfc3339());
+        }
+    }
+}
+
+fn hook(rest: &[String]) {
+    let run = || -> Result<()> {
+        let (agent, event) = match rest {
+            [a, e, ..] => (a.as_str(), e.as_str()),
+            _ => bail!("usage: journal hook AGENT EVENT"),
+        };
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input)?;
+        let payload: Value = serde_json::from_str(&input)?;
+        capture::record(agent, event, &payload)?;
+        if event == "Stop" {
+            let cwd = payload["cwd"].as_str().unwrap_or(".");
+            maintain::maybe_gc(&Repo::find(std::path::Path::new(cwd))?)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = run() {
+        if e.downcast_ref::<git::NotARepo>().is_none() {
+            log_failure(&e);
+        }
+    }
+}
+
+/// `kyb-server journal ...`; returns the process exit code.
+pub fn cli(args: &[String]) -> Result<i32> {
+    let Some((cmd, rest)) = args.split_first() else {
+        println!("{USAGE}");
+        return Ok(0);
+    };
+    if cmd == "hook" {
+        hook(rest); // never breaks the agent
+        return Ok(0);
+    }
+    if matches!(cmd.as_str(), "-h" | "--help" | "help") {
+        println!("{USAGE}");
+        return Ok(0);
+    }
+    let cwd = std::env::current_dir()?;
+    let repo = Repo::find(&cwd)?;
+    match cmd.as_str() {
+        "link" => {
+            link::link_commit(&repo)?;
+        }
+        "search" => {
+            let mut events = false;
+            let mut limit = None;
+            let mut words = vec![];
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--events" => events = true,
+                    "--limit" => limit = it.next().and_then(|n| n.parse::<usize>().ok()),
+                    _ => words.push(a.clone()),
+                }
+            }
+            let q = words.join(" ");
+            let db = index::connect(&repo)?;
+            let mut emb = search::load_embedder();
+            let emb = emb.as_mut().map(|(e, s)| (e, s.as_str()));
+            if events {
+                let hits = search::search(&db, &q, limit.unwrap_or(10), emb)?;
+                let rows: Vec<Value> = hits
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({"session": h.session, "seq": h.seq, "type": h.kind, "agent": h.agent,
+                            "at": commands::when(h.at), "files": index::files_of(&h.files),
+                            "snippet": turns::window(&h.text, &turns::terms(&q), 160, Some(h.focus)),
+                            "event": &h.commit[..12.min(h.commit.len())]})
+                    })
+                    .collect();
+                print(&Value::from(rows));
+            } else {
+                print(&Value::from(turns::search_turns(&db, &q, limit.unwrap_or(5), emb)?));
+            }
+        }
+        "recent" => {
+            let n = rest.first().and_then(|n| n.parse().ok()).unwrap_or(5);
+            print(&Value::from(commands::recent(&index::connect(&repo)?, n)?));
+        }
+        "show" => {
+            let session = rest.first().ok_or_else(|| anyhow!("usage: journal show SESSION [START [END]]"))?;
+            let start = rest.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
+            print(&Value::from(commands::show(&repo, session, start, rest.get(2).and_then(|n| n.parse().ok()))));
+        }
+        "why" => {
+            let arg = rest.first().map(String::as_str).unwrap_or("");
+            let (path, line) = arg.rsplit_once(':').ok_or_else(|| anyhow!("usage: journal why PATH:LINE"))?;
+            let line: u32 = line.parse().map_err(|_| anyhow!("usage: journal why PATH:LINE"))?;
+            print(&commands::why(&repo, &commands::repo_path(&repo, path, &cwd), line));
+        }
+        "digest" => {
+            let session = rest.first().ok_or_else(|| anyhow!("usage: journal digest SESSION"))?;
+            print(&commands::digest(&index::connect(&repo)?, session)?);
+        }
+        "import" => {
+            let mut n = 0;
+            for line in std::io::stdin().lock().lines() {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                capture::import(&repo, &serde_json::from_str(&line)?)?;
+                n += 1;
+            }
+            println!("{n} events imported");
+        }
+        "rebuild" => println!("{} events indexed", index::rebuild(&repo)?),
+        "gc" => print(&maintain::gc(&repo)?),
+        "install" => {
+            let mut agents = vec![];
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                if a == "--agent" {
+                    agents.extend(it.next().cloned());
+                }
+            }
+            if agents.is_empty() {
+                agents = install::default_agents();
+            }
+            let exe = std::env::current_exe()?.to_string_lossy().to_string();
+            for line in install::install(&repo, &exe, &agents)? {
+                println!("{line}");
+            }
+        }
+        "mcp" => mcp::serve(repo)?,
+        other => {
+            eprintln!("unknown journal command {other}\n{USAGE}");
+            return Ok(2);
+        }
+    }
+    Ok(0)
+}

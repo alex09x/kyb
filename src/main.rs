@@ -28,6 +28,7 @@ mod deadline_api;
 mod embed;
 mod export;
 mod index;
+mod journal;
 mod links;
 mod mcp;
 mod model;
@@ -421,6 +422,17 @@ async fn main() -> Result<()> {
             }
         }
         return Ok(());
+    }
+    // `kyb-server journal ...` is the local session journal of the project in the current
+    // directory; it never starts the service either.
+    if args.first().map(String::as_str) == Some("journal") {
+        match journal::cli(&args[1..]) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("kyb journal: {e:#}");
+                std::process::exit(2);
+            }
+        }
     }
     let state = build_state(&cfg)?;
     let indexed = boot.elapsed();
