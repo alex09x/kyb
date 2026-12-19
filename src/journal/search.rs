@@ -14,8 +14,9 @@
 //! long event the match is. Equal scores put the newer event first, so a later value outranks
 //! the one it replaced.
 
-use super::index::{dot_q, parse_query, quantize, Query};
+use super::index::{dot_q, parse_query, quantize};
 use crate::embed::Embedder;
+use crate::journal::query::Query;
 use anyhow::Result;
 use rusqlite::{params, params_from_iter, Connection};
 use std::collections::HashMap;

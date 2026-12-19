@@ -24,10 +24,15 @@ pub mod redact;
 pub mod search;
 pub mod turns;
 
+pub mod merge;
+pub mod query;
+pub mod scope;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_edges;
+#[cfg(test)]
+mod tests_scope;
 
 use anyhow::{anyhow, bail, Result};
 use git::Repo;
@@ -39,6 +44,7 @@ pub const USAGE: &str = "kyb-server journal <command>
   hook AGENT EVENT                         record one hook payload from stdin (used by the hooks)
   link                                     tie HEAD to the session that made it (git post-commit)
   checkout                                 agent hooks for a new worktree (git post-checkout)
+  merged [FROM [TO]]                       tie commits a pull brought to their sessions (git post-merge)
   search [--events] [--limit N] QUERY      matching turns (or events); qualifiers file: agent: after: session: type:
   recent [N]                               the latest sessions
   show SESSION [START [END]]               events of a session
@@ -186,6 +192,15 @@ pub fn cli(args: &[String]) -> Result<i32> {
             }
             let exe = install::stable_exe()?;
             for line in install::install(&repo, &exe, &agents)? {
+                println!("{line}");
+            }
+        }
+        // from git post-merge: commits a pull brought, tied to the sessions they came from
+        "merged" => {
+            let orig = repo.git(&["rev-parse", "-q", "--verify", "ORIG_HEAD"]);
+            let from = rest.first().cloned().unwrap_or_else(|| orig.trim().to_string());
+            let to = rest.get(1).cloned().unwrap_or_else(|| "HEAD".to_string());
+            for line in merge::map_merged(&repo, &from, &to)? {
                 println!("{line}");
             }
         }

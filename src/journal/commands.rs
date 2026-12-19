@@ -42,8 +42,11 @@ fn edited(db: &Connection, session: &str) -> Result<Vec<String>> {
 /// The latest sessions: first prompt, files edited, commits made.
 pub fn recent(db: &Connection, limit: usize) -> Result<Vec<Value>> {
     let sessions: Vec<(String, i64, i64, i64)> = {
-        let mut st =
-            db.prepare("SELECT session, MIN(at), MAX(at), COUNT(*) FROM events GROUP BY session ORDER BY MAX(at) DESC LIMIT ?1")?;
+        // only what this checkout's history holds (see scope)
+        let mut st = db.prepare(&format!(
+            "SELECT e.session, MIN(e.at), MAX(e.at), COUNT(*) FROM events e WHERE {} GROUP BY e.session ORDER BY MAX(e.at) DESC LIMIT ?1",
+            super::query::SCOPE_SQL
+        ))?;
         let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };

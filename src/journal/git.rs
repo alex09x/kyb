@@ -133,6 +133,11 @@ impl Repo {
         self.run(args, &[], None).map(|(ok, out, _)| if ok { out } else { String::new() }).unwrap_or_default()
     }
 
+    /// Like git, with `input` on stdin.
+    pub fn git_input(&self, args: &[&str], input: &str) -> String {
+        self.run(args, &[], Some(input.as_bytes())).map(|(ok, out, _)| if ok { out } else { String::new() }).unwrap_or_default()
+    }
+
     fn jenv(&self) -> Result<Vec<(&'static str, String)>> {
         self.ensure_journal()?;
         Ok(vec![("GIT_DIR", self.journal_dir().to_string_lossy().to_string()), ("GIT_WORK_TREE", self.top.to_string_lossy().to_string())])

@@ -21,7 +21,15 @@ use std::collections::BTreeSet;
 
 const LINK_WINDOW_S: i64 = 6 * 3600;
 
-fn commit_event(repo: &Repo, session: &str, head: &str, branch: &str, changed: &BTreeSet<String>, first: i64, last: i64) -> Value {
+pub(super) fn commit_event(
+    repo: &Repo,
+    session: &str,
+    head: &str,
+    branch: &str,
+    changed: &BTreeSet<String>,
+    first: i64,
+    last: i64,
+) -> Value {
     let summary = repo.git(&["log", "-1", "--format=%s", head]).trim().to_string();
     let mut data = json!({"commit": head, "files": changed, "events": [first, last], "summary": summary});
     let mut br = Value::from(branch);
@@ -35,7 +43,7 @@ fn commit_event(repo: &Repo, session: &str, head: &str, branch: &str, changed: &
            "worktree": repo.worktree_id(), "data": data, "redacted": masked})
 }
 
-fn write(repo: &Repo, db: &Connection, session: &str, mut ev: Value) -> Result<String> {
+pub(super) fn write(repo: &Repo, db: &Connection, session: &str, mut ev: Value) -> Result<String> {
     let commit = repo.append(session, &mut ev)?;
     index::add(db, &commit, &ev)?;
     Ok(commit)

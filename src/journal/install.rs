@@ -14,7 +14,9 @@
 //!   `.git/info/exclude`; a file git already tracks is left alone and that agent skipped);
 //! - git hooks post-commit (link the commit), pre-push (refuse journal refs) and
 //!   post-checkout (a new worktree gets the same agent hooks; git hooks, the journal and its
-//!   index are already shared by every worktree through the common git directory).
+//!   index are already shared by every worktree through the common git directory) and
+//!   post-merge (commits a pull brought in, squashed or rebased on the server, are tied to
+//!   the sessions that made their sources, so the merged work becomes visible here).
 //!
 //! An existing git hook is never overwritten: install is refused with a message instead, and
 //! the push guard goes in before any capture is enabled.
@@ -248,6 +250,18 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
     } else {
         let body = format!("#!/bin/sh\n{MARK}: agent hooks for a new worktree\n{} journal checkout >/dev/null 2>&1 || true\n", quote(exe));
         done.push(write_hook(&hooks, "post-checkout", &body)?);
+    }
+    // a pull brings what the server merged; tying it to its sessions may ask `gh`, so it runs
+    // in the background and the pull never waits for it
+    let merge = hooks.join("post-merge");
+    if merge.exists() && !ours(&merge) {
+        done.push(format!("{} is the project's own hook: run `kyb journal merged` after a pull", merge.display()));
+    } else {
+        let body = format!(
+            "#!/bin/sh\n{MARK}: tie commits a pull brought to their sessions\nfrom=\"$(git rev-parse -q --verify ORIG_HEAD)\"\nto=\"$(git rev-parse HEAD)\"\n( {} journal merged \"$from\" \"$to\" >/dev/null 2>&1 & )\nexit 0\n",
+            quote(exe)
+        );
+        done.push(write_hook(&hooks, "post-merge", &body)?);
     }
     done.push(format!(
         "search tools for the agents (MCP over stdio): {} journal mcp - e.g. `claude mcp add --scope local kyb-journal -- {} journal mcp`",

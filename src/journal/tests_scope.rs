@@ -1,0 +1,97 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! The journal branches and merges with the code: two worktrees from main, one merged, one not.
+
+use super::git::Repo;
+use super::tests::{git, out, setup};
+use super::{capture, commands, index, link, merge, search};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+fn prompt(dir: &Path, session: &str, text: &str) {
+    capture::record("claude", "UserPromptSubmit", &json!({"session_id": session, "cwd": dir.to_string_lossy(), "prompt": text})).unwrap();
+}
+
+/// A session that writes `file` in `dir` and commits it with `subject`.
+fn work(dir: &Path, session: &str, file: &str, subject: &str) {
+    prompt(dir, session, &format!("{session} lanterns idea"));
+    let text = format!("{session} wrote this line of code\n");
+    std::fs::write(dir.join(file), &text).unwrap();
+    let p = json!({"session_id": session, "cwd": dir.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": dir.join(file).to_string_lossy(), "content": text}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-q", "-m", subject]);
+    link::link_commit(&Repo::find(dir).unwrap()).unwrap();
+}
+
+fn seen(dir: &Path, q: &str) -> BTreeSet<String> {
+    let db = index::open(&Repo::find(dir).unwrap()).unwrap();
+    search::search(&db, q, 20, None).unwrap().into_iter().map(|h| h.session).collect()
+}
+
+fn set(xs: &[&str]) -> BTreeSet<String> {
+    xs.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn worktrees_see_main_up_to_their_fork_and_main_sees_only_what_was_merged() {
+    let t = setup();
+    prompt(&t.dir, "m1", "m1 lanterns decision on main");
+    let (a, b) = (t.tmp.path().join("a"), t.tmp.path().join("b"));
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat-a", a.to_str().unwrap()]);
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat-b", b.to_str().unwrap()]);
+    work(&a, "sa", "a.txt", "alpha");
+    work(&b, "sb", "b.txt", "beta");
+    assert_eq!(seen(&a, "lanterns"), set(&["m1", "sa"]), "A: main's memory and its own");
+    assert_eq!(seen(&b, "lanterns"), set(&["m1", "sb"]), "B: never A's");
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["m1"]), "main: nothing unmerged");
+    git(&t.dir, &["merge", "-q", "--no-ff", "-m", "merge a", "feat-a"]);
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["m1", "sa"]), "A merged, B not");
+    // main moves on; a worktree started before does not see it
+    std::fs::write(t.dir.join("later.txt"), "x\n").unwrap();
+    git(&t.dir, &["add", "later.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "later"]);
+    prompt(&t.dir, "m2", "m2 lanterns after the fork");
+    assert!(!seen(&b, "lanterns").contains("m2"));
+    assert!(seen(&t.dir, "lanterns").contains("m2"));
+    assert_eq!(seen(&t.dir, "lanterns scope:all"), set(&["m1", "m2", "sa", "sb"]));
+    let recent: BTreeSet<String> =
+        commands::recent(&index::open(&t.repo).unwrap(), 10).unwrap().iter().map(|s| s["session"].as_str().unwrap().to_string()).collect();
+    assert!(!recent.contains("sb"), "{recent:?}");
+}
+
+#[test]
+fn a_squash_or_a_rebase_on_the_server_is_tied_to_its_sessions_after_the_pull() {
+    let t = setup();
+    let wt = t.tmp.path().join("wt");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    work(&wt, "sq", "s.txt", "add helper");
+    let helper = out(&wt, &["rev-parse", "HEAD"]);
+    work(&wt, "rb", "r.txt", "add retry");
+    let retry = out(&wt, &["rev-parse", "HEAD"]);
+    // what the server does, made here where no post-commit hook links it
+    let before = out(&t.dir, &["rev-parse", "HEAD"]);
+    git(&t.dir, &["cherry-pick", &helper]);
+    // a squash of the rest, its body listing the subject
+    git(&t.dir, &["cherry-pick", "-n", &retry]);
+    git(&t.dir, &["commit", "-q", "-m", "retries (#7)\n\n* add retry"]);
+    let squash = out(&t.dir, &["rev-parse", "HEAD"]);
+    assert_eq!(seen(&t.dir, "lanterns"), set(&[]), "nothing tied yet");
+    let tied = merge::map_merged(&t.repo, &before, "HEAD").unwrap();
+    assert_eq!(tied.len(), 2, "{tied:?}");
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["sq", "rb"]));
+    let note: serde_json::Value = serde_json::from_str(&t.repo.read_note(&squash)).unwrap();
+    assert_eq!(note["session"], "rb");
+    assert_eq!(commands::why(&t.repo, "s.txt", 1)["session"], "sq", "the rebased commit by its patch");
+    assert!(merge::map_merged(&t.repo, &before, "HEAD").unwrap().is_empty(), "tied once");
+}

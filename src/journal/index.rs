@@ -22,6 +22,9 @@ use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::time::Duration;
 
+pub(super) use super::query::like_literal;
+pub use super::query::parse_query;
+
 /// Chunk length and overlap, in characters.
 pub const CHUNK_CHARS: usize = 1200;
 const OVERLAP_CHARS: usize = 150;
@@ -51,6 +54,12 @@ pub fn connect(repo: &Repo) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(10))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.execute_batch(SCHEMA)?;
+    // the branch scope of this connection, empty until scope::prepare fills it
+    db.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS journal_scope(worktree TEXT, branch TEXT, main TEXT);
+         CREATE TEMP TABLE IF NOT EXISTS journal_merged(session TEXT PRIMARY KEY);
+         CREATE TEMP TABLE IF NOT EXISTS journal_reach(sha TEXT PRIMARY KEY);",
+    )?;
     Ok(db)
 }
 
@@ -219,6 +228,8 @@ pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
 pub fn open(repo: &Repo) -> Result<Connection> {
     let db = connect(repo)?;
     let _ = catch_up(repo, &db);
+    // what this checkout sees of the journal (a failure leaves it unscoped)
+    let _ = super::scope::prepare(repo, &db);
     Ok(db)
 }
 
@@ -253,115 +264,6 @@ pub fn rebuild(repo: &Repo) -> Result<usize> {
             let _ = db.execute_batch("ROLLBACK");
             Err(e)
         }
-    }
-}
-
-/// Free words go to full-text search; qualifiers file:, agent:, after:, session:, type: filter.
-#[derive(Default, Debug)]
-pub struct Query {
-    pub words: Vec<String>,
-    pub file: Option<String>,
-    pub agent: Option<String>,
-    pub after: Option<i64>,
-    pub session: Option<String>,
-    pub kind: Option<String>,
-}
-
-pub fn tokens(q: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut rest = q.trim_start();
-    while !rest.is_empty() {
-        let end = if let Some(stripped) = rest.strip_prefix('"') {
-            stripped.find('"').map(|i| i + 2).unwrap_or(rest.len())
-        } else {
-            rest.find(char::is_whitespace).unwrap_or(rest.len())
-        };
-        out.push(rest[..end].to_string());
-        rest = rest[end..].trim_start();
-    }
-    out
-}
-
-fn age_secs(v: &str) -> Option<i64> {
-    let unit = v.chars().last()?;
-    let n: i64 = v[..v.len() - unit.len_utf8()].parse().ok().filter(|n: &i64| *n >= 0)?;
-    n.checked_mul(match unit {
-        'h' => 3600,
-        'd' => 86400,
-        'w' => 604800,
-        _ => return None,
-    })
-}
-
-pub fn parse_query(q: &str, now: i64) -> Query {
-    let mut out = Query::default();
-    for tok in tokens(q) {
-        let (key, val) = tok.split_once(':').unwrap_or((tok.as_str(), ""));
-        match (key, val.is_empty()) {
-            ("file", false) => out.file = Some(val.to_string()),
-            ("agent", false) => out.agent = Some(val.to_string()),
-            ("session", false) => out.session = Some(val.to_string()),
-            ("type", false) => out.kind = Some(val.to_string()),
-            ("after", false) if age_secs(val).is_some() => out.after = age_secs(val).map(|s| now.saturating_sub(s)),
-            _ => out.words.push(tok),
-        }
-    }
-    out
-}
-
-/// `%` and `_` are ordinary characters in file names and session ids, not wildcards.
-pub(super) fn like_literal(s: &str) -> String {
-    s.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_")
-}
-
-impl Query {
-    /// SQL conditions on `e` (events) with their arguments.
-    pub fn filters(&self) -> (String, Vec<rusqlite::types::Value>) {
-        use rusqlite::types::Value as V;
-        let mut w = vec![];
-        let mut a: Vec<V> = vec![];
-        if let Some(f) = &self.file {
-            // the same encoding as the stored JSON list, so non-ASCII paths match
-            let enc = Value::from(f.as_str()).to_string();
-            w.push(r"e.files LIKE ? ESCAPE '\'");
-            a.push(V::Text(format!("%{}%", like_literal(&enc[1..enc.len() - 1]))));
-        }
-        if let Some(v) = &self.agent {
-            w.push("e.agent = ?");
-            a.push(V::Text(v.clone()));
-        }
-        if let Some(v) = &self.session {
-            w.push(r"e.session LIKE ? ESCAPE '\'");
-            a.push(V::Text(format!("{}%", like_literal(v))));
-        }
-        if let Some(v) = &self.kind {
-            w.push("e.type = ?");
-            a.push(V::Text(v.clone()));
-        }
-        if let Some(v) = self.after {
-            w.push("e.at >= ?");
-            a.push(V::Integer(v));
-        }
-        (w.iter().map(|c| format!(" AND {c}")).collect(), a)
-    }
-
-    /// Each word as a prefix term, a "quoted phrase" as a phrase, OR-ed; None when no word.
-    pub fn fts(&self) -> Option<String> {
-        let terms: Vec<String> = self
-            .words
-            .iter()
-            .filter_map(|t| {
-                let body = t.trim_matches('"').replace('"', "");
-                if body.is_empty() {
-                    None
-                } else if t.starts_with('"') {
-                    Some(format!("\"{body}\""))
-                } else {
-                    Some(format!("\"{body}\"*"))
-                }
-            })
-            .collect();
-        (!terms.is_empty()).then(|| terms.join(" OR "))
     }
 }
 
