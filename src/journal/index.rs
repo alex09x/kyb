@@ -228,8 +228,8 @@ pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
 pub fn open(repo: &Repo) -> Result<Connection> {
     let db = connect(repo)?;
     let _ = catch_up(repo, &db);
-    // what this checkout sees of the journal (a failure leaves it unscoped)
-    let _ = super::scope::prepare(repo, &db);
+    // what this checkout sees of the journal; a failure is an error, never an unscoped view
+    super::scope::prepare(repo, &db)?;
     Ok(db)
 }
 

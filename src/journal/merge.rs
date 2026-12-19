@@ -8,28 +8,30 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! After a pull (git post-merge): a squash or rebase merge on the server made new commits
-//! that no post-commit hook saw. Each one without a link is tied to the sessions of the
-//! commits it replaced, found in this order:
+//! After a pull (git post-merge, post-rewrite): a squash or rebase merge on the server made
+//! new commits that no post-commit hook saw. Each one without a link is tied to the sessions
+//! of the commits it replaced:
 //! - a squash titled `... (#N)`: pull request N's commits, asked of `gh` (when installed);
+//!   when that answers, nothing else is guessed;
 //! - a rebased commit: a linked commit with the same subject and the same patch;
-//! - a squash body listing `* subject` lines: linked commits with those subjects.
+//! - a squash body listing `* subject` lines: linked commits with those subjects that
+//!   changed one of the same files.
 //!
 //! Every such session gets a commit event for the new commit, so the branch scope counts it
-//! as merged, and the new commit gets a note, so `why` answers from it directly.
+//! as merged, and the new commit gets a note naming all of them, so `why` answers from it.
 
 use super::git::Repo;
 use super::{index, link};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use regex::Regex;
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// At most this many new commits are looked at per pull.
-const MAX_COMMITS: usize = 200;
+/// At most this many new commits, oldest first, are looked at per run; the rest is named.
+const MAX_COMMITS: usize = 1000;
 const GH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Commit shas of pull request `n`, from `gh`; nothing when it is missing, slow or fails.
@@ -44,6 +46,14 @@ fn pr_commits(repo: &Repo, n: &str) -> Vec<String> {
     else {
         return vec![];
     };
+    // read while waiting: a long answer must not fill the pipe and stall gh until the timeout
+    let reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = std::io::Read::read_to_string(&mut s, &mut out);
+            out
+        })
+    });
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -51,14 +61,12 @@ fn pr_commits(repo: &Repo, n: &str) -> Vec<String> {
             Ok(None) if start.elapsed() < GH_TIMEOUT => std::thread::sleep(Duration::from_millis(100)),
             _ => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return vec![];
             }
         }
     }
-    let mut out = String::new();
-    if let Some(mut s) = child.stdout.take() {
-        let _ = std::io::Read::read_to_string(&mut s, &mut out);
-    }
+    let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
     out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
 }
 
@@ -67,90 +75,130 @@ fn patch_id(repo: &Repo, commit: &str) -> String {
     repo.git_input(&["patch-id", "--stable"], &diff).split_whitespace().next().unwrap_or("").to_string()
 }
 
-/// Linked commits (commit events) whose subject is `subject`.
-fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<String> {
-    let Ok(mut st) = db.prepare("SELECT commit_sha, head FROM events WHERE type = 'commit' AND instr(text, ?1) > 0") else { return vec![] };
-    let rows: Vec<(String, String)> =
-        st.query_map([subject], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
-    rows.into_iter()
-        .filter(|(sha, _)| {
-            let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
-            ev["data"]["summary"].as_str() == Some(subject)
-        })
-        .map(|(_, head)| head)
+fn changed_files(repo: &Repo, c: &str) -> BTreeSet<String> {
+    repo.git(&["diff-tree", "-z", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", c])
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
         .collect()
 }
 
-/// The commits `c` replaced, by the three ways in the module comment.
-fn sources_of(repo: &Repo, db: &Connection, c: &str) -> BTreeSet<String> {
+/// Linked commits (commit events) whose subject is `subject`, with the files they changed.
+fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<(String, BTreeSet<String>)> {
+    let Ok(mut st) = db.prepare("SELECT commit_sha, head, files FROM events WHERE type = 'commit' AND instr(text, ?1) > 0") else {
+        return vec![];
+    };
+    let rows: Vec<(String, String, String)> =
+        st.query_map([subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+    rows.into_iter()
+        .filter(|(sha, _, _)| {
+            let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
+            ev["data"]["summary"].as_str() == Some(subject)
+        })
+        .map(|(_, head, files)| (head, index::files_of(&files).into_iter().collect()))
+        .collect()
+}
+
+/// The commits `c` replaced, by the ways in the module comment.
+fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>) -> BTreeSet<String> {
     let subject = repo.git(&["log", "-1", "--format=%s", c]).trim().to_string();
-    let body = repo.git(&["log", "-1", "--format=%b", c]);
-    let mut out = BTreeSet::new();
     let pr = Regex::new(r"\(#(\d+)\)\s*$").expect("pr pattern");
     if let Some(n) = pr.captures(&subject).map(|m| m[1].to_string()) {
-        out.extend(pr_commits(repo, &n));
+        let mut out: BTreeSet<String> = pr_commits(repo, &n).into_iter().collect();
+        out.remove(c);
+        if !out.is_empty() {
+            return out; // the server's own answer
+        }
     }
+    let mut out = BTreeSet::new();
     let same = linked_with_subject(repo, db, &subject);
     if !same.is_empty() {
         let pid = patch_id(repo, c);
-        out.extend(same.into_iter().filter(|s| s != c && !pid.is_empty() && patch_id(repo, s) == pid));
+        out.extend(same.into_iter().map(|(s, _)| s).filter(|s| s != c && !pid.is_empty() && patch_id(repo, s) == pid));
     }
+    // a subject alone is weak ("fix tests"): the commit must also have changed one of c's files
+    let body = repo.git(&["log", "-1", "--format=%b", c]);
     for line in body.lines().filter_map(|l| l.trim().strip_prefix("* ")) {
-        out.extend(linked_with_subject(repo, db, line.trim()));
+        out.extend(linked_with_subject(repo, db, line.trim()).into_iter().filter(|(_, f)| !f.is_disjoint(changed)).map(|(s, _)| s));
     }
     out.remove(c);
     out
 }
 
-/// (session, first event, last event) of a linked commit: its note, else its commit event.
-fn session_of(repo: &Repo, db: &Connection, commit: &str) -> Option<(String, i64, i64)> {
+/// (session, first event, last event) for each session a linked commit is tied to: its note
+/// (every session of a merge note), else its commit events.
+fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, i64, i64)> {
     let n: Value = serde_json::from_str(&repo.read_note(commit)).unwrap_or_default();
-    if let (Some(s), Some(a), Some(b)) = (n["session"].as_str(), n["events"][0].as_i64(), n["events"][1].as_i64()) {
-        return Some((s.to_string(), a, b));
+    let range = |v: &Value| match (v["session"].as_str(), v["events"][0].as_i64(), v["events"][1].as_i64()) {
+        (Some(s), Some(a), Some(b)) => Some((s.to_string(), a, b)),
+        _ => None,
+    };
+    if let Some(all) = n["sessions"].as_array() {
+        return all.iter().filter_map(range).collect();
     }
-    db.query_row("SELECT session, seq FROM events WHERE type = 'commit' AND head = ?1 LIMIT 1", [commit], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-    })
-    .ok()
-    .map(|(s, seq)| (s, 1, seq))
+    if let Some(one) = range(&n) {
+        return vec![one];
+    }
+    let Ok(mut st) = db.prepare("SELECT session, MAX(seq) FROM events WHERE type = 'commit' AND head = ?1 GROUP BY session") else {
+        return vec![];
+    };
+    st.query_map([commit], |r| Ok((r.get::<_, String>(0)?, 1, r.get::<_, i64>(1)?)))
+        .map(|r| r.filter_map(|x| x.ok()).collect())
+        .unwrap_or_default()
+}
+
+fn has_commit_event(db: &Connection, session: &str, c: &str) -> bool {
+    db.query_row("SELECT 1 FROM events WHERE session = ?1 AND type = 'commit' AND head = ?2", params![session, c], |r| r.get::<_, i64>(0))
+        .is_ok()
 }
 
 /// Tie the new commits in `from..to` to their sessions; returns one line per tied commit.
-pub fn map_merged(repo: &Repo, from: &str, to: &str) -> Result<Vec<String>> {
-    let range = if from.is_empty() { to.to_string() } else { format!("{from}..{to}") };
-    let new: Vec<String> = repo.git(&["rev-list", &range]).lines().take(MAX_COMMITS).map(String::from).collect();
+/// `branch` is where the pull landed, given by the hook: the checkout may have moved since.
+pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec<String>> {
+    if from.is_empty() {
+        bail!("no range: give FROM (the commit before the pull, ORIG_HEAD)");
+    }
+    let range = format!("{from}..{to}");
+    let all: Vec<String> = repo.git(&["rev-list", "--reverse", &range]).lines().map(String::from).collect();
     let db = index::connect(repo)?;
     index::catch_up(repo, &db)?;
-    let branch = repo.head().1;
     let mut done = vec![];
-    for c in new {
-        if !repo.read_note(&c).is_empty() {
-            continue; // made here, or tied already
-        }
-        let mut sessions: Vec<(String, i64, i64)> = vec![];
-        for s in sources_of(repo, &db, &c) {
-            if let Some(x) = session_of(repo, &db, &s) {
-                if !sessions.iter().any(|y| y.0 == x.0) {
-                    sessions.push(x);
+    for c in all.iter().take(MAX_COMMITS) {
+        let changed = changed_files(repo, c);
+        let existing = repo.read_note(c);
+        if !existing.is_empty() {
+            // made here, or tied already; a tie cut short before all its commit events were
+            // written is finished
+            if link::is_merge_note(&existing) {
+                for (s, a, b) in sessions_of(repo, &db, c) {
+                    if !has_commit_event(&db, &s, c) {
+                        link::write(repo, &db, &s, link::commit_event(repo, &s, c, branch, &changed, a, b))?;
+                    }
                 }
             }
+            continue;
         }
-        let Some(first) = sessions.first().cloned() else { continue };
-        let changed: BTreeSet<String> = repo
-            .git(&["diff-tree", "-z", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", &c])
-            .split('\0')
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
+        // one entry per session, its ranges joined
+        let mut sessions: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+        for s in sources_of(repo, &db, c, &changed) {
+            for (sid, a, b) in sessions_of(repo, &db, &s) {
+                let r = sessions.entry(sid).or_insert((a, b));
+                *r = (r.0.min(a), r.1.max(b));
+            }
+        }
+        let Some((first, (fa, fb))) = sessions.iter().next().map(|(s, r)| (s.clone(), *r)) else { continue };
         // the note first, as in link: a commit event never marks events as linked without it
-        let all: Vec<Value> = sessions.iter().map(|(s, a, b)| json!({"session": s, "events": [a, b]})).collect();
-        let note = json!({"kyb_journal": 1, "session": first.0, "events": [first.1, first.2], "sessions": all, "merged": true});
-        repo.note(&c, &note.to_string(), false)?;
-        for (s, a, b) in &sessions {
-            let ev = link::commit_event(repo, s, &c, &branch, &changed, *a, *b);
-            link::write(repo, &db, s, ev)?;
+        let list: Vec<Value> = sessions.iter().map(|(s, (a, b))| json!({"session": s, "events": [a, b]})).collect();
+        let note = json!({"kyb_journal": 1, "session": first, "events": [fa, fb], "sessions": list, "merged": true});
+        repo.note(c, &note.to_string(), false)?;
+        for (s, (a, b)) in &sessions {
+            link::write(repo, &db, s, link::commit_event(repo, s, c, branch, &changed, *a, *b))?;
         }
-        done.push(format!("{} <- {}", &c[..12.min(c.len())], sessions.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(", ")));
+        done.push(format!("{} <- {}", &c[..12.min(c.len())], sessions.keys().cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if all.len() > MAX_COMMITS {
+        let last = &all[MAX_COMMITS - 1];
+        done.push(format!("{} more commits: run `journal merged {last} {to}`", all.len() - MAX_COMMITS));
     }
     Ok(done)
 }

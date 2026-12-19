@@ -24,6 +24,8 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 use std::collections::HashSet;
 
+const DATE_SLACK_S: i64 = 30 * 86400;
+
 /// The branch the project's work is merged into: origin's HEAD, else main or master.
 pub fn default_branch(repo: &Repo) -> String {
     let remote = repo.git(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]);
@@ -38,8 +40,9 @@ pub fn default_branch(repo: &Repo) -> String {
     String::new()
 }
 
-/// The commits among `shas` that `head`'s history holds. The walk goes back only to a day
-/// before the oldest of them, so a long project history is not read whole.
+/// The commits among `shas` that `head`'s history holds. The walk goes back only to a month
+/// before the oldest of them, so a long project history is not read whole; the month is
+/// slack for commit dates that go backwards (skewed clocks, rewritten history).
 pub fn reachable(repo: &Repo, head: &str, shas: &[String]) -> HashSet<String> {
     if shas.is_empty() {
         return HashSet::new();
@@ -53,28 +56,34 @@ pub fn reachable(repo: &Repo, head: &str, shas: &[String]) -> HashSet<String> {
     let dates = repo.git_input(&["log", "--no-walk", "--stdin", "--format=%ct"], &(existing.join("\n") + "\n"));
     let Some(oldest) = dates.lines().filter_map(|l| l.trim().parse::<i64>().ok()).min() else { return HashSet::new() };
     let wanted: HashSet<&str> = existing.into_iter().collect();
-    repo.git(&["rev-list", &format!("--since={}", oldest - 86400), head]).lines().filter(|c| wanted.contains(c)).map(String::from).collect()
+    repo.git(&["rev-list", &format!("--since={}", oldest - DATE_SLACK_S), head])
+        .lines()
+        .filter(|c| wanted.contains(c))
+        .map(String::from)
+        .collect()
 }
 
-/// Fill this connection's scope tables for the current checkout. Without a HEAD (a new
-/// repository) nothing is scoped.
+/// Fill this connection's scope tables for the current checkout. A branch with no commit yet
+/// (a new repository, `switch --orphan`) sees only its own events; a detached HEAD sees its
+/// own events only where they were made in its history.
 pub fn prepare(repo: &Repo, db: &Connection) -> Result<()> {
     db.execute_batch("DELETE FROM temp.journal_scope; DELETE FROM temp.journal_merged; DELETE FROM temp.journal_reach;")?;
     let (head, branch) = repo.head();
-    if head.is_empty() {
-        return Ok(());
-    }
     let main = default_branch(repo);
-    let candidates: Vec<String> = {
+    let worktree = repo.worktree_id();
+    let candidates: Vec<String> = if head.is_empty() {
+        vec![]
+    } else {
         let mut st = db.prepare(
-            "SELECT DISTINCT head FROM events WHERE COALESCE(head, '') != '' AND (type = 'commit' OR COALESCE(branch, '') = ?1)",
+            "SELECT DISTINCT head FROM events WHERE COALESCE(head, '') != ''
+               AND (type = 'commit' OR COALESCE(branch, '') = ?1 OR (worktree = ?2 AND COALESCE(branch, '') = ''))",
         )?;
-        let rows = st.query_map([&main], |r| r.get(0))?;
+        let rows = st.query_map(params![main, worktree], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let reach = reachable(repo, &head, &candidates);
     let tx = db.unchecked_transaction()?;
-    tx.execute("INSERT INTO temp.journal_scope(worktree, branch, main) VALUES (?1, ?2, ?3)", params![repo.worktree_id(), branch, main])?;
+    tx.execute("INSERT INTO temp.journal_scope(worktree, branch, main) VALUES (?1, ?2, ?3)", params![worktree, branch, main])?;
     for sha in &reach {
         tx.execute("INSERT OR IGNORE INTO temp.journal_reach(sha) VALUES (?1)", [sha])?;
     }

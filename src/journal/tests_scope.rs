@@ -79,6 +79,11 @@ fn a_squash_or_a_rebase_on_the_server_is_tied_to_its_sessions_after_the_pull() {
     let helper = out(&wt, &["rev-parse", "HEAD"]);
     work(&wt, "rb", "r.txt", "add retry");
     let retry = out(&wt, &["rev-parse", "HEAD"]);
+    // main moved on meanwhile (and a pick onto the same parent in the same second would
+    // reproduce the very same commit)
+    std::fs::write(t.dir.join("base.txt"), "base\n").unwrap();
+    git(&t.dir, &["add", "base.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "base moves"]);
     // what the server does, made here where no post-commit hook links it
     let before = out(&t.dir, &["rev-parse", "HEAD"]);
     git(&t.dir, &["cherry-pick", &helper]);
@@ -87,11 +92,56 @@ fn a_squash_or_a_rebase_on_the_server_is_tied_to_its_sessions_after_the_pull() {
     git(&t.dir, &["commit", "-q", "-m", "retries (#7)\n\n* add retry"]);
     let squash = out(&t.dir, &["rev-parse", "HEAD"]);
     assert_eq!(seen(&t.dir, "lanterns"), set(&[]), "nothing tied yet");
-    let tied = merge::map_merged(&t.repo, &before, "HEAD").unwrap();
+    let tied = merge::map_merged(&t.repo, &before, "HEAD", "main").unwrap();
     assert_eq!(tied.len(), 2, "{tied:?}");
     assert_eq!(seen(&t.dir, "lanterns"), set(&["sq", "rb"]));
     let note: serde_json::Value = serde_json::from_str(&t.repo.read_note(&squash)).unwrap();
     assert_eq!(note["session"], "rb");
     assert_eq!(commands::why(&t.repo, "s.txt", 1)["session"], "sq", "the rebased commit by its patch");
-    assert!(merge::map_merged(&t.repo, &before, "HEAD").unwrap().is_empty(), "tied once");
+    assert!(merge::map_merged(&t.repo, &before, "HEAD", "main").unwrap().is_empty(), "tied once");
+}
+
+#[test]
+fn a_squash_of_two_sessions_names_each_for_its_own_lines_and_a_common_subject_claims_nothing() {
+    let t = setup();
+    let wt = t.tmp.path().join("wt");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    work(&wt, "one", "one.txt", "add one");
+    work(&wt, "two", "two.txt", "add two");
+    // elsewhere, an unrelated commit with a subject the squash body also lists
+    let other = t.tmp.path().join("other");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "other", other.to_str().unwrap()]);
+    work(&other, "far", "far.txt", "add two");
+    // session two goes on working, not yet committed, while the squash lands
+    prompt(&wt, "two", "two more lanterns");
+    std::fs::write(wt.join("two.txt"), "two wrote this line of code\nand one more\n").unwrap();
+    let p = json!({"session_id": "two", "cwd": wt.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": wt.join("two.txt").to_string_lossy(), "content": "and one more\n"}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    let before = out(&t.dir, &["rev-parse", "HEAD"]);
+    git(&t.dir, &["merge", "-q", "--squash", "feat"]);
+    git(&t.dir, &["commit", "-q", "-m", "both (#8)\n\n* add one\n* add two"]);
+    merge::map_merged(&t.repo, &before, "HEAD", "main").unwrap();
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["one", "two"]), "far changed none of the squash's files");
+    let w = commands::why(&t.repo, "two.txt", 1);
+    assert_eq!(w["session"], "two", "{w}");
+    assert_eq!(commands::why(&t.repo, "one.txt", 1)["session"], "one");
+    // the work done before the tie is still the session's to link
+    git(&wt, &["commit", "-q", "-am", "more"]);
+    assert!(link::link_commit(&Repo::find(&wt).unwrap()).unwrap().is_some(), "the merge did not move its link boundary");
+}
+
+#[test]
+fn a_detached_head_sees_its_own_events_only_in_its_history() {
+    let t = setup();
+    let first = out(&t.dir, &["rev-parse", "HEAD"]);
+    std::fs::write(t.dir.join("x.txt"), "x\n").unwrap();
+    git(&t.dir, &["add", "x.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "x"]);
+    git(&t.dir, &["checkout", "-q", "--detach", "HEAD"]);
+    prompt(&t.dir, "late", "late lanterns on a detached head");
+    git(&t.dir, &["checkout", "-q", "--detach", &first]);
+    assert!(!seen(&t.dir, "lanterns").contains("late"), "a commit before it does not see it");
+    git(&t.dir, &["switch", "-q", "--orphan", "fresh"]);
+    assert!(seen(&t.dir, "lanterns").is_empty(), "an orphan branch sees nothing of the rest");
 }

@@ -188,6 +188,25 @@ fn by_text(repo: &Repo, blame: &str, path: &str) -> Option<(String, i64, i64)> {
     Some((session, start, seq))
 }
 
+/// Which of a merge note's sessions made the blamed line: the one whose edit wrote its text,
+/// else the first whose linked range edited the file.
+fn of_merge(repo: &Repo, blame: &str, path: &str, all: &[Value]) -> Option<(String, i64, i64)> {
+    let ranges: Vec<(String, i64, i64)> =
+        all.iter().filter_map(|s| Some((s["session"].as_str()?.to_string(), s["events"][0].as_i64()?, s["events"][1].as_i64()?))).collect();
+    if let Some((s, _, _)) = by_text(repo, blame, path) {
+        if let Some(r) = ranges.iter().find(|r| r.0 == s) {
+            return Some(r.clone());
+        }
+    }
+    ranges.into_iter().find(|(s, a, b)| {
+        repo.events(&Repo::ref_for(s)).into_iter().any(|(_, e)| {
+            e["type"] == "edit"
+                && e["seq"].as_i64().is_some_and(|q| q >= *a && q <= *b)
+                && e["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path))
+        })
+    })
+}
+
 /// Line -> commit (git blame) -> note -> the session events that produced it; without a
 /// note, the edit that wrote the line's text.
 pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
@@ -210,7 +229,13 @@ pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
             out["note"] = Value::from(note);
             return out;
         };
-        (session.to_string(), first, last)
+        match n["sessions"].as_array().filter(|s| s.len() > 1) {
+            Some(all) => {
+                out["sessions"] = all.iter().map(|s| s["session"].clone()).collect();
+                of_merge(repo, &blame, path, all).unwrap_or((session.to_string(), first, last))
+            }
+            None => (session.to_string(), first, last),
+        }
     };
     let session = session.as_str();
     out["session"] = Value::from(session);

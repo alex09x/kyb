@@ -44,7 +44,7 @@ pub const USAGE: &str = "kyb-server journal <command>
   hook AGENT EVENT                         record one hook payload from stdin (used by the hooks)
   link                                     tie HEAD to the session that made it (git post-commit)
   checkout                                 agent hooks for a new worktree (git post-checkout)
-  merged [FROM [TO]]                       tie commits a pull brought to their sessions (git post-merge)
+  merged [FROM [TO [BRANCH]]]              tie commits a pull brought to their sessions (git post-merge)
   search [--events] [--limit N] QUERY      matching turns (or events); qualifiers file: agent: after: session: type:
   recent [N]                               the latest sessions
   show SESSION [START [END]]               events of a session
@@ -200,7 +200,14 @@ pub fn cli(args: &[String]) -> Result<i32> {
             let orig = repo.git(&["rev-parse", "-q", "--verify", "ORIG_HEAD"]);
             let from = rest.first().cloned().unwrap_or_else(|| orig.trim().to_string());
             let to = rest.get(1).cloned().unwrap_or_else(|| "HEAD".to_string());
-            for line in merge::map_merged(&repo, &from, &to)? {
+            let branch = rest.get(2).cloned().unwrap_or_else(|| repo.head().1);
+            // the hook runs this in the background: a failure goes to the log with the range to rerun
+            let lines = merge::map_merged(&repo, &from, &to, &branch).map_err(|e| {
+                let e = e.context(format!("journal merged {from} {to} {branch}"));
+                log_failure(&e);
+                e
+            })?;
+            for line in lines {
                 println!("{line}");
             }
         }

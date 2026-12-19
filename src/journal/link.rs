@@ -43,6 +43,11 @@ pub(super) fn commit_event(
            "worktree": repo.worktree_id(), "data": data, "redacted": masked})
 }
 
+/// A note `merge` wrote for a commit made on the server.
+pub(super) fn is_merge_note(note: &str) -> bool {
+    serde_json::from_str::<Value>(note).is_ok_and(|n| n["merged"] == true)
+}
+
 pub(super) fn write(repo: &Repo, db: &Connection, session: &str, mut ev: Value) -> Result<String> {
     let commit = repo.append(session, &mut ev)?;
     index::add(db, &commit, &ev)?;
@@ -98,14 +103,16 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         rows.collect::<rusqlite::Result<_>>()?
     };
     for session in candidates {
-        // the last commit this session is linked to, by its note (a failed note leaves no link)
+        // the last commit this session made and is linked to, by its note (a failed note leaves
+        // no link); a merge mapped after a pull ties old work to a new commit and moves nothing
         let mut since = 0;
         {
             let mut st = db.prepare("SELECT seq, head FROM events WHERE session = ?1 AND type = 'commit' ORDER BY seq DESC")?;
             let rows: Vec<(i64, Option<String>)> =
                 st.query_map([&session], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             for (seq, h) in rows {
-                if h.is_some_and(|h| !repo.read_note(&h).is_empty()) {
+                let note = h.map(|h| repo.read_note(&h)).unwrap_or_default();
+                if !note.is_empty() && !is_merge_note(&note) {
                     since = seq;
                     break;
                 }

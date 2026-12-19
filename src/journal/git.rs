@@ -113,10 +113,20 @@ impl Repo {
             cmd.env(k, v);
         }
         let mut child = cmd.spawn().context("run git")?;
-        if let Some(data) = input {
-            child.stdin.take().context("git stdin")?.write_all(data)?;
-        }
+        // stdin is written from its own thread while the output is read: git answers some
+        // commands (cat-file --batch-check) line by line, and two full pipes would block both
+        let writer = match input {
+            Some(data) => {
+                let mut stdin = child.stdin.take().context("git stdin")?;
+                let data = data.to_vec();
+                Some(std::thread::spawn(move || stdin.write_all(&data)))
+            }
+            None => None,
+        };
         let out = child.wait_with_output()?;
+        if let Some(w) = writer {
+            w.join().map_err(|_| anyhow::anyhow!("git stdin writer panicked"))??;
+        }
         Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string()))
     }
 

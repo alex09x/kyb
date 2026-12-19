@@ -33,7 +33,8 @@ pub struct Query {
 /// and so is an event that recorded no worktree: nothing ties it to one line of work.
 pub const SCOPE_SQL: &str = "(NOT EXISTS (SELECT 1 FROM temp.journal_scope)
   OR COALESCE(e.worktree, '') = ''
-  OR (e.worktree = (SELECT worktree FROM temp.journal_scope) AND COALESCE(e.branch, '') = (SELECT branch FROM temp.journal_scope))
+  OR (e.worktree = (SELECT worktree FROM temp.journal_scope) AND COALESCE(e.branch, '') = (SELECT branch FROM temp.journal_scope)
+      AND ((SELECT branch FROM temp.journal_scope) != '' OR e.head IN (SELECT sha FROM temp.journal_reach)))
   OR e.session IN (SELECT session FROM temp.journal_merged)
   OR (COALESCE(e.branch, '') = (SELECT main FROM temp.journal_scope) AND e.head IN (SELECT sha FROM temp.journal_reach)))";
 
