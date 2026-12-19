@@ -116,20 +116,22 @@ fn hunk_lines(repo: &Repo, c: &str) -> (Vec<String>, Vec<String>) {
     (removed, added)
 }
 
-/// (file, `-line` or `+line`) for every removed and added line of a commit, in order.
+/// (file, `-line` or `+line`) for every removed and added line of a commit, file by file in
+/// path order. One diff per file, named by `changed_files` (NUL-separated): a diff header
+/// quotes unusual paths, so it is never parsed for the name.
 fn file_lines(repo: &Repo, c: &str) -> Vec<(String, String)> {
-    let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c]);
     let mut out = vec![];
-    let mut file = String::new();
-    let mut in_hunk = false;
-    for l in diff.lines() {
-        if let Some(rest) = l.strip_prefix("diff --git ") {
-            in_hunk = false; // a file header: its ---/+++ lines are not content
-            file = rest.split_once(" b/").map(|(_, b)| b.to_string()).unwrap_or_default();
-        } else if l.starts_with("@@") {
-            in_hunk = true;
-        } else if in_hunk && (l.starts_with('-') || l.starts_with('+')) {
-            out.push((file.clone(), l.to_string()));
+    for file in changed_files(repo, c) {
+        let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c, "--", &format!(":(literal){file}")]);
+        let mut in_hunk = false;
+        for l in diff.lines() {
+            if l.starts_with("diff --git ") {
+                in_hunk = false; // a file header: its ---/+++ lines are not content
+            } else if l.starts_with("@@") {
+                in_hunk = true;
+            } else if in_hunk && (l.starts_with('-') || l.starts_with('+')) {
+                out.push((file.clone(), l.to_string()));
+            }
         }
     }
     out
@@ -153,11 +155,15 @@ fn line_counts(repo: &Repo, c: &str) -> LineCounts {
 fn carried(repo: &Repo, c: &str, c_lines: &LineCounts, source: &str) -> bool {
     let files = changed_files(repo, source);
     let lines = line_counts(repo, source);
-    let blob = |commit: &str, f: &str| repo.git(&["rev-parse", "-q", "--verify", &format!("{commit}:{f}")]).trim().to_string();
+    // the tree entry: mode, type and object, so a mode change counts too ("" when deleted)
+    let entry = |commit: &str, f: &str| {
+        let e = repo.git(&["ls-tree", "-z", commit, "--", f]);
+        e.split('\0').find(|x| x.split_once('\t').is_some_and(|(_, p)| p == f)).and_then(|x| x.split_once('\t')).map(|(m, _)| m.to_string())
+    };
     !files.is_empty()
         && files.iter().all(|f| {
             let mut own = lines.iter().filter(|((lf, _), _)| lf == f).peekable();
-            blob(source, f) == blob(c, f) || (own.peek().is_some() && own.all(|(k, n)| c_lines.get(k).is_some_and(|m| m >= n)))
+            entry(source, f) == entry(c, f) || (own.peek().is_some() && own.all(|(k, n)| c_lines.get(k).is_some_and(|m| m >= n)))
         })
 }
 
@@ -238,11 +244,11 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     out
 }
 
-/// Each session a linked commit is tied to with its span: its note (every session of a merge
+/// Each session a linked commit is tied to with its spans: its note (every session of a merge
 /// note), else its commit events' own spans.
-fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, Span)> {
+fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, Vec<Span>)> {
     let n: Value = serde_json::from_str(&repo.read_note(commit)).unwrap_or_default();
-    let range = |v: &Value| Some((v["session"].as_str()?.to_string(), Span::of(v)?));
+    let range = |v: &Value| Some((v["session"].as_str()?.to_string(), Some(Span::all(v)).filter(|s| !s.is_empty())?));
     if let Some(all) = n["sessions"].as_array() {
         return all.iter().filter_map(range).collect();
     }
@@ -257,7 +263,7 @@ fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, Span)
     rows.into_iter()
         .filter_map(|(session, sha)| {
             let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).ok()?;
-            Some((session, Span::of(&ev["data"])?))
+            Some((session, Some(Span::all(&ev["data"])).filter(|s| !s.is_empty())?))
         })
         .collect()
 }
@@ -297,17 +303,23 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
             }
             continue;
         }
-        // one entry per session, its ranges joined
-        let mut sessions: BTreeMap<String, Span> = BTreeMap::new();
+        // one entry per session, its spans joined per worktree
+        let mut sessions: BTreeMap<String, Vec<Span>> = BTreeMap::new();
         for s in sources_of(repo, &db, c, &changed) {
-            for (sid, span) in sessions_of(repo, &db, &s) {
-                let joined = sessions.get(&sid).map(|r| r.join(&span)).unwrap_or(span);
-                sessions.insert(sid, joined);
+            for (sid, found) in sessions_of(repo, &db, &s) {
+                let mine = sessions.entry(sid).or_default();
+                for one in found {
+                    Span::add_to(mine, one);
+                }
             }
         }
         let Some((first, fs)) = sessions.iter().next().map(|(s, r)| (s.clone(), r.clone())) else { continue };
         // the note first, as in link: a commit event never marks events as linked without it
-        let entry = |s: &str, r: &Span| json!({"session": s, "events": [r.first, r.last], "worktree": r.worktree});
+        let entry = |s: &str, r: &[Span]| {
+            let mut v = Span::json(r);
+            v["session"] = Value::from(s);
+            v
+        };
         let list: Vec<Value> = sessions.iter().map(|(s, r)| entry(s, r)).collect();
         let mut note = entry(&first, &fs);
         note["kyb_journal"] = json!(1);

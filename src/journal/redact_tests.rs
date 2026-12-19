@@ -236,3 +236,14 @@ fn a_credential_option_after_another_and_a_quoted_cookie_header() {
     let (out, _) = redact("curl -H 'Cookie: a=first-pair; b=second-pair' https://example.com/x");
     assert!(!out.contains("second-pair") && out.ends_with("' https://example.com/x"), "{out}");
 }
+
+#[test]
+fn quotes_inside_a_cookie_and_an_option_that_only_starts_like_one() {
+    let (out, _) = redact(r#"Cookie: sid="quoted-cookie-secret"; other=other-pair-secret"#);
+    assert!(!out.contains("quoted-cookie-secret") && !out.contains("other-pair-secret"), "{out}");
+    let (out, _) = redact(r#"curl -H 'Cookie: sid="quoted-cookie-secret"; b=2' https://example.com/x"#);
+    assert!(!out.contains("quoted-cookie-secret") && out.ends_with("' https://example.com/x"), "{out}");
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let (out, _) = argv(&args(&["cmd", "--password", "--tokenizer-synthetic"]));
+    assert_eq!(out, args(&["cmd", "--password", MASK]));
+}

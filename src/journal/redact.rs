@@ -58,9 +58,12 @@ fn patterns() -> &'static [Pat] {
             p(r#"(?i)\bauthorization["']?\s*[:=]\s*"(?P<s>(?:\\.|[^"\\\n])+)""#, Kind::Quoted),
             p(r#"(?i)\bauthorization["']?\s*[:=]\s*'(?P<s>(?:\\.|[^'\\\n])+)'"#, Kind::Quoted),
             p(r#"(?i)\bauthorization["']?[ \t]*[:=][ \t]*(?:\n[ \t]+)?(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
-            // a Cookie header: every pair, not just the first (`Cookie: a=1; b=2`), up to the
-            // quote that closes a shell-quoted header (`-H 'Cookie: a=1; b=2' URL`)
-            p(r#"(?i)\b(?:set-)?cookie["']?[ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n"']*)"#, Kind::Quoted),
+            // a Cookie header: every pair, not just the first (`Cookie: a=1; b=2`). Quoted
+            // whole (`-H 'Cookie: a=1; b="x"' URL`): up to the quote that opened it, other
+            // quotes inside included; bare: to the end of the line
+            p(r#"(?i)'(?:set-)?cookie[ \t]*:[ \t]*(?P<s>[^'\n]+)'"#, Kind::Quoted),
+            p(r#"(?i)"(?:set-)?cookie[ \t]*:[ \t]*(?P<s>(?:\\.|[^"\\\n])+)""#, Kind::Quoted),
+            p(r#"(?i)(?:^|[^'"\w-])(?:set-)?cookie[ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
             // JSON inside a JSON string: {\"password\":\"hunter2\"}, its own escapes included
             p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:\\\\\\"|\\[^"]|[^"\\])+)\\""#), Kind::Quoted),
             // a command-line option with its value after a space: `--password hunter2`
@@ -144,11 +147,13 @@ pub fn argv(args: &[String]) -> (Vec<String>, usize) {
     let opt = R.get_or_init(|| Regex::new(&format!(r"(?i)^--?{KEY_NAME}(?P<eq>[=:])?")).expect("option pattern"));
     let mut out = Vec::with_capacity(args.len());
     let mut count = 0;
+    // a whole credential option, alone or with `=value`; `--tokenizer-x` is none
+    let is_option = |a: &str| opt.captures(a).is_some_and(|c| c.name("eq").is_some() || c.get(0).is_some_and(|m| m.end() == a.len()));
     let mut after_option = false;
     for a in args {
         // a credential option right after another (`--no-token --password x`) is an option,
         // not a value: it is kept and gets its own value masked
-        if std::mem::take(&mut after_option) && !a.is_empty() && a != MASK && !opt.is_match(a) {
+        if std::mem::take(&mut after_option) && !a.is_empty() && a != MASK && !is_option(a) {
             out.push(MASK.to_string());
             count += 1;
             continue;

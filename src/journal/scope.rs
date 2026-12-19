@@ -112,12 +112,13 @@ fn merged_spans(repo: &Repo, db: &Connection) -> Result<Vec<(String, Span)>> {
     let journal = super::fast::open(&repo.journal_dir());
     Ok(rows
         .into_iter()
-        .filter_map(|(sha, session)| {
+        .flat_map(|(sha, session)| {
             let fast = journal.as_ref().and_then(|j| git2::Oid::from_str(&sha).ok().and_then(|o| super::fast::event(j, o)));
             // a store libgit2 cannot read (sha256) through git itself
-            let ev = fast.or_else(|| serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).ok())?;
+            let ev: Option<serde_json::Value> =
+                fast.or_else(|| serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).ok());
             // an event nobody can read shows nothing of its session but the commit event itself
-            Some((session, Span::of(&ev["data"])?))
+            ev.map(|e| Span::all(&e["data"])).unwrap_or_default().into_iter().map(move |s| (session.clone(), s))
         })
         .collect())
 }
