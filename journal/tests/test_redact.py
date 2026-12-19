@@ -67,6 +67,12 @@ class RedactTest(unittest.TestCase):
                 self.assertEqual(n, 1)
         self.assertIn("next line", redact("token='x y z\nnext line")[0])
 
+    def test_edge_values_are_masked_and_the_key_is_kept(self):
+        self.assertEqual(redact('token="token')[0], 'token="' + MASK)
+        self.assertNotIn("hunter2", redact('password="hunter2\\')[0])
+        self.assertNotIn("a\\\\", redact('password="a\\\\"')[0])
+        self.assertEqual(redact('password="a"')[0], 'password="' + MASK + '"')
+
     def test_a_quoted_secret_with_the_other_quote_or_an_escape_inside_is_masked_whole(self):
         for text in ('password="ghp_' + "C" * 36 + " don't expose\"", "secret='it\\'s private'", 'api_key="a\\"b c"'):
             with self.subTest(text):
