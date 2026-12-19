@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from kyb_journal import capture, commands  # noqa: E402
 from kyb_journal.gitstore import NOTES_REF, Repo  # noqa: E402
-from kyb_journal.install import install  # noqa: E402
+from kyb_journal.install import ForeignHook, install  # noqa: E402
 
 BIN = str(Path(__file__).resolve().parents[1] / "bin" / "kyb-journal")
 
@@ -133,22 +133,20 @@ class JournalTest(unittest.TestCase):
         self.assertNotIn(token, journal_text)
         self.assertNotIn("hunter2-real", journal_text)
 
-    def test_an_existing_pre_push_hook_is_kept_and_the_guard_still_runs(self):
+    def test_a_projects_own_hook_or_hook_manager_blocks_install(self):
         hooks = self.dir / ".git" / "hooks"
         own = hooks / "pre-push"
-        marker = Path(self.tmp.name) / "own-hook-ran"
-        own.write_text(f"#!/bin/sh\ncat > /dev/null\ntouch {marker}\nexit 0\n")
+        own.write_text("#!/bin/sh\nexit 0\n")
         own.chmod(0o755)
-        self._session("s-4")
-        install(self.repo, BIN)
-        self.assertTrue((hooks / "pre-push.pre-kyb").exists())
-        remote = Path(self.tmp.name) / "remote2.git"
-        git(self.tmp.name, "init", "-q", "--bare", str(remote))
-        git(self.dir, "remote", "add", "origin", str(remote))
-        self.assertEqual(git(self.dir, "push", "-q", "origin", "main", check=False).returncode, 0)
-        self.assertTrue(marker.exists(), "the project's own pre-push hook must still run")
-        self.assertNotEqual(git(self.dir, "push", "--mirror", "origin", check=False).returncode, 0)
-        self.assertEqual(git(str(remote), "for-each-ref", "refs/kyb", "refs/notes").stdout, "")
+        with self.assertRaises(ForeignHook):
+            install(self.repo, BIN)
+        self.assertEqual(own.read_text(), "#!/bin/sh\nexit 0\n")  # untouched
+        self.assertFalse((self.dir / ".claude" / "settings.local.json").exists())  # capture not enabled
+        own.unlink()
+        git(self.dir, "config", "core.hooksPath", ".husky/_")
+        with self.assertRaises(ForeignHook):
+            install(self.repo, BIN)
+        self.assertFalse((self.dir / ".claude" / "settings.local.json").exists())
 
     def test_install_merges_claude_settings(self):
         settings = self.dir / ".claude" / "settings.local.json"

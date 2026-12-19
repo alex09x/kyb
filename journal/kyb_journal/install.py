@@ -22,47 +22,55 @@ MARK = "# kyb-journal hook"
 EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
 
 PRE_PUSH = f"""#!/bin/sh
-{MARK}: refuse to push the local session journal or its notes, then run the project's own hook
-refs_in="$(mktemp)"; trap 'rm -f "$refs_in"' EXIT
-cat > "$refs_in"
+{MARK}: refuse to push the local session journal or its notes
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$local_ref $remote_ref" in
     *refs/kyb/*|*refs/notes/kyb*)
       echo "kyb-journal: refusing to push $local_ref -> $remote_ref (the session journal stays local)" >&2
       exit 1 ;;
   esac
-done < "$refs_in"
-if [ -x "@CHAIN@" ]; then "@CHAIN@" "$@" < "$refs_in" || exit $?; fi
+done
 exit 0
 """
 
 POST_COMMIT = """#!/bin/sh
-{mark}: run the project's own hook, then link the commit to the session that made it
-if [ -x "@CHAIN@" ]; then "@CHAIN@" "$@"; fi
+{mark}: link the commit to the session that made it
 {exe} link >/dev/null 2>&1 || true
 """
 
 
-def _hook_file(repo: Repo, name: str, body: str) -> str:
-    """Install our hook; a project's own hook is kept as <name>.pre-kyb and run from ours,
-    with the same arguments and stdin, so the guard is never skipped."""
+class ForeignHook(RuntimeError):
+    """The project already has its own hook (or a hook manager such as Husky); the prototype
+    refuses to touch it, and journal capture is not enabled."""
+
+
+def _hooks_dir(repo: Repo) -> Path:
+    if repo.git("config", "--get", "core.hooksPath", check=False).strip():
+        raise ForeignHook("core.hooksPath is set (a hook manager such as Husky); install the journal hooks there by hand")
     hooks = Path(repo.git("rev-parse", "--git-path", "hooks").strip())
-    hooks = hooks if hooks.is_absolute() else repo.top / hooks
+    return hooks if hooks.is_absolute() else repo.top / hooks
+
+
+def _hook_file(repo: Repo, name: str, body: str) -> str:
+    """Install our hook only where none exists or the existing one is ours. A project's own
+    hook is never renamed or wrapped (hook managers find their scripts by name)."""
+    hooks = _hooks_dir(repo)
     hooks.mkdir(parents=True, exist_ok=True)
     p = hooks / name
-    kept = hooks / f"{name}.pre-kyb"
-    note = ""
     if p.exists() and MARK not in p.read_text(errors="replace"):
-        if kept.exists():
-            raise RuntimeError(f"{kept} already exists; resolve the hooks in {hooks} by hand")
-        p.rename(kept)
-        note = f" (the project's own hook kept as {kept.name} and still run)"
-    p.write_text(body.replace("@CHAIN@", str(kept)))
+        raise ForeignHook(f"{p} is the project's own hook; journal capture is not enabled")
+    p.write_text(body)
     p.chmod(0o755)
-    return f"installed {p}{note}"
+    return f"installed {p}"
 
 
 def install(repo: Repo, exe: str) -> list[str]:
+    # refuse before writing anything when either git hook belongs to the project
+    hooks = _hooks_dir(repo)
+    for name in ("pre-push", "post-commit"):
+        p = hooks / name
+        if p.exists() and MARK not in p.read_text(errors="replace"):
+            raise ForeignHook(f"{p} is the project's own hook; journal capture is not enabled")
     # the push guard goes in first: capture is enabled only once it is in place
     done = [_hook_file(repo, "pre-push", PRE_PUSH)]
     settings = repo.top / ".claude" / "settings.local.json"

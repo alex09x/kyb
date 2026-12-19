@@ -16,6 +16,11 @@ MASK = "[redacted]"
 
 # (name, pattern); a group named "s" masks only that part
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    # key = "value": masked whole, spaces and punctuation included; runs first so a token at the
+    # start of a quoted secret cannot leave the rest of it behind
+    ("quoted_assignment", re.compile(
+        r"(?i)\b(?:[a-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret))"
+        r"\s*[=:]\s*(?P<q>[\"'])(?!\[redacted\](?P=q))(?P<s>[^\"'\n]{3,})(?P=q)")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
     ("github", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
     ("openai_anthropic", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}\b")),
@@ -25,13 +30,11 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
     ("bearer", re.compile(r"(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/\-]{16,}=*)")),
     ("url_credentials", re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<s>[^\s/@]+)@")),
-    # a quoted value is masked whole, spaces and punctuation included
-    ("quoted_assignment", re.compile(
-        r"(?i)\b(?:[a-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret))"
-        r"\s*[=:]\s*(?P<q>[\"'])(?!\[redacted\])(?P<s>[^\"'\n]{3,})(?P=q)")),
+    # key = value, also after an opening quote that never closes; a value that is exactly the
+    # mask (already handled above) is skipped
     ("assignment", re.compile(
         r"(?i)\b(?:[a-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret))"
-        r"\s*[=:]\s*(?![\"']|\[redacted\])(?P<s>[^\s\"'`,;]{6,})")),
+        r"\s*[=:]\s*[\"']?(?!\[redacted\](?:[\"'\s,;]|$))(?P<s>[^\s\"'`,;]{6,})")),
 ]
 
 
