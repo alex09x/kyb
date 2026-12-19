@@ -27,15 +27,15 @@ use regex::Regex;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// At most this many new commits, oldest first, are looked at per run; the rest is named.
-const MAX_COMMITS: usize = 1000;
 const GH_TIMEOUT: Duration = Duration::from_secs(15);
+const LOCK_STALE: Duration = Duration::from_secs(30 * 60);
 
-/// Commit shas of pull request `n`, from `gh`; nothing when it is missing, slow or fails.
-fn pr_commits(repo: &Repo, n: &str) -> Vec<String> {
+/// Commit shas of pull request `n`, from `gh`; None when it is missing, slow or fails.
+fn pr_commits(repo: &Repo, n: &str) -> Option<Vec<String>> {
     let Ok(mut child) = Command::new("gh")
         .args(["pr", "view", n, "--json", "commits", "--jq", ".commits[].oid"])
         .current_dir(&repo.top)
@@ -44,7 +44,7 @@ fn pr_commits(repo: &Repo, n: &str) -> Vec<String> {
         .stderr(Stdio::null())
         .spawn()
     else {
-        return vec![];
+        return None;
     };
     // read while waiting: a long answer must not fill the pipe and stall gh until the timeout
     let reader = child.stdout.take().map(|mut s| {
@@ -62,12 +62,13 @@ fn pr_commits(repo: &Repo, n: &str) -> Vec<String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return vec![];
+                return None;
             }
         }
     }
-    let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
-    out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    let out = reader.and_then(|r| r.join().ok())?;
+    let shas: Vec<String> = out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    (!shas.is_empty()).then_some(shas)
 }
 
 fn patch_id(repo: &Repo, commit: &str) -> String {
@@ -104,10 +105,11 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     let subject = repo.git(&["log", "-1", "--format=%s", c]).trim().to_string();
     let pr = Regex::new(r"\(#(\d+)\)\s*$").expect("pr pattern");
     if let Some(n) = pr.captures(&subject).map(|m| m[1].to_string()) {
-        let mut out: BTreeSet<String> = pr_commits(repo, &n).into_iter().collect();
-        out.remove(c);
-        if !out.is_empty() {
-            return out; // the server's own answer
+        if let Some(shas) = pr_commits(repo, &n) {
+            // the server's own answer, even when it names only `c` itself: nothing is guessed
+            let mut out: BTreeSet<String> = shas.into_iter().collect();
+            out.remove(c);
+            return out;
         }
     }
     let mut out = BTreeSet::new();
@@ -159,11 +161,15 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
         bail!("no range: give FROM (the commit before the pull, ORIG_HEAD)");
     }
     let range = format!("{from}..{to}");
-    let all: Vec<String> = repo.git(&["rev-list", "--reverse", &range]).lines().map(String::from).collect();
+    // every commit of the range, parents first: the run is in the background, and a part
+    // left over would never be tied
+    let all: Vec<String> = repo.git_checked(&["rev-list", "--reverse", "--topo-order", &range])?.lines().map(String::from).collect();
+    // two pulls in a row start two runs: one at a time, so a tie is never written twice
+    let _lock = Lock::take(repo)?;
     let db = index::connect(repo)?;
     index::catch_up(repo, &db)?;
     let mut done = vec![];
-    for c in all.iter().take(MAX_COMMITS) {
+    for c in &all {
         let changed = changed_files(repo, c);
         let existing = repo.read_note(c);
         if !existing.is_empty() {
@@ -196,9 +202,38 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
         }
         done.push(format!("{} <- {}", &c[..12.min(c.len())], sessions.keys().cloned().collect::<Vec<_>>().join(", ")));
     }
-    if all.len() > MAX_COMMITS {
-        let last = &all[MAX_COMMITS - 1];
-        done.push(format!("{} more commits: run `journal merged {last} {to}`", all.len() - MAX_COMMITS));
-    }
     Ok(done)
+}
+
+/// A lock file in the private kyb directory, removed on drop; a lock older than LOCK_STALE
+/// was left by a run that died and is taken over.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(repo: &Repo) -> Result<Lock> {
+        let path = repo.kyb_dir()?.join("merged.lock");
+        let start = Instant::now();
+        loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Ok(Lock(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                    if age.is_some_and(|a| a > LOCK_STALE) {
+                        let _ = std::fs::remove_file(&path);
+                    } else if start.elapsed() > LOCK_STALE {
+                        bail!("{} is held by another run", path.display());
+                    } else {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }

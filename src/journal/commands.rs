@@ -152,8 +152,8 @@ fn written(input: &str) -> String {
 }
 
 /// The newest edit of `path` that wrote the blamed line's text, as (session, start of its
-/// turn, the edit).
-fn by_text(repo: &Repo, blame: &str, path: &str) -> Option<(String, i64, i64)> {
+/// turn, the edit); with `within`, only an edit inside one of those (session, first, last).
+fn by_text(repo: &Repo, blame: &str, path: &str, within: &[(String, i64, i64)]) -> Option<(String, i64, i64)> {
     let text = blame.lines().find_map(|l| l.strip_prefix('\t'))?.trim();
     if text.chars().count() < MIN_LINE_CHARS {
         return None;
@@ -173,7 +173,8 @@ fn by_text(repo: &Repo, blame: &str, path: &str) -> Option<(String, i64, i64)> {
     let rows: Vec<(String, String, i64)> =
         st.query_map(params![text, escaped, like], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?.filter_map(|r| r.ok()).collect();
     // the text must be in what the edit wrote, not only in the text it replaced or its output
-    let (_, session, seq) = rows.into_iter().find(|(sha, _, _)| {
+    let inside = |s: &str, q: i64| within.is_empty() || within.iter().any(|(w, a, b)| w == s && q >= *a && q <= *b);
+    let (_, session, seq) = rows.into_iter().filter(|(_, s, q)| inside(s, *q)).find(|(sha, _, _)| {
         let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
         let w = written(ev["data"]["input"].as_str().unwrap_or(""));
         ev["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path)) && (w.contains(text) || w.contains(escaped))
@@ -193,7 +194,7 @@ fn by_text(repo: &Repo, blame: &str, path: &str) -> Option<(String, i64, i64)> {
 fn of_merge(repo: &Repo, blame: &str, path: &str, all: &[Value]) -> Option<(String, i64, i64)> {
     let ranges: Vec<(String, i64, i64)> =
         all.iter().filter_map(|s| Some((s["session"].as_str()?.to_string(), s["events"][0].as_i64()?, s["events"][1].as_i64()?))).collect();
-    if let Some((s, _, _)) = by_text(repo, blame, path) {
+    if let Some((s, _, _)) = by_text(repo, blame, path, &ranges) {
         if let Some(r) = ranges.iter().find(|r| r.0 == s) {
             return Some(r.clone());
         }
@@ -220,7 +221,7 @@ pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
     let (session, first, last) = if note.is_empty() {
         // no link on this commit: a squash or rebase on the server made a new one. The edit
         // that wrote the line still holds its text.
-        let Some(found) = by_text(repo, &blame, path) else { return out };
+        let Some(found) = by_text(repo, &blame, path, &[]) else { return out };
         out["matched_by"] = Value::from("line text");
         found
     } else {

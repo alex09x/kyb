@@ -143,6 +143,11 @@ impl Repo {
         self.run(args, &[], None).map(|(ok, out, _)| if ok { out } else { String::new() }).unwrap_or_default()
     }
 
+    /// Like git, but a failure is an error with git's message.
+    pub fn git_checked(&self, args: &[&str]) -> Result<String> {
+        self.checked(args, &[], None)
+    }
+
     /// Like git, with `input` on stdin.
     pub fn git_input(&self, args: &[&str], input: &str) -> String {
         self.run(args, &[], Some(input.as_bytes())).map(|(ok, out, _)| if ok { out } else { String::new() }).unwrap_or_default()
