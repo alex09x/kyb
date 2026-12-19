@@ -40,6 +40,9 @@ class Embedder:
         self.tok.enable_padding()
         self.sess = ort.InferenceSession(str(d / "model.onnx"), providers=["CPUExecutionProvider"])
         self.inputs = {i.name for i in self.sess.get_inputs()}
+        # which model and recipe made a stored vector: a change invalidates the cache
+        st = (d / "model.onnx").stat()
+        self.fingerprint = f"{(d / 'model.onnx').resolve()}|{st.st_size}|{int(st.st_mtime)}|cls|{MAX_TOKENS}|{QUERY_PREFIX}"
 
     def _embed(self, texts: list[str]):
         np = self.np

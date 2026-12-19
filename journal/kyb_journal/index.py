@@ -28,6 +28,7 @@ CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(text, files, content='events', content_rowid='rowid',
   tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS vectors (rowid INTEGER PRIMARY KEY, vec BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
   INSERT INTO events_fts(rowid, text, files) VALUES (new.rowid, new.text, new.files); END;
 """
@@ -103,16 +104,28 @@ W_SEM = 0.8
 
 
 def _ensure_vectors(db: sqlite3.Connection, emb) -> None:
-    """Embed the events that have no vector yet (search time, in batches)."""
+    """Embed the events that have no vector yet (search time, in batches).
+
+    Vectors are computed outside any transaction and written one short transaction per batch, so
+    hooks are never kept waiting behind the model. A vector is stored only while its event still
+    has the same text (a concurrent rebuild may renumber rows). Vectors of another model are
+    dropped first."""
+    db.commit()
+    stamp = emb.fingerprint
+    row = db.execute("SELECT value FROM meta WHERE key = 'embedding'").fetchone()
+    if not row or row[0] != stamp:
+        with db:
+            db.execute("DELETE FROM vectors")
+            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding', ?)", (stamp,))
     missing = db.execute("SELECT e.rowid, e.text FROM events e LEFT JOIN vectors v ON v.rowid = e.rowid"
                          " WHERE v.rowid IS NULL AND e.text != ''").fetchall()
+    db.commit()  # end the read before the slow part
     for i in range(0, len(missing), 256):
         part = missing[i:i + 256]
         vecs = emb.passages([t for _, t in part])
-        db.executemany("INSERT OR REPLACE INTO vectors(rowid, vec) VALUES (?, ?)",
-                       [(rid, v.tobytes()) for (rid, _), v in zip(part, vecs)])
-    if missing:
-        db.commit()
+        with db:
+            db.executemany("INSERT OR REPLACE INTO vectors(rowid, vec) SELECT rowid, ? FROM events WHERE rowid = ? AND text = ?",
+                           [(v.tobytes(), rid, t) for (rid, t), v in zip(part, vecs)])
 
 
 def _vector_candidates(db: sqlite3.Connection, emb, text: str, where: list[str], args: list) -> list[dict]:
