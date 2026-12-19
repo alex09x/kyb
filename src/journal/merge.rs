@@ -14,8 +14,8 @@
 //! - a squash titled `... (#N)`: pull request N's commits, asked of `gh` (when installed);
 //!   when that answers, nothing else is guessed;
 //! - a rebased commit: a linked commit with the same subject and either the same patch or
-//!   the same author, author time and added lines (a rebase over nearby changes alters the
-//!   patch id, not these);
+//!   the same author, author time and removed and added lines on a shared file (a rebase over
+//!   nearby changes alters the patch id, not these);
 //! - a squash body listing `* subject` lines: linked commits with those subjects that
 //!   changed one of the same files.
 //!
@@ -87,15 +87,29 @@ fn changed_files(repo: &Repo, c: &str) -> BTreeSet<String> {
 }
 
 /// What a rebase keeps of a commit even when its context moved: author, author time and the
-/// lines it added, in order. Empty when the commit is gone (nothing to compare, no match).
+/// lines it removed and added, in order. Empty when the commit is gone or changed no text
+/// line (binary data): nothing to compare, so no match.
 fn rebase_key(repo: &Repo, c: &str) -> String {
     let author = repo.git(&["log", "-1", "--format=%an <%ae> %at", c]);
     if author.trim().is_empty() {
         return String::new();
     }
     let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c]);
-    let added: Vec<&str> = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).collect();
-    format!("{}\n{}", author.trim(), added.join("\n"))
+    let mut changed = vec![];
+    let mut in_hunk = false;
+    for l in diff.lines() {
+        if l.starts_with("diff --git ") {
+            in_hunk = false; // a file header: its ---/+++ lines are not content
+        } else if l.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk && (l.starts_with('+') || l.starts_with('-')) {
+            changed.push(l);
+        }
+    }
+    if changed.is_empty() {
+        return String::new();
+    }
+    format!("{}\n{}", author.trim(), changed.join("\n"))
 }
 
 /// A linked commit: its sha and the files it changed.
@@ -137,16 +151,16 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     let mut out = BTreeSet::new();
     let same = linked_with_subject(repo, db, &subject);
     if !same.is_empty() {
-        // a rebase keeps the subject, the author and the added lines; the patch id changes when
-        // the context moved, so either the same patch or the same author, time and added lines
+        // a rebase keeps the subject, the author and the changed lines; the patch id changes
+        // when the context moved, so either the same patch or the same author, time and lines
         let pid = patch_id(repo, c);
         let key = rebase_key(repo, c);
         out.extend(
             same.into_iter()
                 .filter(|l| {
                     l.head != c
-                        && !l.files.is_disjoint(changed)
-                        && ((!pid.is_empty() && patch_id(repo, &l.head) == pid) || (!key.is_empty() && rebase_key(repo, &l.head) == key))
+                        && ((!pid.is_empty() && patch_id(repo, &l.head) == pid)
+                            || (!key.is_empty() && !l.files.is_disjoint(changed) && rebase_key(repo, &l.head) == key))
                 })
                 .map(|l| l.head),
         );

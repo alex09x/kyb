@@ -161,7 +161,8 @@ fn a_rebase_over_a_nearby_change_is_still_its_sessions() {
     let p = json!({"session_id": "rb", "cwd": wt.to_string_lossy(), "tool_name": "Write",
                    "tool_input": {"file_path": wt.join("list.txt").to_string_lossy(), "content": text}});
     capture::record("claude", "PostToolUse", &p).unwrap();
-    git(&wt, &["commit", "-q", "-am", "append six"]);
+    let when = "2026-03-01T12:00:00Z";
+    git(&wt, &["commit", "-q", "-am", "append six", "--date", when]);
     link::link_commit(&Repo::find(&wt).unwrap()).unwrap();
     let source = out(&wt, &["rev-parse", "HEAD"]);
     // another session's commit with the same subject on the same file, in the same second
@@ -173,8 +174,10 @@ fn a_rebase_over_a_nearby_change_is_still_its_sessions() {
     let p = json!({"session_id": "imp", "cwd": far.to_string_lossy(), "tool_name": "Write",
                    "tool_input": {"file_path": far.join("list.txt").to_string_lossy(), "content": other}});
     capture::record("claude", "PostToolUse", &p).unwrap();
-    git(&far, &["commit", "-q", "-am", "append six"]);
+    git(&far, &["commit", "-q", "-am", "append six", "--date", when]);
     link::link_commit(&Repo::find(&far).unwrap()).unwrap();
+    let authored = |d: &Path| out(d, &["log", "-1", "--format=%an %ae %at"]);
+    assert_eq!(authored(&wt), authored(&far), "same author, same second");
     // main changes a line inside the patch's context, then the server rebases onto it
     std::fs::write(t.dir.join("list.txt"), lines("THREE", "")).unwrap();
     git(&t.dir, &["commit", "-q", "-am", "shout three"]);
@@ -186,6 +189,6 @@ fn a_rebase_over_a_nearby_change_is_still_its_sessions() {
     };
     assert_ne!(pid(&source), pid("HEAD"), "the context moved, so the patch did too");
     merge::map_merged(&t.repo, &before, "HEAD", "main").unwrap();
-    assert_eq!(seen(&t.dir, "lanterns"), set(&["rb"]), "tied by subject and author time");
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["rb"]), "tied by author, time and lines; not imp");
     assert_eq!(commands::why(&t.repo, "list.txt", 6)["session"], "rb");
 }
