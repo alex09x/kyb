@@ -176,17 +176,29 @@ fn insert(tx: &Connection, commit: &str, ev: &Value, text: &str, files: &str) ->
     Ok(())
 }
 
-fn behind_marker(repo: &Repo) -> Option<std::path::PathBuf> {
-    repo.kyb_dir().ok().map(|d| d.join("index-behind"))
+/// Marks of failed index writes: one empty file each, created whole, never rewritten.
+fn behind_dir(repo: &Repo) -> Result<std::path::PathBuf> {
+    Ok(repo.kyb_dir()?.join("index-behind.d"))
 }
 
 /// An index write failed after its event reached git: the next catch-up checks every event.
-/// Each mark is unique, so a catch-up clears only the mark it started from.
+/// Each failure leaves its own mark, and a catch-up removes only the marks it started from.
 pub fn mark_behind(repo: &Repo) -> Result<()> {
-    let p = behind_marker(repo).ok_or_else(|| anyhow::anyhow!("no kyb directory for the index-behind mark"))?;
+    let dir = behind_dir(repo)?;
+    std::fs::create_dir_all(&dir)?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    std::fs::write(p, format!("{nanos} {}", std::process::id()))?;
+    let name = format!("{nanos}-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], "");
+    std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(name))?;
     Ok(())
+}
+
+/// The marks present now; a directory that cannot be read is an error, not "no marks".
+fn marks(repo: &Repo) -> Result<Vec<std::path::PathBuf>> {
+    match std::fs::read_dir(behind_dir(repo)?) {
+        Ok(rd) => Ok(rd.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn known(db: &Connection, sha: &str) -> bool {
@@ -203,7 +215,9 @@ fn fill(repo: &Repo, db: &Connection, refname: &str, whole: bool) -> Result<()> 
             }
             break;
         }
-        let raw = repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")]);
+        // a failed read is an error (the pass must not count as whole); an event that does not
+        // parse never will, and is left out
+        let raw = repo.jgit(&["cat-file", "blob", &format!("{sha}:event.json")], None)?;
         if let Ok(ev) = serde_json::from_str::<Value>(&raw) {
             add(db, sha, &ev)?;
         }
@@ -216,21 +230,18 @@ fn fill(repo: &Repo, db: &Connection, refname: &str, whole: bool) -> Result<()> 
 /// to what it has; after a recorded failure every event is checked. One git call when all is
 /// well.
 pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
-    let marker = behind_marker(repo);
-    // the mark stays until a whole pass succeeded, and only the mark this pass started from is
-    // cleared: a writer that fails meanwhile leaves a new one for the next pass
-    let mark = marker.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
-    let whole = mark.is_some();
+    // the marks stay until a whole pass succeeded, and only the marks seen before it are
+    // removed: a writer that fails meanwhile leaves its own mark for the next pass
+    let before = marks(repo)?;
+    let whole = !before.is_empty();
     let refs = repo.jgit(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"], None)?;
     for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
         if whole || !known(db, tip) {
             fill(repo, db, r, whole)?;
         }
     }
-    if let (Some(p), Some(m)) = (marker, mark) {
-        if std::fs::read_to_string(&p).ok().as_deref() == Some(m.as_str()) {
-            let _ = std::fs::remove_file(p);
-        }
+    for m in before {
+        let _ = std::fs::remove_file(m);
     }
     Ok(())
 }

@@ -314,8 +314,11 @@ impl Repo {
             args.extend(["-m", title.trim()]);
             let commit = self.jgit(&args, None)?.trim().to_string();
             // compare-and-swap: an empty old value means "must not exist yet", sha1 and sha256 alike
-            if self.jgit(&["update-ref", &refname, &commit, &prev], None).is_ok() {
-                return Ok(commit);
+            match self.jgit(&["update-ref", &refname, &commit, &prev], None) {
+                Ok(_) => return Ok(commit),
+                // another writer moved the ref or holds its lock: retry; anything else is final
+                Err(e) if self.tip(&refname) != prev || format!("{e:#}").contains("cannot lock ref") => {}
+                Err(e) => return Err(e),
             }
         }
         bail!("could not update {refname}: other writers kept moving it")
