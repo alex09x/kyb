@@ -164,6 +164,17 @@ fn a_rebase_over_a_nearby_change_is_still_its_sessions() {
     git(&wt, &["commit", "-q", "-am", "append six"]);
     link::link_commit(&Repo::find(&wt).unwrap()).unwrap();
     let source = out(&wt, &["rev-parse", "HEAD"]);
+    // another session's commit with the same subject on the same file, in the same second
+    let far = t.tmp.path().join("far");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "far", far.to_str().unwrap()]);
+    prompt(&far, "imp", "imp lanterns: a different six");
+    let other = lines("three", "a different six\n");
+    std::fs::write(far.join("list.txt"), &other).unwrap();
+    let p = json!({"session_id": "imp", "cwd": far.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": far.join("list.txt").to_string_lossy(), "content": other}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    git(&far, &["commit", "-q", "-am", "append six"]);
+    link::link_commit(&Repo::find(&far).unwrap()).unwrap();
     // main changes a line inside the patch's context, then the server rebases onto it
     std::fs::write(t.dir.join("list.txt"), lines("THREE", "")).unwrap();
     git(&t.dir, &["commit", "-q", "-am", "shout three"]);

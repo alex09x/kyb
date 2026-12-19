@@ -14,7 +14,8 @@
 //! - a squash titled `... (#N)`: pull request N's commits, asked of `gh` (when installed);
 //!   when that answers, nothing else is guessed;
 //! - a rebased commit: a linked commit with the same subject and either the same patch or
-//!   the same author time and a shared file (a rebase over nearby changes alters the patch);
+//!   the same author, author time and added lines (a rebase over nearby changes alters the
+//!   patch id, not these);
 //! - a squash body listing `* subject` lines: linked commits with those subjects that
 //!   changed one of the same files.
 //!
@@ -85,16 +86,22 @@ fn changed_files(repo: &Repo, c: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The author time of a commit, which a rebase keeps; empty when the commit is gone.
-pub(super) fn authored_at(repo: &Repo, c: &str) -> String {
-    repo.git(&["log", "-1", "--format=%at", c]).trim().to_string()
+/// What a rebase keeps of a commit even when its context moved: author, author time and the
+/// lines it added, in order. Empty when the commit is gone (nothing to compare, no match).
+fn rebase_key(repo: &Repo, c: &str) -> String {
+    let author = repo.git(&["log", "-1", "--format=%an <%ae> %at", c]);
+    if author.trim().is_empty() {
+        return String::new();
+    }
+    let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c]);
+    let added: Vec<&str> = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).collect();
+    format!("{}\n{}", author.trim(), added.join("\n"))
 }
 
-/// A linked commit: its sha, the files it changed and its author time.
+/// A linked commit: its sha and the files it changed.
 struct Linked {
     head: String,
     files: BTreeSet<String>,
-    authored: String,
 }
 
 /// Linked commits (commit events) whose subject is `subject`.
@@ -110,9 +117,7 @@ fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<Linke
             if ev["data"]["summary"].as_str() != Some(subject) {
                 return None;
             }
-            // recorded at link time (the commit may be gone by now), else asked of git
-            let authored = ev["data"]["authored_at"].as_str().map(String::from).unwrap_or_else(|| authored_at(repo, &head));
-            Some(Linked { files: index::files_of(&files).into_iter().collect(), head, authored })
+            Some(Linked { files: index::files_of(&files).into_iter().collect(), head })
         })
         .collect()
 }
@@ -132,16 +137,16 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     let mut out = BTreeSet::new();
     let same = linked_with_subject(repo, db, &subject);
     if !same.is_empty() {
-        // a rebase keeps the subject and the author time; the patch changes when its context
-        // moved, so the same patch is enough, and so is the same author time on a shared file
+        // a rebase keeps the subject, the author and the added lines; the patch id changes when
+        // the context moved, so either the same patch or the same author, time and added lines
         let pid = patch_id(repo, c);
-        let at = authored_at(repo, c);
+        let key = rebase_key(repo, c);
         out.extend(
             same.into_iter()
                 .filter(|l| {
                     l.head != c
-                        && ((!at.is_empty() && l.authored == at && !l.files.is_disjoint(changed))
-                            || (!pid.is_empty() && patch_id(repo, &l.head) == pid))
+                        && !l.files.is_disjoint(changed)
+                        && ((!pid.is_empty() && patch_id(repo, &l.head) == pid) || (!key.is_empty() && rebase_key(repo, &l.head) == key))
                 })
                 .map(|l| l.head),
         );

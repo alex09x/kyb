@@ -259,15 +259,20 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
     // moved by a fast-forward; post-rewrite after a `pull --rebase` that replayed local
     // commits, from ORIG_HEAD, set by rebase. A local rebase only rewrites linked commits,
     // whose notes git carries over, and costs nothing.)
+    // without a reflog HEAD@{1} is missing and ORIG_HEAD stands in
     let tie = |guard: &str, start: &str| {
         format!(
-            "#!/bin/sh\n{MARK}: tie commits a pull brought to their sessions\n{guard}from=\"$(git rev-parse -q --verify '{start}')\"\n\
+            "#!/bin/sh\n{MARK}: tie commits a pull brought to their sessions\n{guard}\
+             from=\"$(git rev-parse -q --verify '{start}' || git rev-parse -q --verify ORIG_HEAD)\"\n\
              to=\"$(git rev-parse HEAD)\"\nbranch=\"$(git symbolic-ref -q --short HEAD)\"\n\
              [ -n \"$from\" ] && ( {} journal merged \"$from\" \"$to\" \"$branch\" >/dev/null 2>&1 & )\nexit 0\n",
             quote(exe)
         )
     };
-    for (name, guard, start) in [("post-merge", "", "HEAD@{1}"), ("post-rewrite", "[ \"$1\" = rebase ] || exit 0\n", "ORIG_HEAD")] {
+    // (`merge --squash` runs post-merge with 1 and moves nothing: skipped)
+    for (name, guard, start) in
+        [("post-merge", "[ \"$1\" = 1 ] && exit 0\n", "HEAD@{1}"), ("post-rewrite", "[ \"$1\" = rebase ] || exit 0\n", "ORIG_HEAD")]
+    {
         let path = hooks.join(name);
         if path.exists() && !ours(&path) {
             done.push(format!(
