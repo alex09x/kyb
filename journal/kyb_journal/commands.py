@@ -32,7 +32,8 @@ def search(repo: Repo, q: str, limit: int = 10) -> list[dict]:
              **({"code_commit": r["head"][:12]} if r["type"] == "commit" else {})} for r in rows]
 
 
-TURN_TEXT_LIMIT = 4000
+# 12000 measured best on the private MemROI lab (4000 cut facts from the tail of long turns)
+TURN_TEXT_LIMIT = int(os.environ.get("KYB_JOURNAL_TURN_CHARS") or 12000)
 
 
 def search_turns(repo: Repo, q: str, limit: int = 5) -> list[dict]:
