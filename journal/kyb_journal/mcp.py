@@ -45,8 +45,16 @@ def serve(cwd: str = ".") -> None:
     for line in sys.stdin:
         if not line.strip():
             continue
-        msg = json.loads(line)
-        mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = None
+        if not isinstance(msg, dict):
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}) + "\n")
+            sys.stdout.flush()
+            continue
+        mid, method, params = msg.get("id"), msg.get("method"), msg.get("params")
+        params = params if isinstance(params, dict) else {}
         if mid is None:
             continue  # notifications need no answer
         if method == "initialize":

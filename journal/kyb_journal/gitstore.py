@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -89,15 +90,26 @@ class Repo:
         return self.kyb_dir / "journal.git"
 
     def _ensure_journal(self) -> None:
+        """Create the private store fully configured in a temporary directory, then move it into
+        place in one rename, so a concurrent hook never sees a half-made repository. Same object
+        format as the project (sha1 or sha256), so it can name the project's commits."""
         j = self.journal_dir
         if (j / "HEAD").exists():
             return
+        fmt = self._run(["rev-parse", "--show-object-format"], {}, None, False).strip() or "sha1"
         old = os.umask(0o077)
         try:
-            subprocess.run(["git", "init", "-q", "--bare", str(j)], check=True, capture_output=True)
-            subprocess.run(["git", "--git-dir", str(j), "config", "core.sharedRepository", "0600"], check=True)
-            (j / "objects" / "info").mkdir(parents=True, exist_ok=True)
-            (j / "objects" / "info" / "alternates").write_text(str((self.common / "objects").resolve()) + "\n")
+            tmp = Path(tempfile.mkdtemp(prefix="journal.git.", dir=self.kyb_dir))
+            subprocess.run(["git", "init", "-q", "--bare", f"--object-format={fmt}", str(tmp)], check=True, capture_output=True)
+            subprocess.run(["git", "--git-dir", str(tmp), "config", "core.sharedRepository", "0600"], check=True)
+            (tmp / "objects" / "info").mkdir(parents=True, exist_ok=True)
+            (tmp / "objects" / "info" / "alternates").write_text(str((self.common / "objects").resolve()) + "\n")
+            try:
+                tmp.rename(j)
+            except OSError:
+                if not (j / "HEAD").exists():
+                    raise
+                shutil.rmtree(tmp, ignore_errors=True)  # another hook won the race; drop our copy
         finally:
             os.umask(old)
 
@@ -157,10 +169,11 @@ class Repo:
                     args += ["-p", self.snapshot()]
             title = f"{event.get('type')} #{event.get('seq')} {event.get('agent', '')}".strip()
             commit = self.jgit(*args, "-m", title).strip()
-            ok = self.jgit("update-ref", ref, commit, prev or "0" * 40, check=False) is not None and \
-                self.tip(ref) == commit
-            if ok:
+            try:  # compare-and-swap: fails when another writer moved the ref since `prev`
+                self.jgit("update-ref", ref, commit, prev or "0" * 40)
                 return commit
+            except RuntimeError:
+                continue
         raise RuntimeError(f"could not update {ref}: concurrent writers")
 
     # -- reads -----------------------------------------------------------------
@@ -180,8 +193,8 @@ class Repo:
         return [l for l in self.jgit("for-each-ref", "--format=%(refname)", JOURNAL_PREFIX).split() if l]
 
     # -- notes in the project repository (ids only) ----------------------------------
-    def note(self, commit: str, text: str) -> None:
-        self.git("notes", "--ref", NOTES_REF, "add", "-f", "-m", text, commit)
+    def note(self, commit: str, text: str, force: bool = True) -> None:
+        self.git("notes", "--ref", NOTES_REF, "add", *(["-f"] if force else []), "-m", text, commit)
 
     def read_note(self, commit: str) -> str:
         return self.git("notes", "--ref", NOTES_REF, "show", commit, check=False).strip()

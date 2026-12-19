@@ -38,9 +38,21 @@ class JournalTest(unittest.TestCase):
         git(self.dir, "add", "app.py")
         git(self.dir, "commit", "-q", "-m", "init")
         self.repo = Repo.find(self.dir)
+        # the tests exercise the redaction path explicitly; the prototype ships with it off
+        self._redact = capture.REDACT
+        capture.REDACT = True
 
     def tearDown(self):
+        capture.REDACT = self._redact
         self.tmp.cleanup()
+
+    def test_redaction_is_off_unless_asked_for(self):
+        env = dict(os.environ)
+        env.pop("KYB_JOURNAL_REDACT", None)
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                            "from kyb_journal import capture; print(capture.REDACT)", str(Path(BIN).parents[1])],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.stdout.strip(), "False")
 
     def _session(self, sid="s-1"):
         transcript = Path(self.tmp.name) / "t.jsonl"

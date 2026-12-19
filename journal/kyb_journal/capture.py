@@ -24,6 +24,13 @@ TOOL_OUTPUT_LIMIT = 2000
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # a work-tree snapshot writes file contents into git objects without redaction: opt-in only
 SNAPSHOTS = os.environ.get("KYB_JOURNAL_SNAPSHOTS") == "1"
+# redaction is off in the prototype (owner's call, 2026-12-18: test the journal as it is first);
+# KYB_JOURNAL_REDACT=1 turns it on. The store is private and never pushed either way.
+REDACT = os.environ.get("KYB_JOURNAL_REDACT") == "1"
+
+
+def _redact(obj):
+    return redact_obj(obj) if REDACT else (obj, 0)
 LINK_WINDOW_S = 6 * 3600
 
 
@@ -90,10 +97,10 @@ def record(agent: str, hook: str, payload: dict) -> str | None:
         kind, data = "reply", {"reply": _last_reply(payload.get("transcript_path"))}
     else:
         return None
-    data, masked = redact_obj(data)
+    data, masked = _redact(data)
     if kind in ("edit", "tool"):
         data["input"], data["output"] = _clip(data["input"], 800), _clip(data["output"])
-    branch, mb = redact_obj(branch)
+    branch, mb = _redact(branch)
     ev = {"v": 1, "type": kind, "session": session, "seq": 0, "agent": agent, "at": int(time.time()),
           "head": head, "branch": branch, "worktree": repo.worktree_id, "data": data, "redacted": masked + mb}
     commit = repo.append(session, ev, with_snapshot=(kind == "reply" and SNAPSHOTS))
@@ -113,6 +120,8 @@ def link_commit(repo: Repo) -> str | None:
                            head, check=False).split("\0")) - {""}
     if not changed:
         return None  # an empty commit is attributed to nobody
+    if repo.read_note(head):
+        return None  # already attributed: a second link must not overwrite the first
     with closing(index.connect(repo)) as db:
         candidates = [r[0] for r in db.execute(
             "SELECT session FROM events WHERE worktree = ? AND type != 'commit' AND at >= ?"
@@ -132,10 +141,10 @@ def link_commit(repo: Repo) -> str | None:
                 continue  # only a session that edited one of this commit's files can claim it
             first, last = min(s for s, _, _ in rows), max(s for s, _, _ in rows)
             # the note first: if it fails, no commit event marks these events as linked
-            repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last]}))
-            data, masked = redact_obj({"commit": head, "files": sorted(changed), "events": [first, last],
-                                       "summary": repo.git("log", "-1", "--format=%s", head).strip()})
-            br, mb = redact_obj(branch)
+            repo.note(head, json.dumps({"kyb_journal": 1, "session": session, "events": [first, last]}), force=False)
+            data, masked = _redact({"commit": head, "files": sorted(changed), "events": [first, last],
+                                    "summary": repo.git("log", "-1", "--format=%s", head).strip()})
+            br, mb = _redact(branch)
             ev = {"v": 1, "type": "commit", "session": session, "seq": 0, "agent": "git", "at": int(time.time()),
                   "head": head, "branch": br, "worktree": repo.worktree_id, "data": data, "redacted": masked + mb}
             commit = repo.append(session, ev)
