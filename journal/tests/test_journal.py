@@ -284,6 +284,17 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(types.count("commit"), 1)
         self.assertIsNone(capture.link_commit(self.repo))  # and only once
 
+    def test_hybrid_search_finds_a_paraphrase_with_no_shared_word(self):
+        from kyb_journal import embed
+        if embed.get() is None:
+            self.skipTest("no embedding model (set KYB_JOURNAL_MODEL) or packages")
+        for i, text in enumerate(["We switched the storage back to JSON because the target Python lacks sqlite3.",
+                                  "Lunch order: two pizzas for the team on Friday.",
+                                  "Rename the CLI flag --verbose to --debug."]):
+            capture.record("claude", "UserPromptSubmit", {"session_id": f"h-{i}", "cwd": str(self.dir), "prompt": text})
+        hits = commands.search(self.repo, "why did we abandon the database engine")
+        self.assertEqual(hits[0]["session"], "h-0")
+
     def test_a_prompt_with_an_image_starts_a_new_reply(self):
         t = Path(self.tmp.name) / "img.jsonl"
         t.write_text("\n".join(json.dumps(x) for x in [

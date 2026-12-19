@@ -16,6 +16,7 @@ import sqlite3
 import time
 from contextlib import closing
 
+from . import embed
 from .gitstore import Repo
 
 SCHEMA = """
@@ -26,6 +27,7 @@ CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(text, files, content='events', content_rowid='rowid',
   tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS vectors (rowid INTEGER PRIMARY KEY, vec BLOB NOT NULL);
 CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
   INSERT INTO events_fts(rowid, text, files) VALUES (new.rowid, new.text, new.files); END;
 """
@@ -70,7 +72,7 @@ def add(db: sqlite3.Connection, commit: str, ev: dict) -> None:
 
 def rebuild(repo: Repo) -> int:
     with closing(connect(repo)) as db:
-        db.executescript("DELETE FROM events; INSERT INTO events_fts(events_fts) VALUES('rebuild');")
+        db.executescript("DELETE FROM events; DELETE FROM vectors; INSERT INTO events_fts(events_fts) VALUES('rebuild');")
         n = 0
         for ref in repo.sessions():
             for sha, ev in repo.events(ref):
@@ -93,6 +95,40 @@ def parse_query(q: str) -> tuple[str, dict]:
         else:
             words.append(tok)
     return " ".join(words), filters
+
+
+BUDGET = 24
+RRF_K = 5.0
+W_SEM = 0.8
+
+
+def _ensure_vectors(db: sqlite3.Connection, emb) -> None:
+    """Embed the events that have no vector yet (search time, in batches)."""
+    missing = db.execute("SELECT e.rowid, e.text FROM events e LEFT JOIN vectors v ON v.rowid = e.rowid"
+                         " WHERE v.rowid IS NULL AND e.text != ''").fetchall()
+    for i in range(0, len(missing), 256):
+        part = missing[i:i + 256]
+        vecs = emb.passages([t for _, t in part])
+        db.executemany("INSERT OR REPLACE INTO vectors(rowid, vec) VALUES (?, ?)",
+                       [(rid, v.tobytes()) for (rid, _), v in zip(part, vecs)])
+    if missing:
+        db.commit()
+
+
+def _vector_candidates(db: sqlite3.Connection, emb, text: str, where: list[str], args: list) -> list[dict]:
+    """The BUDGET events nearest to the query among those passing the filters."""
+    _ensure_vectors(db, emb)
+    np = emb.np
+    sql = ("SELECT e.*, substr(e.text, 1, 160) AS snip, v.vec FROM events e JOIN vectors v ON v.rowid = e.rowid"
+           + (" WHERE " + " AND ".join(where) if where else ""))
+    cur = db.execute(sql, args)
+    cols = [c[0] for c in cur.description]
+    rows = [dict(zip(cols, r)) for r in cur]
+    if not rows:
+        return []
+    mat = np.frombuffer(b"".join(r.pop("vec") for r in rows), dtype=np.float32).reshape(len(rows), -1)
+    sims = mat @ emb.query(text)
+    return [rows[i] for i in np.argsort(-sims)[:BUDGET]]
 
 
 def search(db: sqlite3.Connection, q: str, limit: int = 10) -> list[dict]:
@@ -122,7 +158,27 @@ def search(db: sqlite3.Connection, q: str, limit: int = 10) -> list[dict]:
             return []
         sql = ("SELECT e.*, snippet(events_fts, 0, '[', ']', '…', 12) AS snip FROM events_fts f JOIN events e ON e.rowid = f.rowid"
                " WHERE events_fts MATCH ?" + "".join(f" AND {w}" for w in where) + " ORDER BY bm25(events_fts) LIMIT ?")
-        rows = db.execute(sql, [" OR ".join(terms), *args, limit])
+        emb = embed.get()
+        if emb is None:
+            rows = db.execute(sql, [" OR ".join(terms), *args, limit])
+        else:
+            # hybrid, as the KYB server does it: the lexical and the vector rankings fused with
+            # reciprocal rank fusion (k=5, vector weight 0.8), each side taking BUDGET candidates
+            cur = db.execute(sql, [" OR ".join(terms), *args, BUDGET])
+            cols = [c[0] for c in cur.description]
+            lexical = [dict(zip(cols, r)) for r in cur]
+            semantic = _vector_candidates(db, emb, text, where, args)
+            scores: dict[str, float] = {}
+            by_key: dict[str, dict] = {}
+            for i, r in enumerate(lexical):
+                scores[r["commit_sha"]] = scores.get(r["commit_sha"], 0.0) + (1 - W_SEM) / (RRF_K + i + 1)
+                by_key[r["commit_sha"]] = r
+            for i, r in enumerate(semantic):
+                scores[r["commit_sha"]] = scores.get(r["commit_sha"], 0.0) + W_SEM / (RRF_K + i + 1)
+                by_key.setdefault(r["commit_sha"], r)
+            # equal scores: the newer event first, so a later value outranks the one it replaced
+            order = sorted(scores, key=lambda k: (-scores[k], -by_key[k]["at"]))[:limit]
+            return [by_key[k] for k in order]
     else:
         sql = "SELECT e.*, substr(e.text, 1, 160) AS snip FROM events e" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY e.at DESC LIMIT ?"
         rows = db.execute(sql, [*args, limit])
