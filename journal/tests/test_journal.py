@@ -301,7 +301,7 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(len(turns), 1)  # the reply and the prompt are one turn, given once
         t = turns[0]
         self.assertTrue(t["request"].startswith("make a() return two"))
-        self.assertIn("returns 2", t["reply"])
+        self.assertIn("returns 2", " ".join(e["text"] for e in t["events"] if e["type"] == "reply"))
         self.assertEqual(t["files_edited"], ["app.py"])
         self.assertEqual(t["turn_events"], [1, 3])
 

@@ -20,7 +20,7 @@ from . import index
 from .gitstore import Repo
 from .redact import redact_obj
 
-TOOL_OUTPUT_LIMIT = 2000
+TOOL_OUTPUT_LIMIT = int(os.environ.get("KYB_JOURNAL_TOOL_CHARS") or 2000)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # a work-tree snapshot writes file contents into git objects without redaction: opt-in only
 SNAPSHOTS = os.environ.get("KYB_JOURNAL_SNAPSHOTS") == "1"

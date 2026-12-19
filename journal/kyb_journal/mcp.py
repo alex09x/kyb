@@ -17,7 +17,7 @@ from . import commands
 from .gitstore import Repo
 
 TOOLS = [
-    {"name": "journal_search", "description": "Search this project's local session journal and get whole turns back: the request, the agent's reply, the files edited and the commits made, with the date; the newest turns win ties. Words match whole words or prefixes, and meaning when the embedding model is installed; qualifiers: file:PATH agent:NAME after:2d session:ID type:prompt|reply|edit|tool|commit. Search in the language the conversation was held in, and by exact identifiers.",
+    {"name": "journal_search", "description": "Search this project's local session journal and get the matching turns back: the request, the matched events (replies, tool results, edits) with the events around them, the files edited and the commits made, with the date; the newest turns win ties. Long turns are cut to the part around the match; journal_show gives the whole turn. Words match whole words or prefixes, and meaning when the embedding model is installed; qualifiers: file:PATH agent:NAME after:2d session:ID type:prompt|reply|edit|tool|commit. Search in the language the conversation was held in, and by exact identifiers.",
      "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["q"]}},
     {"name": "journal_recent", "description": "The latest sessions in this project: first prompt, files edited, commits made.",
      "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},

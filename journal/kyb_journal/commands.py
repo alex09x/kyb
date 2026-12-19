@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from contextlib import closing
 from pathlib import Path
@@ -32,47 +33,105 @@ def search(repo: Repo, q: str, limit: int = 10) -> list[dict]:
              **({"code_commit": r["head"][:12]} if r["type"] == "commit" else {})} for r in rows]
 
 
-# 12000 measured best on the private MemROI lab (4000 cut facts from the tail of long turns)
-TURN_TEXT_LIMIT = int(os.environ.get("KYB_JOURNAL_TURN_CHARS") or 12000)
+# What one search hands the reader, all turns together. The probe tool and MCP clients cut a
+# longer answer blindly, so the turns are fitted inside it instead.
+SEARCH_CHARS = int(os.environ.get("KYB_JOURNAL_SEARCH_CHARS") or 18000)
+REQUEST_CHARS = 800
+FOCUS_CHARS = 2400
+NEIGHBOUR_CHARS = 700
+
+
+def _terms(q: str) -> list[str]:
+    return [w for w in re.findall(r"\w+", q.lower()) if len(w) >= 3]
+
+
+def _readable(text: str) -> str:
+    """Tool calls and outputs often hold JSON inside JSON; layers of escaping (\\\\\\\\n, \\\\\\")
+    hide the words and eat the budget, so runs of backslashes before n, t and quotes are undone."""
+    text = re.sub(r"\\+n", "\n", text)
+    text = re.sub(r"\\+t", "\t", text)
+    return re.sub(r"\\+([\"'/])", r"\1", text)
+
+
+def _window(text: str, terms: list[str], size: int) -> str:
+    """At most size characters of text, where the most different query words occur together."""
+    text = _readable(text)
+    if len(text) <= size:
+        return text
+    low = text.lower()
+    hits = sorted((m.start(), w) for w in terms for m in re.finditer(re.escape(w), low))[:2000]
+    best, start = 0, 0
+    for i, (pos, _) in enumerate(hits):
+        seen = set()
+        for p, w in hits[i:]:
+            if p >= pos + size * 2 // 3:
+                break
+            seen.add(w)
+        if len(seen) > best:
+            best, start = len(seen), max(0, pos - size // 3)
+    start = min(start, len(text) - size)
+    return ("…" if start else "") + text[start:start + size] + ("…" if start + size < len(text) else "")
+
+
+def _turn(db, session: str, start: int, focus: list[int], terms: list[str], budget: int) -> dict:
+    """One turn fitted into budget characters: its request, the events that matched, then the
+    events nearest to them, kept in the order they happened."""
+    nxt = db.execute("SELECT MIN(seq) FROM events WHERE session = ? AND type = 'prompt' AND seq > ?",
+                     (session, start)).fetchone()[0]
+    rows = db.execute("SELECT seq, type, at, text, files FROM events WHERE session = ? AND seq >= ? AND seq < ? ORDER BY seq",
+                      (session, start, nxt if nxt is not None else 10 ** 9)).fetchall()
+    request = _window("\n\n".join(r[3] for r in rows if r[1] == "prompt"), terms, min(REQUEST_CHARS, budget // 4))
+    left = budget - len(request)
+    picked: dict[int, str] = {}
+    body = [r for r in rows if r[1] != "prompt"]
+    for seq in focus:  # the matched events first, each around its match
+        row = next((r for r in body if r[0] == seq), None)
+        if row is None or seq in picked or left <= 0:
+            continue
+        picked[seq] = _window(row[3], terms, min(FOCUS_CHARS, max(left // 2, 300)))
+        left -= len(picked[seq])
+    near = sorted((r for r in body if r[0] not in picked),
+                  key=lambda r: min((abs(r[0] - f) for f in focus), default=0))
+    for row in near:  # then their neighbours, nearest first, while the budget lasts
+        if left < 200:
+            break
+        picked[row[0]] = _window(row[3], terms, min(NEIGHBOUR_CHARS, left))
+        left -= len(picked[row[0]])
+    events = [{"seq": r[0], "type": r[1], "text": picked[r[0]]} for r in body if r[0] in picked]
+    return {"session": session, "turn_events": [rows[0][0], rows[-1][0]] if rows else [start, start],
+            "at": _when(rows[0][2]) if rows else "", "request": request, "events": events,
+            "events_left_out": len(body) - len(events),
+            "files_edited": sorted({f for r in rows if r[1] == "edit" for f in index.files_of(r[4])}),
+            "commits": [r[3] for r in rows if r[1] == "commit"]}
 
 
 def search_turns(repo: Repo, q: str, limit: int = 5) -> list[dict]:
-    """Search events, return whole turns: from the prompt that opened the turn of each hit up to
-    the next prompt, with the request, the reply, the files edited and the commits made, so the
-    reader gets the question and its answer together. Turns are ranked by their best hit."""
-    out: list[dict] = []
-    seen: set[tuple[str, int]] = set()
+    """Search events and return the turns they belong to (a turn runs from a prompt to the next
+    one), best turn first. Long agent turns hold dozens of replies and tool results, so each turn
+    is cut to the events that matched and the ones around them; all turns together fit in
+    SEARCH_CHARS. journal_show gives a whole turn when more is needed."""
+    limit = max(1, min(int(limit), 8))
+    terms = _terms(q)
+    order: list[tuple[str, int]] = []
+    focus: dict[tuple[str, int], list[int]] = {}
     with closing(index.connect(repo)) as db:
         for hit in index.search(db, q, max(limit * 4, 20)):
             session, seq = hit["session"], hit["seq"]
             start = db.execute("SELECT COALESCE(MAX(seq), 1) FROM events WHERE session = ? AND type = 'prompt' AND seq <= ?",
                                (session, seq)).fetchone()[0]
-            if (session, start) in seen:
-                continue
-            seen.add((session, start))
-            nxt = db.execute("SELECT MIN(seq) FROM events WHERE session = ? AND type = 'prompt' AND seq > ?",
-                             (session, start)).fetchone()[0]
-            rows = db.execute("SELECT seq, type, at, text, files FROM events WHERE session = ? AND seq >= ? AND seq < ? ORDER BY seq",
-                              (session, start, nxt if nxt is not None else 10 ** 9)).fetchall()
-            prompt = "\n\n".join(t for _, ty, _, t, _ in rows if ty == "prompt")
-            reply = "\n\n".join(t for _, ty, _, t, _ in rows if ty == "reply")
-            files = sorted({f for _, ty, _, _, fs in rows if ty == "edit" for f in index.files_of(fs)})
-            commits = [t for _, ty, _, t, _ in rows if ty == "commit"]
-            # tool results of the turn (already clipped when recorded); the hit's own event first
-            tools = [(s, t) for s, ty, _, t, _ in rows if ty in ("tool", "edit")]
-            tools.sort(key=lambda x: x[0] != seq)
-            tool_text, used = [], 0
-            for _, t in tools:
-                if used + len(t) > TURN_TEXT_LIMIT:
-                    break
-                tool_text.append(t)
-                used += len(t)
-            out.append({"session": session, "turn_events": [rows[0][0], rows[-1][0]] if rows else [start, start],
-                        "at": _when(rows[0][2] if rows else hit["at"]),
-                        "request": prompt[:TURN_TEXT_LIMIT], "reply": reply[:TURN_TEXT_LIMIT],
-                        "tool_results": tool_text, "files_edited": files, "commits": commits, "matched": hit["snip"]})
-            if len(out) >= limit:
-                break
+            key = (session, start)
+            if key not in focus:
+                if len(order) >= limit:
+                    continue
+                order.append(key)
+                focus[key] = []
+            focus[key].append(seq)
+        out: list[dict] = []
+        left = SEARCH_CHARS
+        for i, key in enumerate(order):
+            turn = _turn(db, key[0], key[1], focus[key], terms, left // (len(order) - i))
+            left -= len(json.dumps(turn, ensure_ascii=False))
+            out.append(turn)
     return out
 
 
