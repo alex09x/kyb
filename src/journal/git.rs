@@ -52,6 +52,25 @@ impl std::fmt::Display for NotARepo {
 
 impl std::error::Error for NotARepo {}
 
+const INHERITED_LOCATION: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+];
+
+/// git with no repository location inherited from the caller.
+fn isolated_git() -> Command {
+    let mut cmd = Command::new("git");
+    for k in INHERITED_LOCATION {
+        cmd.env_remove(k);
+    }
+    cmd
+}
+
 impl Repo {
     pub fn find(cwd: &Path) -> Result<Repo> {
         let out = Command::new("git")
@@ -83,6 +102,13 @@ impl Repo {
             .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if envs.iter().any(|(k, _)| *k == "GIT_DIR") {
+            // an inherited location (a hook runs with some of these set) must never send the
+            // journal's refs or objects into the project's repository
+            for k in INHERITED_LOCATION {
+                cmd.env_remove(k);
+            }
+        }
         for (k, v) in envs {
             cmd.env(k, v);
         }
@@ -150,13 +176,13 @@ impl Repo {
         let tmp = kyb.join(format!("journal.git.{}.tmp", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let tmp_s = tmp.to_string_lossy().to_string();
-        let ok = Command::new("git")
+        let ok = isolated_git()
             .args(["init", "-q", "--bare", &format!("--object-format={fmt}"), &tmp_s])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()?
             .success()
-            && Command::new("git").args(["--git-dir", &tmp_s, "config", "core.sharedRepository", "0600"]).status()?.success();
+            && isolated_git().args(["--git-dir", &tmp_s, "config", "core.sharedRepository", "0600"]).status()?.success();
         if !ok {
             let _ = std::fs::remove_dir_all(&tmp);
             bail!("could not create the journal store");
@@ -205,13 +231,22 @@ impl Repo {
                 dash = true;
             }
         }
-        let mut clean: String = clean.chars().take(80).collect();
+        let mut clean: String = clean.chars().take(64).collect();
         while clean.contains("..") {
             clean = clean.replace("..", "-");
         }
-        // git refuses ref components that start with a dot or end in .lock
-        let clean = clean.trim_start_matches('.').trim_end_matches(".lock").to_string();
-        format!("{JOURNAL_PREFIX}{}", if clean.is_empty() { "unknown" } else { &clean })
+        // git refuses ref components that start with a dot or end in a dot or .lock
+        let mut clean = clean.trim_start_matches('.').to_string();
+        while clean.ends_with('.') || clean.ends_with(".lock") {
+            clean = clean.trim_end_matches('.').trim_end_matches(".lock").to_string();
+        }
+        if clean != session {
+            // any change could make two sessions share a ref: tell them apart by a hash
+            let digest = Sha256::digest(session.as_bytes());
+            let tag: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+            clean = if clean.is_empty() { tag } else { format!("{clean}-{tag}") };
+        }
+        format!("{JOURNAL_PREFIX}{clean}")
     }
 
     pub fn tip(&self, refname: &str) -> String {

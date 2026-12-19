@@ -54,9 +54,10 @@ pub fn model_dir() -> Option<PathBuf> {
 pub fn load_embedder() -> Option<(Embedder, String)> {
     let dir = model_dir()?;
     let meta = std::fs::metadata(dir.join("model.onnx")).ok()?;
-    let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    // which model and recipe made a stored vector: a change throws the old vectors out
-    let stamp = format!("{}|{}|{mtime}|cls|512|int8|chunk", dir.display(), meta.len());
+    let tok = std::fs::metadata(dir.join("tokenizer.json")).ok()?;
+    let at = |m: &std::fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    // which model, tokenizer and recipe made a stored vector: a change throws the old vectors out
+    let stamp = format!("{}|{}|{}|{}|{}|cls|512|int8|chunk", dir.display(), meta.len(), at(&meta)?, tok.len(), at(&tok)?);
     Embedder::load(&dir).ok().map(|e| (e, stamp))
 }
 

@@ -101,12 +101,14 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
                 }
             }
         }
-        let rows: Vec<(i64, String, String)> = {
-            let mut st = db.prepare("SELECT seq, type, files FROM events WHERE session = ?1 AND seq > ?2 AND type != 'commit'")?;
-            let r = st.query_map(params![session, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows: Vec<(i64, String, String, i64)> = {
+            let mut st = db.prepare("SELECT seq, type, files, at FROM events WHERE session = ?1 AND seq > ?2 AND type != 'commit'")?;
+            let r = st.query_map(params![session, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             r.collect::<rusqlite::Result<_>>()?
         };
-        let edited: BTreeSet<String> = rows.iter().filter(|r| r.1 == "edit").flat_map(|r| index::files_of(&r.2)).collect();
+        // the edit itself must be recent: an old unlinked edit does not claim a later commit
+        let edited: BTreeSet<String> =
+            rows.iter().filter(|r| r.1 == "edit" && r.3 >= since_at).flat_map(|r| index::files_of(&r.2)).collect();
         if rows.is_empty() || edited.is_disjoint(&changed) {
             continue; // only a session that edited one of this commit's files can claim it
         }

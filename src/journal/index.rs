@@ -33,8 +33,10 @@ CREATE TABLE IF NOT EXISTS events (
   text TEXT NOT NULL DEFAULT '', worktree TEXT, cold INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE INDEX IF NOT EXISTS events_at ON events(at);
+-- AUTOINCREMENT: a chunk id is never reused, even after a rebuild, so an embedding computed
+-- outside a transaction can never be stored against another chunk's text
 CREATE TABLE IF NOT EXISTS chunks (
-  id INTEGER PRIMARY KEY, event INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, event INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS chunks_event ON chunks(event);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, files, content='', contentless_delete=1,
   tokenize='unicode61 remove_diacritics 2');
@@ -107,7 +109,20 @@ pub fn chunks(text: &str) -> Vec<(usize, usize)> {
 pub fn add(db: &Connection, commit: &str, ev: &Value) -> Result<()> {
     let text = event_text(ev);
     let files = files_json(ev);
-    let tx = db.unchecked_transaction()?;
+    // a savepoint, not a transaction: rebuild calls this inside its own
+    db.execute_batch("SAVEPOINT add_event")?;
+    let r = insert(db, commit, ev, &text, &files);
+    match r {
+        Ok(()) => db.execute_batch("RELEASE add_event")?,
+        Err(e) => {
+            let _ = db.execute_batch("ROLLBACK TO add_event; RELEASE add_event");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+fn insert(tx: &Connection, commit: &str, ev: &Value, text: &str, files: &str) -> Result<()> {
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO events(commit_sha, session, seq, type, agent, at, head, branch, files, text, worktree)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -127,8 +142,8 @@ pub fn add(db: &Connection, commit: &str, ev: &Value) -> Result<()> {
     )?;
     if inserted == 1 {
         let rowid = tx.last_insert_rowid();
-        let file_words = files_of(&files).join(" ");
-        for (i, (s, e)) in chunks(&text).into_iter().enumerate() {
+        let file_words = files_of(files).join(" ");
+        for (i, (s, e)) in chunks(text).into_iter().enumerate() {
             tx.execute("INSERT INTO chunks(event, start, end) VALUES (?1, ?2, ?3)", params![rowid, s as i64, e as i64])?;
             let id = tx.last_insert_rowid();
             // the file names ride on the first chunk only, so a file: search finds the event once
@@ -136,22 +151,35 @@ pub fn add(db: &Connection, commit: &str, ev: &Value) -> Result<()> {
             tx.execute("INSERT INTO chunks_fts(rowid, text, files) VALUES (?1, ?2, ?3)", params![id, &text[s..e], f])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
-/// Recreate the index from the journal refs; returns the number of events.
+/// Recreate the index from the journal refs; returns the number of events. One write
+/// transaction: a hook that writes meanwhile waits, and nothing it adds is half cleared.
 pub fn rebuild(repo: &Repo) -> Result<usize> {
     let db = connect(repo)?;
-    db.execute_batch("DELETE FROM vectors; DELETE FROM chunks; DELETE FROM chunks_fts; DELETE FROM events; DELETE FROM meta;")?;
-    let mut n = 0;
-    for r in repo.sessions() {
-        for (sha, ev) in repo.events(&r) {
-            add(&db, &sha, &ev)?;
-            n += 1;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let fill = || -> Result<usize> {
+        db.execute_batch("DELETE FROM vectors; DELETE FROM chunks; DELETE FROM chunks_fts; DELETE FROM events; DELETE FROM meta;")?;
+        let mut n = 0;
+        for r in repo.sessions() {
+            for (sha, ev) in repo.events(&r) {
+                add(&db, &sha, &ev)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    };
+    match fill() {
+        Ok(n) => {
+            db.execute_batch("COMMIT")?;
+            Ok(n)
+        }
+        Err(e) => {
+            let _ = db.execute_batch("ROLLBACK");
+            Err(e)
         }
     }
-    Ok(n)
 }
 
 /// Free words go to full-text search; qualifiers file:, agent:, after:, session:, type: filter.
@@ -181,16 +209,14 @@ pub fn tokens(q: &str) -> Vec<String> {
 }
 
 fn age_secs(v: &str) -> Option<i64> {
-    let (num, unit) = v.split_at(v.len().checked_sub(1)?);
-    let n: i64 = num.parse().ok()?;
-    Some(
-        n * match unit {
-            "h" => 3600,
-            "d" => 86400,
-            "w" => 604800,
-            _ => return None,
-        },
-    )
+    let unit = v.chars().last()?;
+    let n: i64 = v[..v.len() - unit.len_utf8()].parse().ok()?;
+    n.checked_mul(match unit {
+        'h' => 3600,
+        'd' => 86400,
+        'w' => 604800,
+        _ => return None,
+    })
 }
 
 pub fn parse_query(q: &str, now: i64) -> Query {
@@ -209,6 +235,11 @@ pub fn parse_query(q: &str, now: i64) -> Query {
     out
 }
 
+/// `%` and `_` are ordinary characters in file names and session ids, not wildcards.
+fn like_literal(s: &str) -> String {
+    s.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_")
+}
+
 impl Query {
     /// SQL conditions on `e` (events) with their arguments.
     pub fn filters(&self) -> (String, Vec<rusqlite::types::Value>) {
@@ -218,16 +249,16 @@ impl Query {
         if let Some(f) = &self.file {
             // the same encoding as the stored JSON list, so non-ASCII paths match
             let enc = Value::from(f.as_str()).to_string();
-            w.push("e.files LIKE ?");
-            a.push(V::Text(format!("%{}%", &enc[1..enc.len() - 1])));
+            w.push(r"e.files LIKE ? ESCAPE '\'");
+            a.push(V::Text(format!("%{}%", like_literal(&enc[1..enc.len() - 1]))));
         }
         if let Some(v) = &self.agent {
             w.push("e.agent = ?");
             a.push(V::Text(v.clone()));
         }
         if let Some(v) = &self.session {
-            w.push("e.session LIKE ?");
-            a.push(V::Text(format!("{v}%")));
+            w.push(r"e.session LIKE ? ESCAPE '\'");
+            a.push(V::Text(format!("{}%", like_literal(v))));
         }
         if let Some(v) = &self.kind {
             w.push("e.type = ?");

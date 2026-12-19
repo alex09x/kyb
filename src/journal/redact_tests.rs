@@ -148,3 +148,29 @@ fn values_under_credential_keys_go_whole() {
     }
     assert!(s.contains("lock order matters"));
 }
+
+#[test]
+fn cut_keys_yaml_blocks_cli_options_suffixed_keys_and_secret_keys_are_masked() {
+    let cases = [
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0123456789\nabcdefghij", "MIIEowIBAAKCAQEA0123456789"),
+        ("db:\n  password: |\n    hunter2-block\n    second-line\nport: 5432", "hunter2-block"),
+        ("db:\n  password: |\n    hunter2-block\n    second-line\nport: 5432", "second-line"),
+        ("curl --password hunter2-flag https://x", "hunter2-flag"),
+        ("some-cli --api-key 'abc 123 quoted'", "abc 123 quoted"),
+        ("password_confirmation=hunter2-confirm", "hunter2-confirm"),
+    ];
+    for (text, secret) in cases {
+        let (out, n) = redact(text);
+        assert!(n > 0 && !out.contains(secret), "{secret} survived in {out}");
+    }
+    let (out, _) = redact("db:\n  password: |\n    hunter2-block\nport: 5432");
+    assert!(out.contains("port: 5432"), "the lines after a YAML block stay: {out}");
+    let (out, n) = redact("run --verbose --token --dry-run");
+    assert_eq!((out.as_str(), n), ("run --verbose --token --dry-run", 0), "a flag is not a value");
+
+    let gh = format!("ghp_{}", "K".repeat(36));
+    let mut v = json!({gh.clone(): true, "password_confirmation": "hunter2-c", "note": "ok"});
+    assert!(redact_value(&mut v) >= 2);
+    let s = v.to_string();
+    assert!(!s.contains(&gh) && !s.contains("hunter2-c") && s.contains("\"note\":\"ok\""), "{s}");
+}

@@ -409,10 +409,22 @@ async fn main() -> Result<()> {
     // The split matters as much as the total: when this gets slow again, the log
     // already says whether it was the embeddings (cached, so probably not) or
     // the per-document indexing that is linear in history.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `kyb-server journal ...` is the local session journal of the project in the current
+    // directory; it never starts the service. It runs before the service configuration is
+    // read, so a project's .env can never switch its redaction off.
+    if args.first().map(String::as_str) == Some("journal") {
+        match journal::cli(&args[1..]) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("kyb journal: {e:#}");
+                std::process::exit(2);
+            }
+        }
+    }
     let boot = std::time::Instant::now();
     let cfg = config::Config::from_env();
     // `kyb-server auth ...` edits the token book and exits; it never starts the service.
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("auth") {
         match auth::cli(&args[1..]) {
             Ok(out) => println!("{out}"),
@@ -422,17 +434,6 @@ async fn main() -> Result<()> {
             }
         }
         return Ok(());
-    }
-    // `kyb-server journal ...` is the local session journal of the project in the current
-    // directory; it never starts the service either.
-    if args.first().map(String::as_str) == Some("journal") {
-        match journal::cli(&args[1..]) {
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprintln!("kyb journal: {e:#}");
-                std::process::exit(2);
-            }
-        }
     }
     let state = build_state(&cfg)?;
     let indexed = boot.elapsed();

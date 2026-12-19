@@ -20,8 +20,7 @@ use std::sync::OnceLock;
 
 pub const MASK: &str = "[redacted]";
 
-const KEY_NAME: &str =
-    r"[a-z0-9_\-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie)";
+const KEY_NAME: &str = r"[a-z0-9_\-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie)(?:[_-]?(?:confirmation|confirm|value|hash))?";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -51,8 +50,17 @@ fn patterns() -> &'static [Pat] {
         vec![
             // a whole PEM block first: the line-based patterns would mask only its first line
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", Kind::Plain),
+            // a key cut off before its end marker (`head id_rsa`): mask through the end of the text
+            p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*", Kind::Plain),
             // an HTTP Authorization header in text, any scheme
             p(r#"(?i)\bauthorization["']?\s*[:=]\s*["']?(?:basic|bearer|token|digest|negotiate)\s+(?P<s>[^\s"']+)"#, Kind::Plain),
+            // a YAML block scalar (`password: |` and the indented lines under it)
+            p(
+                &format!(r#"(?im)(?P<pre>^|[^a-z0-9_])["']?{KEY_NAME}["']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*\n(?P<s>[ \t]+\S[^\n]*(?:\n[ \t]+\S[^\n]*)*)"#),
+                Kind::Plain,
+            ),
+            // a command-line option with its value after a space: `--password hunter2`
+            p(&format!(r#"(?i)(?:^|\s)--?{KEY_NAME}\s+(?P<s>"[^"\n]*"|'[^'\n]*'|[^\s"'\-][^\s"']*)"#), Kind::Assignment),
             // key = "value" masked whole, spaces and punctuation included
             p(&format!(r#"{k}"(?P<s>(?:\\.|[^"\\\n])+)""#), Kind::Quoted),
             p(&format!(r#"{k}'(?P<s>(?:\\.|[^'\\\n])+)'"#), Kind::Quoted),
@@ -141,6 +149,15 @@ pub fn redact_value(v: &mut Value) -> usize {
         Value::Array(a) => a.iter_mut().map(redact_value).sum(),
         Value::Object(m) => {
             let mut n = 0;
+            // a key can be a secret too (`{"ghp_...": true}`): mask it, keeping keys distinct
+            for (i, (k, v)) in std::mem::take(m).into_iter().enumerate() {
+                let (mut key, kn) = redact(&k);
+                n += kn;
+                if kn > 0 && m.contains_key(&key) {
+                    key = format!("{key}#{i}");
+                }
+                m.insert(key, v);
+            }
             for (k, x) in m.iter_mut() {
                 let empty = match &*x {
                     Value::Null | Value::Bool(_) => true,

@@ -108,7 +108,14 @@ pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
         return out;
     };
     out["session"] = Value::from(session);
-    let evs = show(repo, session, first, Some(last));
+    // the whole linked range from git, not show's first page: a long output early in the
+    // range must not hide the prompts and edits after it
+    let evs: Vec<Value> = repo
+        .events(&Repo::ref_for(session))
+        .into_iter()
+        .map(|(_, e)| e)
+        .filter(|e| e["seq"].as_i64().is_some_and(|s| s >= first && s <= last))
+        .collect();
     out["prompts"] = evs.iter().filter(|e| e["type"] == "prompt").map(|e| Value::from(clip(&e["data"]["prompt"], 500))).collect();
     out["edits"] = evs
         .iter()

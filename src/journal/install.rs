@@ -35,7 +35,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       exit 1 ;;
   esac
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac
-  if [ -n "$(git rev-list -n1 --author='<kyb-journal@localhost>' "$local_sha" --not --remotes 2>/dev/null)" ]; then
+  # only history this remote already has is skipped (another remote's refs prove nothing);
+  # pushing to a bare URL scans the whole history. A failed scan refuses the push.
+  found="$(git rev-list -n1 --author='<kyb-journal@localhost>' "$local_sha" --not --remotes="$1" 2>/dev/null)" || {
+    echo "kyb-journal: could not check $local_ref for session journal commits; refusing the push" >&2
+    exit 1
+  }
+  if [ -n "$found" ]; then
     echo "kyb-journal: refusing to push $local_ref -> $remote_ref: it carries session journal commits" >&2
     exit 1
   fi
@@ -132,6 +138,18 @@ fn agent_hooks(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
     Ok(notes.join("\n"))
 }
 
+/// An agent install would succeed: a known agent, and its file absent or a JSON object.
+fn check_agent(repo: &Repo, agent: &str) -> Result<()> {
+    let Some(rel) = agent_file(agent) else { bail!("unknown agent {agent} (claude, codex, qwen)") };
+    if let Ok(t) = std::fs::read_to_string(repo.top.join(rel)) {
+        let v: Value = serde_json::from_str(&t).map_err(|e| anyhow::anyhow!("{rel} is not valid JSON: {e}"))?;
+        if !v.is_object() {
+            bail!("{rel} is not a JSON object");
+        }
+    }
+    Ok(())
+}
+
 fn excluded(repo: &Repo, rel: &str) -> bool {
     std::fs::read_to_string(repo.common.join("info").join("exclude"))
         .map(|t| t.lines().any(|l| l.trim() == format!("/{rel}")))
@@ -147,13 +165,22 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
             bail!("{} is the project's own hook; journal capture is not enabled", p.display());
         }
     }
-    let mut done = vec![write_hook(&hooks, "pre-push", PRE_PUSH)?];
+    // and when an agent's file cannot take the hooks, so no agent is half set up
     for agent in agents {
-        done.push(agent_hooks(repo, exe, agent)?);
+        check_agent(repo, agent)?;
     }
+    let mut done = vec![write_hook(&hooks, "pre-push", PRE_PUSH)?];
     let post =
         format!("#!/bin/sh\n{MARK}: link the commit to the session that made it\n{} journal link >/dev/null 2>&1 || true\n", quote(exe));
     done.push(write_hook(&hooks, "post-commit", &post)?);
+    // rebase and amend carry the links over to the rewritten commits (a squash merge cannot)
+    if !repo.git(&["config", "--get-all", "notes.rewriteRef"]).lines().any(|l| l.trim() == super::git::NOTES_REF) {
+        repo.git(&["config", "--add", "notes.rewriteRef", super::git::NOTES_REF]);
+        done.push(format!("notes.rewriteRef {} (links follow rebase and amend)", super::git::NOTES_REF));
+    }
+    for agent in agents {
+        done.push(agent_hooks(repo, exe, agent)?);
+    }
     done.push(format!(
         "search tools for the agents (MCP over stdio): {} journal mcp - e.g. `claude mcp add --scope local kyb-journal -- {} journal mcp`",
         quote(exe),

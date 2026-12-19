@@ -45,32 +45,34 @@ pub fn gc(repo: &Repo) -> Result<Value> {
         "DELETE FROM vectors WHERE chunk IN (SELECT c.id FROM chunks c JOIN events e ON e.rowid = c.event WHERE e.cold = 1)",
         [],
     )?;
-    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('last_gc', ?1)", [now.to_string()])?;
     db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
-    drop(db);
     repo.jgit(&["gc", "--quiet"], None)?;
+    // stamped only when every step went through, so a failed run is tried again
+    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('last_gc', ?1)", [now.to_string()])?;
     Ok(json!({"cold_events": cold, "vectors_dropped": dropped, "bytes_before": before, "bytes_after": size_of(&kyb)}))
 }
 
-fn last_gc(db: &Connection) -> i64 {
-    db.query_row("SELECT value FROM meta WHERE key = 'last_gc'", [], |r| r.get::<_, String>(0))
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
+/// Claim the right to start gc: true for exactly one caller when the last successful run is
+/// a week old and no other start was claimed in the last day.
+pub(super) fn claim(db: &Connection, now: i64) -> Result<bool> {
+    // a store that never ran gc starts its clock now instead of packing on the first reply
+    if db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('last_gc', ?1)", [now.to_string()])? == 1 {
+        return Ok(false);
+    }
+    db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('gc_claim', '0')", [])?;
+    let won = db.execute(
+        "UPDATE meta SET value = ?1 WHERE key = 'gc_claim' AND CAST(value AS INTEGER) <= ?1 - 86400
+           AND ?1 - (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'last_gc') >= ?2",
+        [now, AUTO_EVERY_S],
+    )?;
+    Ok(won == 1)
 }
 
 /// From a hook: start `gc` in the background when the last run is a week old. The hook never
-/// waits for it, and the stamp is written first so concurrent hooks start it once.
+/// waits for it; the claim is one conditional update, so concurrent hooks start it once.
 pub fn maybe_gc(repo: &Repo) -> Result<()> {
     let db = index::connect(repo)?;
-    let now = chrono::Utc::now().timestamp();
-    if now - last_gc(&db) < AUTO_EVERY_S {
-        return Ok(());
-    }
-    // a store that never ran gc starts its clock now instead of packing on the first reply
-    let first = last_gc(&db) == 0;
-    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('last_gc', ?1)", [now.to_string()])?;
-    if first {
+    if !claim(&db, chrono::Utc::now().timestamp())? {
         return Ok(());
     }
     let exe = std::env::current_exe()?;

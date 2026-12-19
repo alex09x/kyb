@@ -26,6 +26,8 @@ pub mod turns;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_edges;
 
 use anyhow::{anyhow, bail, Result};
 use git::Repo;
