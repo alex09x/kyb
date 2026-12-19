@@ -116,25 +116,45 @@ fn hunk_lines(repo: &Repo, c: &str) -> (Vec<String>, Vec<String>) {
     (removed, added)
 }
 
-/// (file, `-line` or `+line`) for every removed and added line of a commit, file by file in
-/// path order. One diff per file, named by `changed_files` (NUL-separated): a diff header
-/// quotes unusual paths, so it is never parsed for the name.
+/// (file, `-line` or `+line`) for every removed and added line of a commit, in diff order.
+/// The names come from `changed_files` (NUL-separated): one diff for the commit, each header
+/// matched to a known name; a name git quotes in the header gets a diff of its own.
 fn file_lines(repo: &Repo, c: &str) -> Vec<(String, String)> {
-    let mut out = vec![];
-    for file in changed_files(repo, c) {
-        let diff = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c, "--", &format!(":(literal){file}")]);
+    let files = changed_files(repo, c);
+    let parse = |diff: &str, fixed: Option<&str>, out: &mut Vec<(String, String)>, seen: &mut BTreeSet<String>| {
+        let mut file: Option<String> = None;
         let mut in_hunk = false;
         for l in diff.lines() {
-            if l.starts_with("diff --git ") {
+            if let Some(rest) = l.strip_prefix("diff --git ") {
                 in_hunk = false; // a file header: its ---/+++ lines are not content
+                file = fixed.map(String::from).or_else(|| files.iter().find(|f| rest == format!("a/{f} b/{f}")).cloned());
+                if let Some(f) = &file {
+                    seen.insert(f.clone());
+                }
             } else if l.starts_with("@@") {
                 in_hunk = true;
             } else if in_hunk && (l.starts_with('-') || l.starts_with('+')) {
-                out.push((file.clone(), l.to_string()));
+                if let Some(f) = &file {
+                    out.push((f.clone(), l.to_string()));
+                }
             }
         }
+    };
+    let mut out = vec![];
+    let mut seen = BTreeSet::new();
+    let all = repo.git(&["-c", "core.quotePath=false", "diff-tree", "-p", "--root", "--no-commit-id", c]);
+    parse(&all, None, &mut out, &mut seen);
+    for f in files.iter().filter(|f| !seen.contains(*f)) {
+        let one = repo.git(&["diff-tree", "-p", "--root", "--no-commit-id", c, "--", &format!(":(literal){f}")]);
+        parse(&one, Some(f), &mut out, &mut BTreeSet::new());
     }
     out
+}
+
+/// Every entry of a commit's tree, path to "mode type object"; None when it cannot be read.
+fn tree_entries(repo: &Repo, commit: &str) -> Option<BTreeMap<String, String>> {
+    let listing = repo.git_checked(&["ls-tree", "-r", "-z", "--full-tree", commit]).ok()?;
+    Some(listing.split('\0').filter_map(|x| x.split_once('\t')).map(|(e, p)| (p.to_string(), e.to_string())).collect())
 }
 
 /// Each (file, line) of a commit's change with how many times it occurs.
@@ -149,21 +169,20 @@ fn line_counts(repo: &Repo, c: &str) -> LineCounts {
 }
 
 /// Whether the squash `c` carries the change of `source`, file by file: the file ends as
-/// `source` left it (binary data and mode changes too), or each line it removed and added is
-/// among c's changes to that file, as often. Used when several commits share a subject,
-/// where the subject decides nothing.
-fn carried(repo: &Repo, c: &str, c_lines: &LineCounts, source: &str) -> bool {
+/// `source` left it (tree entry: mode, type and object), or it has the same mode there and
+/// each line `source` removed and added is among c's changes to that file, as often. Used
+/// when several commits share a subject, where the subject decides nothing; a tree that
+/// cannot be read carries nothing.
+fn carried(repo: &Repo, c_tree: &BTreeMap<String, String>, c_lines: &LineCounts, source: &str) -> bool {
+    let Some(s_tree) = tree_entries(repo, source) else { return false };
     let files = changed_files(repo, source);
     let lines = line_counts(repo, source);
-    // the tree entry: mode, type and object, so a mode change counts too ("" when deleted)
-    let entry = |commit: &str, f: &str| {
-        let e = repo.git(&["ls-tree", "-z", commit, "--", f]);
-        e.split('\0').find(|x| x.split_once('\t').is_some_and(|(_, p)| p == f)).and_then(|x| x.split_once('\t')).map(|(m, _)| m.to_string())
-    };
+    let mode = |e: Option<&String>| e.and_then(|e| e.split_whitespace().next().map(String::from));
     !files.is_empty()
         && files.iter().all(|f| {
+            let (se, ce) = (s_tree.get(f), c_tree.get(f));
             let mut own = lines.iter().filter(|((lf, _), _)| lf == f).peekable();
-            entry(source, f) == entry(c, f) || (own.peek().is_some() && own.all(|(k, n)| c_lines.get(k).is_some_and(|m| m >= n)))
+            se == ce || (mode(se) == mode(ce) && own.peek().is_some() && own.all(|(k, n)| c_lines.get(k).is_some_and(|m| m >= n)))
         })
 }
 
@@ -226,7 +245,7 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     let body = repo.git(&["log", "-1", "--format=%b", c]);
     // (two commits of one squash with the same subject, the second rewriting the first's
     // lines, then tie neither: no tie without evidence)
-    let mut c_lines: Option<LineCounts> = None;
+    let mut c_state: Option<Option<(BTreeMap<String, String>, LineCounts)>> = None;
     for line in body.lines().filter_map(|l| l.trim().strip_prefix("* ")) {
         let heads: BTreeSet<String> = linked_with_subject(repo, db, line.trim())
             .into_iter()
@@ -237,8 +256,10 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
             out.extend(heads);
             continue;
         }
-        let lines = c_lines.get_or_insert_with(|| line_counts(repo, c));
-        out.extend(heads.into_iter().filter(|h| carried(repo, c, lines, h)));
+        let state = c_state.get_or_insert_with(|| tree_entries(repo, c).map(|t| (t, line_counts(repo, c))));
+        if let Some((tree, lines)) = state {
+            out.extend(heads.into_iter().filter(|h| carried(repo, tree, lines, h)));
+        }
     }
     out.remove(c);
     out

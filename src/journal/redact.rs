@@ -63,7 +63,12 @@ fn patterns() -> &'static [Pat] {
             // quotes inside included; bare: to the end of the line
             p(r#"(?i)'(?:set-)?cookie[ \t]*:[ \t]*(?P<s>[^'\n]+)'"#, Kind::Quoted),
             p(r#"(?i)"(?:set-)?cookie[ \t]*:[ \t]*(?P<s>(?:\\.|[^"\\\n])+)""#, Kind::Quoted),
+            // a quoted header cut off before its closing quote: through the end of the line
+            p(r#"(?im)'(?:set-)?cookie[ \t]*:[ \t]*(?P<s>[^'\n]+)$"#, Kind::Quoted),
+            p(r#"(?im)"(?:set-)?cookie[ \t]*:[ \t]*(?P<s>(?:\\.|[^"\\\n])+)$"#, Kind::Quoted),
+            // bare, or with a quoted key (`"Cookie": a=1; b=2`)
             p(r#"(?i)(?:^|[^'"\w-])(?:set-)?cookie[ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
+            p(r#"(?i)["'](?:set-)?cookie["'][ \t]*:[ \t]*(?P<s>[^\s"'|>][^\n]*)"#, Kind::Quoted),
             // JSON inside a JSON string: {\"password\":\"hunter2\"}, its own escapes included
             p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:\\\\\\"|\\[^"]|[^"\\])+)\\""#), Kind::Quoted),
             // a command-line option with its value after a space: `--password hunter2`

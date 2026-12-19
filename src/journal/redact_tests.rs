@@ -247,3 +247,11 @@ fn quotes_inside_a_cookie_and_an_option_that_only_starts_like_one() {
     let (out, _) = argv(&args(&["cmd", "--password", "--tokenizer-synthetic"]));
     assert_eq!(out, args(&["cmd", "--password", MASK]));
 }
+
+#[test]
+fn a_cookie_with_a_quoted_key_or_without_its_closing_quote() {
+    for text in [r#""Cookie": sid=first-pair; session=second-pair-secret"#, "curl -H 'Cookie: sid=first-pair; session=second-pair-secret"] {
+        let (out, _) = redact(text);
+        assert!(!out.contains("second-pair-secret"), "{out}");
+    }
+}

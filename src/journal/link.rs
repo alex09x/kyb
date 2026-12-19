@@ -40,6 +40,11 @@ impl Span {
         })
     }
 
+    /// Whether event `seq`, made in `worktree`, is one of the span's.
+    pub(super) fn covers(&self, seq: i64, worktree: &str) -> bool {
+        seq >= self.first && seq <= self.last && (self.worktree.is_empty() || self.worktree == worktree)
+    }
+
     /// Every span of a note entry or commit event: its `spans` list (a squash of one session's
     /// work from several worktrees), else its one span.
     pub(super) fn all(v: &Value) -> Vec<Span> {
