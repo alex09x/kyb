@@ -13,7 +13,8 @@
 //! of the commits it replaced:
 //! - a squash titled `... (#N)`: pull request N's commits, asked of `gh` (when installed);
 //!   when that answers, nothing else is guessed;
-//! - a rebased commit: a linked commit with the same subject and the same patch;
+//! - a rebased commit: a linked commit with the same subject and either the same patch or
+//!   the same author time and a shared file (a rebase over nearby changes alters the patch);
 //! - a squash body listing `* subject` lines: linked commits with those subjects that
 //!   changed one of the same files.
 //!
@@ -84,19 +85,35 @@ fn changed_files(repo: &Repo, c: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Linked commits (commit events) whose subject is `subject`, with the files they changed.
-fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<(String, BTreeSet<String>)> {
+/// The author time of a commit, which a rebase keeps; empty when the commit is gone.
+pub(super) fn authored_at(repo: &Repo, c: &str) -> String {
+    repo.git(&["log", "-1", "--format=%at", c]).trim().to_string()
+}
+
+/// A linked commit: its sha, the files it changed and its author time.
+struct Linked {
+    head: String,
+    files: BTreeSet<String>,
+    authored: String,
+}
+
+/// Linked commits (commit events) whose subject is `subject`.
+fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<Linked> {
     let Ok(mut st) = db.prepare("SELECT commit_sha, head, files FROM events WHERE type = 'commit' AND instr(text, ?1) > 0") else {
         return vec![];
     };
     let rows: Vec<(String, String, String)> =
         st.query_map([subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
     rows.into_iter()
-        .filter(|(sha, _, _)| {
+        .filter_map(|(sha, head, files)| {
             let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
-            ev["data"]["summary"].as_str() == Some(subject)
+            if ev["data"]["summary"].as_str() != Some(subject) {
+                return None;
+            }
+            // recorded at link time (the commit may be gone by now), else asked of git
+            let authored = ev["data"]["authored_at"].as_str().map(String::from).unwrap_or_else(|| authored_at(repo, &head));
+            Some(Linked { files: index::files_of(&files).into_iter().collect(), head, authored })
         })
-        .map(|(_, head, files)| (head, index::files_of(&files).into_iter().collect()))
         .collect()
 }
 
@@ -115,13 +132,24 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     let mut out = BTreeSet::new();
     let same = linked_with_subject(repo, db, &subject);
     if !same.is_empty() {
+        // a rebase keeps the subject and the author time; the patch changes when its context
+        // moved, so the same patch is enough, and so is the same author time on a shared file
         let pid = patch_id(repo, c);
-        out.extend(same.into_iter().map(|(s, _)| s).filter(|s| s != c && !pid.is_empty() && patch_id(repo, s) == pid));
+        let at = authored_at(repo, c);
+        out.extend(
+            same.into_iter()
+                .filter(|l| {
+                    l.head != c
+                        && ((!at.is_empty() && l.authored == at && !l.files.is_disjoint(changed))
+                            || (!pid.is_empty() && patch_id(repo, &l.head) == pid))
+                })
+                .map(|l| l.head),
+        );
     }
     // a subject alone is weak ("fix tests"): the commit must also have changed one of c's files
     let body = repo.git(&["log", "-1", "--format=%b", c]);
     for line in body.lines().filter_map(|l| l.trim().strip_prefix("* ")) {
-        out.extend(linked_with_subject(repo, db, line.trim()).into_iter().filter(|(_, f)| !f.is_disjoint(changed)).map(|(s, _)| s));
+        out.extend(linked_with_subject(repo, db, line.trim()).into_iter().filter(|l| !l.files.is_disjoint(changed)).map(|l| l.head));
     }
     out.remove(c);
     out

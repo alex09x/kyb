@@ -145,3 +145,36 @@ fn a_detached_head_sees_its_own_events_only_in_its_history() {
     git(&t.dir, &["switch", "-q", "--orphan", "fresh"]);
     assert!(seen(&t.dir, "lanterns").is_empty(), "an orphan branch sees nothing of the rest");
 }
+
+#[test]
+fn a_rebase_over_a_nearby_change_is_still_its_sessions() {
+    let t = setup();
+    let lines = |third: &str, extra: &str| format!("one\ntwo\n{third}\nfour\nfive\n{extra}");
+    std::fs::write(t.dir.join("list.txt"), lines("three", "")).unwrap();
+    git(&t.dir, &["add", "list.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "list"]);
+    let wt = t.tmp.path().join("wt");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    prompt(&wt, "rb", "rb lanterns: append six");
+    let text = lines("three", "six appended by the agent\n");
+    std::fs::write(wt.join("list.txt"), &text).unwrap();
+    let p = json!({"session_id": "rb", "cwd": wt.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": wt.join("list.txt").to_string_lossy(), "content": text}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    git(&wt, &["commit", "-q", "-am", "append six"]);
+    link::link_commit(&Repo::find(&wt).unwrap()).unwrap();
+    let source = out(&wt, &["rev-parse", "HEAD"]);
+    // main changes a line inside the patch's context, then the server rebases onto it
+    std::fs::write(t.dir.join("list.txt"), lines("THREE", "")).unwrap();
+    git(&t.dir, &["commit", "-q", "-am", "shout three"]);
+    let before = out(&t.dir, &["rev-parse", "HEAD"]);
+    assert!(git(&t.dir, &["cherry-pick", &source]).status.success());
+    let pid = |c: &str| {
+        let id = t.repo.git_input(&["patch-id", "--stable"], &out(&t.dir, &["show", c]));
+        id.split_whitespace().next().unwrap_or_default().to_string()
+    };
+    assert_ne!(pid(&source), pid("HEAD"), "the context moved, so the patch did too");
+    merge::map_merged(&t.repo, &before, "HEAD", "main").unwrap();
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["rb"]), "tied by subject and author time");
+    assert_eq!(commands::why(&t.repo, "list.txt", 6)["session"], "rb");
+}

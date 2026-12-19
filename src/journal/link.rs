@@ -31,7 +31,9 @@ pub(super) fn commit_event(
     last: i64,
 ) -> Value {
     let summary = repo.git(&["log", "-1", "--format=%s", head]).trim().to_string();
-    let mut data = json!({"commit": head, "files": changed, "events": [first, last], "summary": summary});
+    // the author time survives a rebase on the server: merge recognises the commit by it
+    let authored_at = super::merge::authored_at(repo, head);
+    let mut data = json!({"commit": head, "files": changed, "events": [first, last], "summary": summary, "authored_at": authored_at});
     let mut br = Value::from(branch);
     let mut masked = 0;
     if redact::enabled() {

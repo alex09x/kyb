@@ -254,17 +254,20 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
     }
     // a pull brings what the server merged; tying it to its sessions may ask `gh`, so it runs
     // in the background and the pull never waits for it
-    // (post-merge after a merging pull, post-rewrite after `pull --rebase`; a local rebase
-    // only rewrites linked commits, whose notes git carries over, and costs nothing)
-    let tie = |guard: &str| {
+    // (post-merge after a merging or fast-forward pull, `pull --rebase` with nothing to replay
+    // included, where the range starts at HEAD before the update, HEAD@{1}: ORIG_HEAD is not
+    // moved by a fast-forward; post-rewrite after a `pull --rebase` that replayed local
+    // commits, from ORIG_HEAD, set by rebase. A local rebase only rewrites linked commits,
+    // whose notes git carries over, and costs nothing.)
+    let tie = |guard: &str, start: &str| {
         format!(
-            "#!/bin/sh\n{MARK}: tie commits a pull brought to their sessions\n{guard}from=\"$(git rev-parse -q --verify ORIG_HEAD)\"\n\
+            "#!/bin/sh\n{MARK}: tie commits a pull brought to their sessions\n{guard}from=\"$(git rev-parse -q --verify '{start}')\"\n\
              to=\"$(git rev-parse HEAD)\"\nbranch=\"$(git symbolic-ref -q --short HEAD)\"\n\
              [ -n \"$from\" ] && ( {} journal merged \"$from\" \"$to\" \"$branch\" >/dev/null 2>&1 & )\nexit 0\n",
             quote(exe)
         )
     };
-    for (name, guard) in [("post-merge", ""), ("post-rewrite", "[ \"$1\" = rebase ] || exit 0\n")] {
+    for (name, guard, start) in [("post-merge", "", "HEAD@{1}"), ("post-rewrite", "[ \"$1\" = rebase ] || exit 0\n", "ORIG_HEAD")] {
         let path = hooks.join(name);
         if path.exists() && !ours(&path) {
             done.push(format!(
@@ -273,7 +276,7 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
                 quote(exe)
             ));
         } else {
-            done.push(write_hook(&hooks, name, &tie(guard))?);
+            done.push(write_hook(&hooks, name, &tie(guard, start))?);
         }
     }
     done.push(format!(
