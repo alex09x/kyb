@@ -636,21 +636,21 @@ CI builds the image and smoke-tests that the container starts and answers
 
 ## Citation
 
-For academic or archival reference, cite the published v0.9.2 release:
+Cite the archived v0.10.3 release.
 
 ```bibtex
 @misc{panasenko2026kyb,
-  doi = {10.5281/zenodo.25403133},
-  url = {https://zenodo.org/records/25403133},
+  doi = {10.5281/zenodo.25464210},
+  url = {https://zenodo.org/records/25464210},
   author = {Panasenko, Alexander},
   title = {KYB (Know Your Business): Git-backed knowledge base and incident tracker for AI agents},
-  version = {0.9.2},
+  version = {0.10.3},
   publisher = {Zenodo},
   year = {2026}
 }
 ```
 
-- Alexander Panasenko. *KYB (Know Your Business): Git-backed knowledge base and incident tracker for AI agents* (v0.9.2). Zenodo. https://doi.org/10.5281/zenodo.25403133 ([concept DOI: 10.5281/zenodo.22850723](https://doi.org/10.5281/zenodo.22850723))
+- Alexander Panasenko. *KYB (Know Your Business): Git-backed knowledge base and incident tracker for AI agents* (v0.10.3). Zenodo. https://doi.org/10.5281/zenodo.25464210 ([concept DOI: 10.5281/zenodo.22850723](https://doi.org/10.5281/zenodo.22850723))
 
 Slides: [*KYB: Shared Operational Memory for AI Agents*](https://zenodo.org/records/23911562) (12 slides, PDF, Zenodo).
 
