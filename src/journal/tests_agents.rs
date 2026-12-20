@@ -90,6 +90,28 @@ fn agy_uses_conversation_and_cwd_and_skips_ambiguous_roots() {
 }
 
 #[test]
+fn agy_reads_the_reply_from_either_transcript_name() {
+    let t = setup();
+    let home = t.tmp.path().join("home");
+    let logs = home.join(".gemini/antigravity-cli/brain/conv-7/.system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let rows = [
+        json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Show the Velbrook head"}),
+        json!({"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"git log -1"}}]}),
+        json!({"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","content":"f4fb80b"}),
+    ];
+    let body: String = rows.iter().map(|r| r.to_string() + "\n").collect();
+    for name in ["transcript.jsonl", "transcript_full.jsonl"] {
+        fs::write(logs.join(name), &body).unwrap();
+        let p = json!({"transcriptPath": logs.join(name)});
+        assert_eq!(antigravity::last_response_in(&home, &p, "conv-7").as_deref(), Some("f4fb80b"), "{name}");
+    }
+    // any other file there is not read
+    fs::write(logs.join("other.jsonl"), &body).unwrap();
+    assert_eq!(antigravity::last_response_in(&home, &json!({"transcriptPath": logs.join("other.jsonl")}), "conv-7"), None);
+}
+
+#[test]
 fn an_ignore_override_fails_before_the_first_hook() {
     let t = setup();
     fs::write(t.dir.join(".gitignore"), "!.agents/hooks.json\n").unwrap();

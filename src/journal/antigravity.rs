@@ -15,14 +15,20 @@ use std::path::{Path, PathBuf};
 // planner response in this conversation is eligible. Never read generic steps,
 // tool arguments, attachments or thinking from the transcript.
 fn last_response(payload: &Value, id: &str) -> Option<String> {
+    last_response_in(&PathBuf::from(std::env::var_os("HOME")?), payload, id)
+}
+
+pub(super) fn last_response_in(home: &Path, payload: &Value, id: &str) -> Option<String> {
     if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
         return None;
     }
     let path = PathBuf::from(payload["transcriptPath"].as_str()?).canonicalize().ok()?;
-    let home = PathBuf::from(std::env::var_os("HOME")?);
     let expected = ["antigravity-cli", "antigravity", "antigravity-ide"].iter().any(|app| {
         let root = home.join(".gemini").join(app).join("brain").join(id);
-        root.canonicalize().ok().is_some_and(|p| path == p.join(".system_generated/logs/transcript.jsonl"))
+        // the CLI names it transcript_full.jsonl since late 2026; rows are the same
+        root.canonicalize()
+            .ok()
+            .is_some_and(|p| ["transcript.jsonl", "transcript_full.jsonl"].iter().any(|n| path == p.join(".system_generated/logs").join(n)))
     });
     if !expected || !path.is_file() {
         return None;

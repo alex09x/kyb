@@ -183,6 +183,14 @@ fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
         let bin = std::env::var("KYB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
         done.push(claude_mcp(&bin, &repo.top, exe));
     }
+    // these two decide in their own first interactive session here; until then, and in a
+    // headless run (-p) before it, they load no project hooks and record nothing
+    if agents.iter().any(|a| a == "qwen") {
+        done.push("qwen: start qwen here once and choose 'Approve these hooks'; until then qwen records nothing".into());
+    }
+    if agents.iter().any(|a| a == "pi") {
+        done.push("pi: start pi here once and trust the project when it asks; until then pi records nothing".into());
+    }
     done
 }
 
