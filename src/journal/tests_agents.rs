@@ -173,7 +173,10 @@ fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
     let mine = |status: &str| {
         let mut list = vec![hook("stop", "'/opt/kyb/kyb-server' journal hook codex Stop", status)];
         list.push(hook("post_tool_use", "'/opt/kyb/kyb-server' journal hook codex PostToolUse", status));
+        list.push(hook("user_prompt_submit", "'/opt/kyb/kyb-server' journal hook codex UserPromptSubmit", status));
         list.push(hook("pre_tool_use", "someone-elses-guard", "untrusted"));
+        // our command under an event install never writes it to
+        list.push(hook("pre_tool_use", "'/opt/kyb/kyb-server' journal hook codex Stop", "untrusted"));
         // starts like ours, is not ours
         list.push(hook("session_start", "'/opt/kyb/kyb-server' journal hook codex Stop; other-command", "untrusted"));
         json!({"data": [{"cwd": top, "hooks": list}]})
@@ -186,7 +189,7 @@ fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
     let state = &sent["params"]["edits"][0];
     assert_eq!(state["keyPath"], "hooks.state");
     assert_eq!(state["value"][format!("{source}:stop:0:0")]["trusted_hash"], "sha256:stop");
-    assert_eq!(state["value"].as_object().unwrap().len(), 2, "someone else's hook stays for its owner to review: {state}");
+    assert_eq!(state["value"].as_object().unwrap().len(), 3, "someone else's hook stays for its owner to review: {state}");
     // once trusted, nothing more is written
     assert_eq!(
         super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap(),
@@ -203,10 +206,10 @@ fn codex_trusts_the_project_only_when_its_codex_config_is_the_journal_hooks_alon
     let top = t.dir.canonicalize().unwrap();
     let source = top.join(".codex/hooks.json").to_string_lossy().to_string();
     let listed = |status: &str| {
-        let hooks: Vec<Value> = ["PostToolUse", "UserPromptSubmit", "Stop"]
+        let hooks: Vec<Value> = [("PostToolUse", "post_tool_use"), ("UserPromptSubmit", "user_prompt_submit"), ("Stop", "stop")]
             .iter()
-            .map(|e| {
-                json!({"key": format!("{source}:{e}:0:0"), "command": format!("'/opt/kyb/kyb-server' journal hook codex {e}"),
+            .map(|(e, k)| {
+                json!({"key": format!("{source}:{k}:0:0"), "command": format!("'/opt/kyb/kyb-server' journal hook codex {e}"),
                        "sourcePath": source, "currentHash": format!("sha256:{e}"), "trustStatus": status})
             })
             .collect();
@@ -280,6 +283,12 @@ fn a_client_that_hangs_is_stopped_with_what_it_started() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(!alive(), "the background sleep {pid} still runs");
+    // the client is gone at once, what it left holds its output open
+    let mut gone = std::process::Command::new("sh");
+    gone.args(["-c", "sleep 30 & echo hi"]);
+    let began = std::time::Instant::now();
+    assert!(install::bounded(gone, std::time::Duration::from_secs(1)).is_err());
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
     let mut ok = std::process::Command::new("sh");
     ok.args(["-c", "echo done; echo note >&2"]);
     let out = install::bounded(ok, std::time::Duration::from_secs(10)).unwrap();

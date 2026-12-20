@@ -205,37 +205,48 @@ pub(super) fn bounded(mut cmd: std::process::Command, limit: std::time::Duration
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // read as it comes: a full pipe would stop the client before it exits
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = vec![];
             if let Some(mut p) = pipe {
                 let _ = p.read_to_end(&mut buf);
             }
-            buf
-        })
+            let _ = tx.send(buf);
+        });
+        rx
     };
     let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
     let until = std::time::Instant::now() + limit;
+    let pid = child.id();
+    // past the limit: the whole group goes (what the client started may hold the pipes open
+    // after the client itself is gone)
+    let stop = |child: &mut std::process::Child| -> anyhow::Error {
+        // SAFETY: killpg only sends a signal; the group is the child's own (process_group(0)
+        // above), so its id is the child's pid and nothing outside it is signalled
+        #[cfg(unix)]
+        let group = unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) } == 0;
+        #[cfg(not(unix))]
+        let group = false;
+        let _ = child.kill();
+        let _ = child.wait();
+        let left = if group { "" } else { "; what it started may still run" };
+        anyhow::anyhow!("no answer in {}s{left}", limit.as_secs())
+    };
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break s;
         }
         if std::time::Instant::now() >= until {
-            // SAFETY: killpg only sends a signal; the group is the child's own (process_group(0)
-            // above), so its id is the child's pid and nothing outside it is signalled
-            #[cfg(unix)]
-            let group = unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) } == 0;
-            #[cfg(not(unix))]
-            let group = false;
-            let _ = child.kill();
-            let _ = child.wait();
-            let left = if group { "" } else { "; what it started may still run" };
-            bail!("no answer in {}s{left}", limit.as_secs());
+            return Err(stop(&mut child));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    let mut read = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).map_err(|_| stop(&mut child))
+    };
+    let stdout = read(out)?;
+    let stderr = read(err)?;
     Ok(std::process::Output { status, stdout, stderr })
 }
 

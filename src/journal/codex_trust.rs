@@ -90,14 +90,18 @@ fn ours(server: &mut Server, top: &Path, exe: &str) -> Result<Vec<(String, Strin
     let source = top.join(".codex/hooks.json");
     // exactly the commands install wrote: a longer one that merely starts like ours is someone
     // else's and stays for its owner to review
-    let exact: Vec<String> = ["PostToolUse", "UserPromptSubmit", "Stop"]
+    // under its own event: Codex keys a hook "<source>:<event in snake case>:<group>:<index>"
+    let exact: Vec<(String, String)> = [("PostToolUse", "post_tool_use"), ("UserPromptSubmit", "user_prompt_submit"), ("Stop", "stop")]
         .iter()
-        .map(|e| format!("{} journal hook codex {e}", super::install::quote(exe)))
+        .map(|(e, key)| (format!("{} journal hook codex {e}", super::install::quote(exe)), format!("{}:{key}:", source.display())))
         .collect();
     let hooks = listed["data"].as_array().into_iter().flatten().flat_map(|d| d["hooks"].as_array().into_iter().flatten());
     Ok(hooks
         .filter(|h| h["sourcePath"].as_str().map(Path::new) == Some(source.as_path()))
-        .filter(|h| h["command"].as_str().is_some_and(|c| exact.iter().any(|e| e == c)))
+        .filter(|h| {
+            let (command, key) = (h["command"].as_str().unwrap_or_default(), h["key"].as_str().unwrap_or_default());
+            exact.iter().any(|(c, k)| c == command && key.starts_with(k.as_str()))
+        })
         .map(|h| {
             let field = |k: &str| h[k].as_str().unwrap_or_default().to_string();
             (field("key"), field("currentHash"), field("trustStatus"))
@@ -157,9 +161,10 @@ pub(super) fn trust_with(bin: &str, top: &Path, exe: &str) -> Result<String> {
         server.call("config/batchWrite", json!({"edits": [edit], "reloadUserConfig": true}))?;
         done.push("approved the journal hooks");
     }
-    let left = ours(&mut server, &top, exe)?.into_iter().filter(|(_, _, s)| s != "trusted").count();
-    if left > 0 {
-        bail!("{left} journal hook(s) still not trusted by codex");
+    // all three, each trusted: a hook Codex does not list would record nothing
+    let trusted = ours(&mut server, &top, exe)?.into_iter().filter(|(_, _, s)| s == "trusted").count();
+    if trusted < 3 {
+        bail!("codex trusts {trusted} of the 3 journal hooks");
     }
     Ok(if done.is_empty() { "codex: the journal hooks were already trusted".into() } else { format!("codex: {}", done.join(", ")) })
 }

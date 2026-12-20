@@ -72,7 +72,9 @@ pub fn import_once(repo: &Repo) -> Result<String> {
 /// From the transcripts under the user's home.
 pub fn import(repo: &Repo) -> Result<String> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    import_from(repo, &home.join(".claude/projects"), &home.join(".codex/sessions"))
+    // where each agent keeps its files, moved as agent detection finds them moved
+    let dir = |var: &str, default: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map_or_else(|| home.join(default), PathBuf::from);
+    import_from(repo, &dir("CLAUDE_CONFIG_DIR", ".claude").join("projects"), &dir("CODEX_HOME", ".codex").join("sessions"))
 }
 
 pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<String> {
