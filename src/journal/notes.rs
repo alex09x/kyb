@@ -16,18 +16,25 @@ use super::link::Span;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+/// Which commits have a note, and its blob: listed once, then read for any set of commits.
+pub(super) struct NoteList(HashMap<String, String>);
+
 impl Repo {
-    /// The notes of `commits` that have one, in two git runs whatever their number: a hook
+    pub(super) fn note_list(&self) -> NoteList {
+        NoteList(
+            self.git(&["notes", "--ref", NOTES_REF, "list"])
+                .lines()
+                .filter_map(|l| l.split_once(' '))
+                .map(|(b, c)| (c.trim().to_string(), b.to_string()))
+                .collect(),
+        )
+    }
+
+    /// The notes of `commits` that have one, in one git run whatever their number: a hook
     /// reading every commit of a long session must not start a process per commit.
-    pub fn read_notes(&self, commits: &[String]) -> HashMap<String, String> {
+    pub(super) fn read_notes(&self, list: &NoteList, commits: &[String]) -> HashMap<String, String> {
         let want: HashSet<&str> = commits.iter().map(String::as_str).collect();
-        let blobs: Vec<(String, String)> = self
-            .git(&["notes", "--ref", NOTES_REF, "list"])
-            .lines()
-            .filter_map(|l| l.split_once(' '))
-            .filter(|(_, c)| want.contains(c.trim()))
-            .map(|(b, c)| (b.to_string(), c.trim().to_string()))
-            .collect();
+        let blobs: Vec<(String, String)> = want.iter().filter_map(|c| Some((list.0.get(*c)?.clone(), c.to_string()))).collect();
         let mut out = HashMap::new();
         if blobs.is_empty() {
             return out;

@@ -13,8 +13,8 @@
 //! and have edited at least one of the files this commit changes.
 
 use super::git::Repo;
-use super::notes::note_objects;
 pub(super) use super::notes::{is_merge_note, note_entries, note_of};
+use super::notes::{note_objects, NoteList};
 use super::{index, redact};
 use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
@@ -62,10 +62,11 @@ impl Span {
         }
     }
 
-    /// Add `s`, widening the span of its worktree and branch if there is one: other spans
-    /// stay apart, so none opens the events of another line of work in between.
+    /// Add `s`, joining a span of its worktree and branch that it overlaps or touches: spans
+    /// with a gap between stay apart, so none opens the events of other work in between.
     pub(super) fn add_to(spans: &mut Vec<Span>, s: Span) {
-        match spans.iter_mut().find(|x| x.worktree == s.worktree && x.branch == s.branch) {
+        let near = |x: &Span| x.worktree == s.worktree && x.branch == s.branch && s.first <= x.last + 1 && x.first <= s.last + 1;
+        match spans.iter_mut().find(|x| near(x)) {
             Some(x) => {
                 x.first = x.first.min(s.first);
                 x.last = x.last.max(s.last);
@@ -188,13 +189,26 @@ struct Ev {
     sha: String,
 }
 
-/// Whether commit `head` still holds what the edit in journal commit `sha` wrote, in one of
-/// its files: the edit was carried into it, not dropped and redone by hand differently.
+/// Whether commit `head` makes the change the edit in journal commit `sha` made: a line the
+/// edit wrote is among the lines the commit adds to one of its files, or, for an edit that
+/// wrote nothing (a deletion), the commit removes lines there. An edit a switch dropped and
+/// a hand redid differently is not carried. Lines the journal masked, or cut at its limit,
+/// prove nothing and are skipped.
 fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>) -> bool {
     let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
-    let wrote = super::why::written(ev["data"]["input"].as_str().unwrap_or(""));
-    let wrote = wrote.trim();
-    !wrote.is_empty() && files.iter().any(|f| repo.git(&["cat-file", "-p", &format!("{head}:{f}")]).contains(wrote))
+    let input = ev["data"]["input"].as_str().unwrap_or("");
+    // an input cut at the limit is no JSON: its escaped newlines still separate its lines
+    let wrote = super::why::written(input).replace("\\n", "\n");
+    let lines: BTreeSet<&str> =
+        wrote.lines().map(str::trim).filter(|l| l.chars().count() >= 4 && !l.contains(redact::MASK) && !l.contains("…")).collect();
+    files.iter().any(|f| {
+        let diff = repo.git(&["diff", "--no-ext-diff", "--no-color", "-U0", &format!("{head}^"), head, "--", &format!(":(literal){f}")]);
+        let changed = |sign: char| diff.lines().filter(move |l| l.starts_with(sign) && !l.starts_with(&format!("{sign}{sign}{sign}")));
+        if lines.is_empty() {
+            return wrote.trim().is_empty() && changed('-').next().is_some();
+        }
+        changed('+').any(|l| lines.contains(l[1..].trim()))
+    })
 }
 
 pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
@@ -243,8 +257,10 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         let rows = st.query_map(params![worktree, branch, parent, since_at], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    // listed once for every candidate, and only when there is one
+    let list = if candidates.is_empty() { return Ok(None) } else { repo.note_list() };
     for session in candidates {
-        let linked = Linked::read(repo, &db, &session, &worktree)?;
+        let linked = Linked::read(repo, &db, &list, &session, &worktree)?;
         let rows: Vec<Ev> = {
             let mut st = db.prepare(&format!(
                 "SELECT seq, type, files, at, COALESCE(branch, ''), COALESCE(head, ''), commit_sha FROM events
@@ -283,18 +299,11 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         if !edited.iter().any(|f| changed.contains(*f)) {
             continue; // only a session that edited one of this commit's files can claim it
         }
+        // a run of events broken by one left out (another branch, another detached HEAD,
+        // linked already) is a span of its own, so no span covers that event
         let mut spans: Vec<Span> = vec![];
-        let mut prev = None;
         for r in rows.iter().filter(|r| own(r)) {
-            let one = Span { first: r.seq, last: r.seq, worktree: worktree.clone(), branch: Some(r.branch.clone()) };
-            // detached HEADs all share the branch "": a run broken by work elsewhere (at
-            // another commit) is a span of its own, so none covers that work
-            match spans.last_mut() {
-                Some(s) if branch.is_empty() && prev == Some(r.seq - 1) => s.last = r.seq,
-                _ if branch.is_empty() => spans.push(one),
-                _ => Span::add_to(&mut spans, one),
-            }
-            prev = Some(r.seq);
+            Span::add_to(&mut spans, Span { first: r.seq, last: r.seq, worktree: worktree.clone(), branch: Some(r.branch.clone()) });
         }
         for r in rows.iter().filter(|r| carried(r)) {
             // the request on the edit's own branch, wherever HEAD was then
@@ -334,13 +343,13 @@ struct Linked {
 }
 
 impl Linked {
-    fn read(repo: &Repo, db: &Connection, session: &str, worktree: &str) -> Result<Linked> {
+    fn read(repo: &Repo, db: &Connection, list: &NoteList, session: &str, worktree: &str) -> Result<Linked> {
         let mut st = db.prepare(
             "SELECT head, COALESCE(branch, '') FROM events WHERE session = ?1 AND type = 'commit' AND worktree = ?2 AND head IS NOT NULL",
         )?;
         let made: Vec<(String, String)> =
             st.query_map(params![session, worktree], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        let notes = repo.read_notes(&made.iter().map(|m| m.0.clone()).collect::<Vec<_>>());
+        let notes = repo.read_notes(list, &made.iter().map(|m| m.0.clone()).collect::<Vec<_>>());
         let mut out = Linked { ends: vec![], spans: vec![] };
         for (h, on) in &made {
             let Some(note) = notes.get(h) else { continue };

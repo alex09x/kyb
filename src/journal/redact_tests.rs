@@ -283,3 +283,9 @@ fn kybs_token_followed_by_punctuation_and_more_secret() {
     let (out, _) = redact(&format!("password=kyb_{}abc)secret-tail", "b".repeat(64)));
     assert!(!out.contains("secret-tail"), "{out}");
 }
+
+#[test]
+fn a_credential_right_after_kybs_token_is_masked_too() {
+    let (out, _) = redact(&format!(r#"kyb_{},password="hunter2-synthetic""#, "c".repeat(64)));
+    assert!(!out.contains("hunter2-synthetic"), "{out}");
+}

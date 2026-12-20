@@ -115,3 +115,17 @@ fn work_dropped_by_a_forced_switch_claims_nothing_redone_by_hand() {
     git(&t.dir, &["commit", "-q", "-am", "by hand"]);
     assert!(link::link_commit(&t.repo).unwrap().is_none());
 }
+
+#[test]
+fn an_edit_whose_line_was_already_there_carries_nothing() {
+    let t = setup();
+    std::fs::write(t.dir.join("app.py"), "def a():\n    return 1\n\ndef b():\n    return 1\n").unwrap();
+    git(&t.dir, &["commit", "-q", "-am", "base"]);
+    prompt(&t.dir, "s", "s dropped edit");
+    write(&t.dir, "s", "app.py", "def a():\n    return 1\n");
+    git(&t.dir, &["checkout", "-q", "--", "app.py"]);
+    git(&t.dir, &["switch", "-q", "-c", "feat"]);
+    std::fs::write(t.dir.join("app.py"), "def a():\n    return 1\n\ndef b():\n    return 2\n").unwrap();
+    git(&t.dir, &["commit", "-q", "-am", "unrelated"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_none());
+}
