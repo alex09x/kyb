@@ -197,8 +197,11 @@ fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
 
 /// A client command's output, or an error when it has not finished within `limit` (then it is
 /// killed: a client that hangs must not hold the install).
-fn bounded(mut cmd: std::process::Command, limit: std::time::Duration) -> Result<std::process::Output> {
+pub(super) fn bounded(mut cmd: std::process::Command, limit: std::time::Duration) -> Result<std::process::Output> {
     use std::process::Stdio;
+    // a group of its own: on a timeout everything it started goes too, and with it the pipes
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // read as it comes: a full pipe would stop the client before it exits
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
@@ -218,6 +221,8 @@ fn bounded(mut cmd: std::process::Command, limit: std::time::Duration) -> Result
             break s;
         }
         if std::time::Instant::now() >= until {
+            #[cfg(unix)]
+            let _ = std::process::Command::new("kill").args(["-s", "KILL", "--", &format!("-{}", child.id())]).status();
             let _ = child.kill();
             let _ = child.wait();
             bail!("no answer in {}s", limit.as_secs());

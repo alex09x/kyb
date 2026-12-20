@@ -256,3 +256,18 @@ fn locked_git_config_leaves_agent_and_git_hooks_alone() {
     assert!(!t.dir.join(".git/hooks/post-commit").exists());
     assert!(!t.dir.join(".muse/hooks.json").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_client_that_hangs_is_stopped_with_what_it_started() {
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "sleep 30 & echo started; sleep 30"]);
+    let began = std::time::Instant::now();
+    let e = install::bounded(cmd, std::time::Duration::from_secs(1)).unwrap_err();
+    assert!(e.to_string().contains("no answer"), "{e}");
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    let mut ok = std::process::Command::new("sh");
+    ok.args(["-c", "echo done; echo note >&2"]);
+    let out = install::bounded(ok, std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"done\n"[..], &b"note\n"[..]));
+}
