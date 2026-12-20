@@ -184,17 +184,22 @@ def check(archive, tmp):
     assert json.loads(pi[1]["data"]["input"])["edits"][0]["new_string"] == "meteor change"
     assert pi[2]["data"]["reply"] == "Finished the meteor report."
     assert [e["type"] for e in read("pi-example-two")] == ["prompt", "tool"]
-    for version in ("legacy", "current"):
+    for version in ("legacy", "current", "v2"):
         events = read("opencode-"+version)
         if version == "current":
             assert [e["type"] for e in events[3:]] == ["reply", "prompt"]
             assert events[3]["data"]["reply"] == "Resumed reply"
             events = events[:3]
+        if version == "v2":
+            # the second prompt arrived before the first execution's success was read
+            assert [e["type"] for e in events] == ["prompt", "edit", "prompt", "reply", "reply"]
+            assert events[4]["data"]["reply"] == "Nebula checked"
+            events = [events[0], events[1], events[3]]
         assert [e["type"] for e in events] == ["prompt", "edit", "reply"]
         assert events[1]["data"]["files"] == ["nebula.txt"]
         assert json.loads(events[1]["data"]["input"])["new_string"] == "updated"
-        assert events[2]["data"]["reply"] == "Nebula finished"
-    expected = dict(antigravity=3, pi=5, opencode=8, muse=3, claude=3, codex=3, qwen=3, cursor=4, copilot=11)
+        assert events[2]["data"]["reply"] == ("Nebula\nfinished" if version == "v2" else "Nebula finished")
+    expected = dict(antigravity=3, pi=5, opencode=13, muse=3, claude=3, codex=3, qwen=3, cursor=4, copilot=11)
     for agent in expected:
         marker = {"pi":"meteor","antigravity":"orbit","opencode":"nebula","cursor":"eclipse","copilot":"solar"}.get(agent,"comet")
         found = json.loads(run(cli, "journal", "search", "--events", marker, "agent:"+agent))
