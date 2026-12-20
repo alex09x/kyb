@@ -67,6 +67,7 @@ async function setup(context) {
     const directory = context.location?.directory;
     const append = queue(directory);
     const turns = new Map();
+    const writes = new Set();
     const registrations = await Promise.all([
         context.session.hook("prompt", async ({ sessionID, prompt }) => {
             // a prompt steered into a running execution joins its turn
@@ -107,7 +108,10 @@ async function setup(context) {
             turns.delete(data.sessionID);
             if (event.type !== "session.execution.succeeded") continue;
             const answer = [...turn.parts].sort(([a], [b]) => a - b).map(([, part]) => part).join("\n");
-            await append(data.sessionID, "Stop", answer.trim() ? { last_assistant_message: answer } : {});
+            // queued, not awaited: a slow write must not hold up the events of other sessions
+            const write = append(data.sessionID, "Stop", answer.trim() ? { last_assistant_message: answer } : {});
+            writes.add(write);
+            write.finally(() => writes.delete(write));
         }
     })().catch(() => {
         // A journal failure must not block the agent.
@@ -115,6 +119,7 @@ async function setup(context) {
     return async () => {
         await events.return?.();
         await Promise.all(registrations.map(r => r.dispose()));
+        await Promise.allSettled([...writes]);
     };
 }
 
