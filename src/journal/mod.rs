@@ -30,6 +30,7 @@ pub mod link;
 pub mod maintain;
 pub mod mcp;
 mod notes;
+mod recovery;
 pub mod redact;
 pub mod search;
 mod transcript;
@@ -50,6 +51,8 @@ mod tests_edges;
 mod tests_editors;
 #[cfg(test)]
 mod tests_links;
+#[cfg(test)]
+mod tests_recovery;
 #[cfg(test)]
 mod tests_review;
 #[cfg(test)]

@@ -255,7 +255,7 @@ fn write(
     let mut ev = json!({"v": 1, "type": kind, "session": session, "seq": 0, "agent": meta["agent"],
                         "at": at, "head": head, "branch": meta["branch"],
                         "worktree": repo.worktree_id(), "data": data, "redacted": masked});
-    let commit = repo.append(&session, &mut ev)?;
+    let commit = repo.append_indexed(&session, &mut ev, place.db.as_ref().ok())?;
     index::add_or_mark(repo, place.db.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")), &commit, &ev, place.bulk)?;
     Ok(commit)
 }

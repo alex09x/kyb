@@ -91,7 +91,7 @@ impl Repo {
         Ok(Repo { top, common })
     }
 
-    fn run(&self, args: &[&str], envs: &[(&str, String)], input: Option<&[u8]>) -> Result<(bool, String, String)> {
+    pub(super) fn run(&self, args: &[&str], envs: &[(&str, String)], input: Option<&[u8]>) -> Result<(bool, String, String)> {
         let mut cmd = Command::new("git");
         cmd.args(args)
             .current_dir(&self.top)
@@ -187,8 +187,14 @@ impl Repo {
     /// format as the project (sha1 or sha256), so it can name the project's commits.
     fn ensure_journal(&self) -> Result<()> {
         let j = self.journal_dir();
-        if j.join("HEAD").exists() {
+        if j.join("HEAD").try_exists()? {
             return Ok(());
+        }
+        if let Err(err) = super::recovery::check_new(self) {
+            if j.join("HEAD").try_exists()? {
+                return Ok(());
+            }
+            return Err(err);
         }
         let kyb = self.kyb_dir()?;
         let fmt = self.git(&["rev-parse", "--show-object-format"]).trim().to_string();
@@ -275,22 +281,20 @@ impl Repo {
         self.jgit_soft(&["rev-parse", "--verify", "-q", refname]).trim().to_string()
     }
 
-    fn seq_after(&self, commit: &str) -> i64 {
-        if commit.is_empty() {
-            return 1;
-        }
-        let raw = self.jgit_soft(&["cat-file", "blob", &format!("{commit}:event.json")]);
-        serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["seq"].as_i64()).map(|s| s + 1).unwrap_or(1)
+    #[cfg(test)]
+    pub fn append(&self, session: &str, event: &mut Value) -> Result<String> {
+        self.append_indexed(session, event, None)
     }
 
     /// Append one event; returns the new event commit. Compare-and-swap on the ref; the
     /// sequence number is taken from the parent of each attempt, so concurrent writers never
     /// share one.
-    pub fn append(&self, session: &str, event: &mut Value) -> Result<String> {
+    pub fn append_indexed(&self, session: &str, event: &mut Value, db: Option<&rusqlite::Connection>) -> Result<String> {
         let refname = Repo::ref_for(session);
+        let cached = super::recovery::cached_tip(db, session);
         self.ensure_journal()?;
         if let Some(r) = super::fast::open(&self.journal_dir()) {
-            return super::fast::append_event(&r, &refname, event, (AUTHOR, AUTHOR_EMAIL));
+            return super::fast::append_event(&r, &refname, event, (AUTHOR, AUTHOR_EMAIL), cached.as_ref());
         }
         // the same retry policy as in process: random pauses until the deadline
         let started = std::time::Instant::now();
@@ -302,7 +306,9 @@ impl Repo {
                 super::fast::pause(attempt);
             }
             let prev = self.tip(&refname);
-            event["seq"] = Value::from(self.seq_after(&prev));
+            let seq = super::recovery::seq_after(self, &prev, &refname)?;
+            super::recovery::check_parent(cached.as_ref(), &prev, seq)?;
+            event["seq"] = Value::from(seq);
             let body = serde_json::to_string_pretty(event)?;
             let blob = self.jgit(&["hash-object", "-w", "--stdin"], Some(body.as_bytes()))?;
             let tree = self.jgit(&["mktree"], Some(format!("100644 blob {}\tevent.json\n", blob.trim()).as_bytes()))?;
@@ -341,14 +347,6 @@ impl Repo {
         }
         out.reverse();
         out
-    }
-
-    pub fn sessions(&self) -> Vec<String> {
-        self.jgit_soft(&["for-each-ref", "--format=%(refname)", JOURNAL_PREFIX])
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
     }
 
     /// A note on a project commit (ids only); `force` replaces an existing one.

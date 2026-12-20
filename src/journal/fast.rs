@@ -14,7 +14,7 @@
 //! Opened by path, so no inherited GIT_DIR or GIT_OBJECT_DIRECTORY can redirect it; the
 //! store's objects/info/alternates still lets it name the project's commits.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use git2::{Oid, Repository, Signature};
 use serde_json::Value;
 use std::path::Path;
@@ -79,11 +79,25 @@ pub(super) fn pause(attempt: u32) {
 /// Append `event` to `refname`, numbered after the event it lands on; returns its commit.
 /// Writers that lose the compare-and-swap retry after a random pause, growing to 64 ms, so
 /// they fall out of step instead of colliding again; they give up only at the deadline.
-pub(super) fn append_event(r: &Repository, refname: &str, event: &mut Value, who: (&str, &str)) -> Result<String> {
+pub(super) fn append_event(
+    r: &Repository,
+    refname: &str,
+    event: &mut Value,
+    who: (&str, &str),
+    cached: Option<&(i64, String)>,
+) -> Result<String> {
     let started = Instant::now();
     for attempt in 0u32.. {
-        let prev = tip(r, refname);
-        let seq = prev.and_then(|p| super::fast::event(r, p)).and_then(|v| v["seq"].as_i64()).map(|s| s + 1).unwrap_or(1);
+        let prev = match r.refname_to_id(refname) {
+            Ok(oid) => Some(oid),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let seq = match prev {
+            Some(oid) => super::recovery::next_seq(&super::fast::event(r, oid).context("cannot read previous journal event")?, refname)?,
+            None => 1,
+        };
+        super::recovery::check_parent(cached, &prev.map(|oid| oid.to_string()).unwrap_or_default(), seq)?;
         event["seq"] = Value::from(seq);
         let body = serde_json::to_string_pretty(event)?;
         let title = format!("{} #{} {}", event["type"].as_str().unwrap_or(""), event["seq"], event["agent"].as_str().unwrap_or(""));

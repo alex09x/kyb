@@ -242,22 +242,27 @@ fn known(db: &Connection, sha: &str) -> bool {
     db.query_row("SELECT 1 FROM events WHERE commit_sha = ?1", [sha], |_| Ok(())).is_ok()
 }
 
-/// Index the events of one session the index lacks, newest first; `whole` looks past the
-/// first known one (a failed write can leave a gap under an indexed tip).
-fn fill(repo: &Repo, db: &Connection, refname: &str, whole: bool) -> Result<()> {
-    for sha in repo.jgit(&["rev-list", refname], None)?.lines() {
+/// Use the tip we enumerated. The cached tip must still be its ancestor at
+/// the same sequence number. Check gaps even when the latest event is known.
+fn fill(repo: &Repo, db: &Connection, name: &str, tip: &str, indexed: Option<&(String, i64, i64)>, whole: bool) -> Result<()> {
+    let history = repo.jgit(&["rev-list", "--first-parent", "--reverse", tip], None)?;
+    let commits: Vec<_> = history.lines().collect();
+    let mut skip = 0;
+    if let Some((previous, seq, count)) = indexed {
+        let n = usize::try_from(*seq)?;
+        anyhow::ensure!(n > 0 && commits.get(n - 1) == Some(&previous.as_str()), "indexed journal history has been replaced or rewound");
+        if !whole && seq == count {
+            skip = n;
+        }
+    }
+    for (i, sha) in commits.into_iter().enumerate().skip(skip) {
         if known(db, sha) {
-            if whole {
-                continue;
-            }
-            break;
+            continue;
         }
-        // a failed read is an error (the pass must not count as whole); an event that does not
-        // parse never will, and is left out
         let raw = repo.jgit(&["cat-file", "blob", &format!("{sha}:event.json")], None)?;
-        if let Ok(ev) = serde_json::from_str::<Value>(&raw) {
-            add(db, sha, &ev)?;
-        }
+        let ev = serde_json::from_str::<Value>(&raw)?;
+        anyhow::ensure!(super::recovery::next_seq(&ev, name)? == i as i64 + 2, "invalid journal sequence at {sha}");
+        add(db, sha, &ev)?;
     }
     Ok(())
 }
@@ -274,22 +279,24 @@ pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
     // a writer killed between its git append and its index write leaves no mark, only a gap:
     // event numbers run 1, 2, 3... in each session, so fewer indexed events than the highest
     // number means one is missing, and that session is checked whole
-    let gapped: std::collections::HashSet<String> = {
-        let mut st = db.prepare("SELECT session FROM events GROUP BY session HAVING COUNT(*) < MAX(seq)")?;
-        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
-        rows.map(|s| s.map(|s| Repo::ref_for(&s))).collect::<rusqlite::Result<_>>()?
+    // SQLite returns the bare column commit_sha from the row holding the
+    // sole MAX. Read before Git so an append in between is only ever ahead.
+    let mut indexed: std::collections::HashMap<String, (String, i64, i64)> = {
+        let mut st = db.prepare("SELECT session,commit_sha,MAX(seq),COUNT(*) FROM events GROUP BY session")?;
+        let rows = st.query_map([], |r| Ok((Repo::ref_for(&r.get::<_, String>(0)?), (r.get(1)?, r.get(2)?, r.get(3)?))))?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
-    let refs = repo.jgit(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"], None)?;
+    let refs = super::recovery::refs(repo, db)?;
     for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
-        let gap = gapped.contains(r);
-        if whole || gap || !known(db, tip) {
-            if let Err(e) = fill(repo, db, r, whole || gap) {
-                // fill goes newest first: a pass cut short leaves a known tip over a gap
+        let cached = indexed.remove(r);
+        if whole || !cached.as_ref().is_some_and(|(sha, seq, count)| sha == tip && seq == count) {
+            if let Err(e) = fill(repo, db, r, tip, cached.as_ref(), whole) {
                 mark_behind(repo)?;
                 return Err(e);
             }
         }
     }
+    anyhow::ensure!(indexed.is_empty(), "journal session refs are missing, preserving the existing index");
     for m in before {
         match std::fs::remove_file(m) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -299,11 +306,10 @@ pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The index for reading: connected and caught up with git (best effort; a failed catch-up
-/// leaves the index as it was, and the next one tries again).
+/// A failed catch-up must not look like a successful search with no matches.
 pub fn open(repo: &Repo) -> Result<Connection> {
     let db = connect(repo)?;
-    let _ = catch_up(repo, &db);
+    catch_up(repo, &db)?;
     // what this checkout sees of the journal; a failure is an error, never an unscoped view
     super::scope::prepare(repo, &db)?;
     Ok(db)
@@ -312,35 +318,11 @@ pub fn open(repo: &Repo) -> Result<Connection> {
 /// Recreate the index from the journal refs; returns the number of events. One write
 /// transaction: a hook that writes meanwhile waits, and nothing it adds is half cleared.
 pub fn rebuild(repo: &Repo) -> Result<usize> {
-    let db = connect(repo)?;
-    db.execute_batch("BEGIN IMMEDIATE")?;
-    let refill = || -> Result<usize> {
-        // events gc turned cold stay cold, so they are not embedded again
-        db.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS keep_cold(sha TEXT PRIMARY KEY); DELETE FROM keep_cold;
-             INSERT INTO keep_cold SELECT commit_sha FROM events WHERE cold = 1;
-             DELETE FROM vectors; DELETE FROM chunks; DELETE FROM chunks_fts; DELETE FROM events; DELETE FROM meta;",
-        )?;
-        let mut n = 0;
-        for r in repo.sessions() {
-            for (sha, ev) in repo.events(&r) {
-                add(&db, &sha, &ev)?;
-                n += 1;
-            }
-        }
-        db.execute("UPDATE events SET cold = 1 WHERE commit_sha IN (SELECT sha FROM keep_cold)", [])?;
-        Ok(n)
-    };
-    match refill() {
-        Ok(n) => {
-            db.execute_batch("COMMIT")?;
-            Ok(n)
-        }
-        Err(e) => {
-            let _ = db.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
+    let mut db = connect(repo)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let count = super::recovery::refill(repo, &tx)?;
+    tx.commit()?;
+    Ok(count)
 }
 
 /// An int8 vector: L2-normalized components scaled to -127..127, a quarter of f32's size.

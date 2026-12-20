@@ -83,7 +83,12 @@ impl T {
     }
 
     pub fn journal_text(&self) -> String {
-        self.repo.sessions().iter().flat_map(|r| self.repo.events(r)).map(|(_, e)| e.to_string()).collect()
+        super::recovery::journal_refs(&self.repo)
+            .unwrap()
+            .lines()
+            .flat_map(|line| self.repo.events(line.split_once(' ').unwrap().1))
+            .map(|(_, e)| e.to_string())
+            .collect()
     }
 }
 

@@ -135,7 +135,7 @@ fn linked_spans(repo: &Repo, db: &Connection, session: &str, head: &str) -> Resu
 }
 
 pub(super) fn write(repo: &Repo, db: &Connection, session: &str, mut ev: Value) -> Result<String> {
-    let commit = repo.append(session, &mut ev)?;
+    let commit = repo.append_indexed(session, &mut ev, Some(db))?;
     if let Err(e) = index::add_live(db, &commit, &ev) {
         // marked for the next catch-up, and still a failure: `merged` goes on reading this
         // index, so it stops here, and its next run finishes the tie from the note
