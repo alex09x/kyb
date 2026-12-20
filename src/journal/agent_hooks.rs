@@ -130,7 +130,7 @@ fn extension(template: &str, exe: &str) -> String {
     format!("// kyb-journal generated sha256={:x}\n{body}", Sha256::digest(body.as_bytes()))
 }
 
-fn render(agent: &str, rel: &str, exe: &str, text: Option<&str>) -> Result<String> {
+pub(super) fn render(agent: &str, rel: &str, exe: &str, text: Option<&str>) -> Result<String> {
     if matches!(agent, "pi" | "opencode") {
         if let Some(old) = text {
             let generated = old

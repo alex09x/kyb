@@ -115,24 +115,9 @@ fn only_ours(top: &Path, exe: &str) -> Result<()> {
         bail!("the project has Codex config of its own ({}); trusting it is the project owner's call", other.join(", "));
     }
     let file: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("hooks.json"))?)?;
-    // exactly what install writes: one hook per event, our command for that event, nothing else
-    let events = ["PostToolUse", "UserPromptSubmit", "Stop"];
-    let exact = file.as_object().is_some_and(|o| o.keys().all(|k| k == "hooks"))
-        && file["hooks"].as_object().is_some_and(|hooks| {
-            hooks.len() == events.len()
-                && events.iter().all(|e| {
-                    let commands: Vec<&Value> = hooks
-                        .get(*e)
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .flat_map(|g| g["hooks"].as_array().into_iter().flatten())
-                        .map(|h| &h["command"])
-                        .collect();
-                    commands == [&Value::from(format!("{} journal hook codex {e}", super::install::quote(exe)))]
-                })
-        });
-    if !exact {
+    // exactly what install writes into a project without hooks of its own, field for field
+    let fresh: Value = serde_json::from_str(&super::agent_hooks::render("codex", ".codex/hooks.json", exe, None)?)?;
+    if file != fresh {
         bail!("{} holds hooks other than the journal's; trusting the project is its owner's call", dir.join("hooks.json").display());
     }
     Ok(())

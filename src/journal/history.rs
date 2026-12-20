@@ -414,13 +414,15 @@ fn codex_session(path: &Path, tops: &[String]) -> Option<Session> {
         };
         out.push((at, hook, p, branch.clone()));
         // the rollout names only the branch it started on: after a command that switched it,
-        // the branch is not known (and that work links no commit). A checkout of files
-        // (`git checkout -- path`) and a command that failed leave it as it was
+        // the branch is not known (and that work links no commit). Only a command that is
+        // nothing but a checkout of files (`git checkout -- path`) leaves it as it was: the
+        // exit code of a longer command does not say whether its switch worked
         let last = &out[out.len() - 1].2;
-        let switched = last["tool_input"]["command"]
-            .as_str()
-            .is_some_and(|c| c.contains("git switch") || (c.contains("git checkout") && !c.contains(" -- ")));
-        if item["type"] == "CommandExecution" && last["is_error"] == false && switched {
+        let switched = last["tool_input"]["command"].as_str().is_some_and(|c| {
+            let files_only = c.trim_start().starts_with("git checkout -- ") && !c.contains(['&', ';', '|', '\n', '`', '$']);
+            (c.contains("git switch") || c.contains("git checkout")) && !files_only
+        });
+        if item["type"] == "CommandExecution" && switched {
             branch = None;
         }
     }
