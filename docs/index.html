@@ -471,6 +471,31 @@
     </div>
   </section>
 
+  <!-- ===================== LOCAL SESSION JOURNAL ===================== -->
+  <section id="journal" style="max-width: 1120px; margin: 90px auto 0; padding: 0 28px;">
+    <div style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--violet); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;">// Journal</div>
+    <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 12px;">What happened in this project, kept in this project.</h2>
+    <p style="font-size: 18px; color: var(--muted); max-width: 64ch; margin: 0 0 34px;">The base holds what a fleet verified and decided. <span style="font-family: 'IBM Plex Mono'; font-size: 15px;">kyb journal</span> holds what happened in one repository: each prompt, reply, tool call and edit, recorded by the agents' own hooks into a private git store under <span style="font-family: 'IBM Plex Mono'; font-size: 15px;">.git</span>. It never leaves the machine: a pre-push hook refuses it.</p>
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start;">
+      <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">One install, nine clients</h3>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;"><span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">kyb journal install</span> sets up hooks for Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot, and git hooks that tie each commit to the turns that made it. The links follow amend and rebase, and a squash merge on the server is mapped after the pull.</p>
+      </div>
+      <div style="border-radius: 14px; border: 1px solid var(--border); background: oklch(0.185 0.014 260 / 0.5); padding: 22px 24px;">
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Memory that branches with the code</h3>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">A branch sees its own work, main up to where it forked, and other sessions once their commits are merged. Work on a branch that was never merged stays out of view; <span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">scope:all</span> shows everything.</p>
+      </div>
+      <div style="border-radius: 14px; border: 1px solid var(--border); background: oklch(0.185 0.014 260 / 0.5); padding: 22px 24px;">
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Why is this line here?</h3>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;"><span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">kyb journal why src/app.rs:42</span> follows the line to its commit and the commit to the request that led to it. <span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">search</span> combines BM25 and vectors and weighs matches by age, so the newer of two close facts comes first. Agents get the same reads over MCP.</p>
+      </div>
+      <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Local, masked, English</h3>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">Secrets are masked and text in another script is replaced before anything reaches git. On Apple Silicon the archive bundles the BGE model, served by one local process that exits when idle; without it, text search still works.</p>
+      </div>
+    </div>
+  </section>
+
   <!-- ===================== AGENT SKILL ===================== -->
   <section id="skill" style="max-width: 1120px; margin: 90px auto 0; padding: 0 28px;">
     <div style="border-radius: 18px; border: 1px solid var(--border); background: oklch(0.185 0.014 260 / 0.5); padding: 40px 34px;">
