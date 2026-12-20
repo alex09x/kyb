@@ -35,6 +35,7 @@ for (const version of ["legacy", "current"]) {
     await event("message.part.updated", { part });
     await event("message.part.updated", { part: { ...part, type: "reasoning", id: "r", text: "ignore-this-reasoning" } });
     await event("message.part.updated", { part: { ...part, text: "Nebula finished" } });
+    await event("message.updated", { info: { ...info, time: { completed: 1 } } });
     await event("session.status", { sessionID, status: { type: "idle" } });
     await event("session.idle", { sessionID });
     assert.equal(args.filePath, "nebula.txt");
@@ -42,11 +43,16 @@ for (const version of ["legacy", "current"]) {
     if (version === "current") {
         await event("message.updated", { info: { role: "assistant", sessionID, id: "continued" } });
         await event("message.part.updated", { part: { ...part, messageID: "continued", text: "Resumed reply" } });
+        await event("message.updated", { info: { role: "assistant", sessionID, id: "continued", time: { completed: 2 } } });
         const previous = event("session.idle", { sessionID });
         const next = hooks["chat.message"]({ sessionID }, {
             message: { sessionID, id: "u2" }, parts: [{ type: "text", text: "Next prompt" }]
         });
         await Promise.all([previous, next]);
+        // the next answer has begun when a late idle arrives: nothing half written is stored
+        await event("message.updated", { info: { role: "assistant", sessionID, id: "a2" } });
+        await event("message.part.updated", { part: { ...part, messageID: "a2", text: "ignore-this-half-written" } });
+        await event("session.idle", { sessionID });
     }
 }
 console.log("OpenCode plugin event contracts passed");

@@ -80,7 +80,13 @@ pub fn seen(db: &Connection, session: &str) -> Result<HashSet<i64>> {
 pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>, seen: Option<&HashSet<i64>>) -> Vec<Value> {
     let mut out = vec![];
     let mut used = 0;
-    for (sha, ev) in repo.events(&Repo::ref_for(session)) {
+    let events = repo.events(&Repo::ref_for(session));
+    // the walk stops at the first event it cannot read: what lies behind it is missing, and
+    // the answer says so rather than passing a tail off as the whole session
+    if let Some(first) = events.first().and_then(|(_, ev)| ev["seq"].as_i64()).filter(|n| *n > 1 && *n > start) {
+        out.push(json!({"incomplete": true, "error": format!("events before #{first} of this session cannot be read")}));
+    }
+    for (sha, ev) in events {
         let seq = ev["seq"].as_i64().unwrap_or(0);
         if seq < start || end.is_some_and(|e| seq > e) || seen.is_some_and(|s| !s.contains(&seq)) {
             continue;

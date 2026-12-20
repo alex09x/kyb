@@ -37,9 +37,19 @@ pub(super) fn cached_tip(db: Option<&Connection>, id: &str) -> Option<(i64, Stri
         .flatten()
 }
 
-pub(super) fn check_parent(cached: Option<&(i64, String)>, parent: &str, seq: i64) -> Result<()> {
+/// The cached tip must be on the chain the new event extends: the very parent, or that many
+/// first parents back (`back(parent, k)` gives the commit k steps behind). A chain rewound and
+/// grown again past the cache (a restored old index) has other commits at those numbers.
+pub(super) fn check_parent(
+    cached: Option<&(i64, String)>,
+    parent: &str,
+    seq: i64,
+    back: impl Fn(&str, i64) -> Option<String>,
+) -> Result<()> {
     if let Some((n, sha)) = cached {
-        ensure!(seq > *n && (seq - 1 != *n || parent == sha), "refusing to append to a missing or rewound journal session");
+        let k = seq - 1 - n;
+        let on_chain = k >= 0 && (if k == 0 { parent == sha } else { back(parent, k).as_deref() == Some(sha.as_str()) });
+        ensure!(on_chain, "refusing to append to a missing or rewound journal session");
     }
     Ok(())
 }

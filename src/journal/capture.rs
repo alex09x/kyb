@@ -211,7 +211,7 @@ struct Place {
 impl Place {
     fn of(repo: &Repo) -> Place {
         let (head, branch) = repo.head();
-        Place { head, branch, db: index::connect(repo), bulk: false }
+        Place { head, branch, db: index::connect_within(repo, std::time::Duration::from_secs(1)), bulk: false }
     }
 }
 

@@ -51,7 +51,7 @@ export default async function journal({ directory }) {
         });
     }
     function start(id, user) {
-        const state = { user, prompts: new Map(), parts: new Map(), args: new Map(), assistant: null };
+        const state = { user, prompts: new Map(), parts: new Map(), args: new Map(), assistant: null, done: false };
         active.set(id, state);
         return state;
     }
@@ -106,7 +106,10 @@ export default async function journal({ directory }) {
             if (event.type === "message.updated" && info?.role === "assistant" && info.id !== turn.assistant) {
                 turn.assistant = info.id;
                 turn.parts.clear();
+                turn.done = Boolean(info.time?.completed);
                 await submit(id, turn, [...turn.prompts.values()].join("\n"));
+            } else if (event.type === "message.updated" && info?.role === "assistant" && info.id === turn.assistant) {
+                turn.done = Boolean(info.time?.completed);
             } else if (event.type === "message.part.updated" && part?.type === "text" &&
                        !part.synthetic && !part.ignored && !turn.pending && turn.user && part.messageID === turn.user) {
                 turn.prompts.set(part.id, part.text);
@@ -120,6 +123,10 @@ export default async function journal({ directory }) {
                 active.delete(id);
             } else if (event.type === "session.idle" ||
                        (event.type === "session.status" && event.properties.status?.type === "idle")) {
+                // an idle that arrives late (`session.idle` after `session.status` idle, once the
+                // next answer has begun) would store that answer half written: only a finished
+                // answer is the turn's reply
+                if (turn.assistant && !turn.done) return;
                 active.delete(id);
                 const answer = [...turn.parts.values()].join("\n");
                 await append(id, "Stop", answer.trim() ? { last_assistant_message: answer } : {});

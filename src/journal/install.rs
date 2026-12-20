@@ -74,9 +74,21 @@ fn ours(p: &Path) -> bool {
 fn write_hook(dir: &Path, name: &str, body: &str) -> Result<String> {
     std::fs::create_dir_all(dir)?;
     let p = dir.join(name);
+    let before = std::fs::read_to_string(&p).ok();
+    if before.as_deref() == Some(body) {
+        return Ok(format!("up to date {}", p.display()));
+    }
+    // our hook with lines someone added (a project check in pre-push): kept beside it, never
+    // lost to a reinstall
+    let mut kept = String::new();
+    if let Some(old) = before.filter(|t| t.contains(MARK)) {
+        let backup = dir.join(format!("{name}.kyb-previous"));
+        std::fs::write(&backup, old)?;
+        kept = format!(" (the previous one, with any lines added to it, is {})", backup.display());
+    }
     std::fs::write(&p, body)?;
     super::git::set_mode(&p, 0o755)?;
-    Ok(format!("installed {}", p.display()))
+    Ok(format!("installed {}{kept}", p.display()))
 }
 
 pub fn default_agents() -> Vec<String> {

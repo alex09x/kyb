@@ -305,7 +305,9 @@ impl Repo {
             }
             let prev = self.tip(&refname);
             let seq = super::recovery::seq_after(self, &prev, &refname)?;
-            super::recovery::check_parent(cached.as_ref(), &prev, seq)?;
+            super::recovery::check_parent(cached.as_ref(), &prev, seq, |p, k| {
+                self.jgit(&["rev-parse", "--verify", "-q", &format!("{p}~{k}")], None).ok().map(|s| s.trim().to_string())
+            })?;
             event["seq"] = Value::from(seq);
             let body = serde_json::to_string_pretty(event)?;
             let blob = self.jgit(&["hash-object", "-w", "--stdin"], Some(body.as_bytes()))?;

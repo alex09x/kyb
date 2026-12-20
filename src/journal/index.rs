@@ -48,10 +48,17 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 pub fn connect(repo: &Repo) -> Result<Connection> {
+    connect_within(repo, Duration::from_secs(10))
+}
+
+/// `connect`, waiting at most `wait` for a writer that holds the index. A hook passes a short
+/// one: the event goes to git first whatever the index does, and an agent kills a hook that
+/// runs long (the event never written at all).
+pub fn connect_within(repo: &Repo, wait: Duration) -> Result<Connection> {
     let path = repo.kyb_dir()?.join("index.sqlite");
     let db = Connection::open(&path)?;
     set_mode(&path, 0o600)?;
-    db.busy_timeout(Duration::from_secs(10))?;
+    db.busy_timeout(wait)?;
     // writers starting together on a new index race to switch it to WAL and create the
     // schema, and SQLite answers some of them BUSY without waiting: retry for a while
     let started = std::time::Instant::now();
@@ -60,7 +67,7 @@ pub fn connect(repo: &Repo) -> Result<Connection> {
             Ok(()) => break,
             Err(rusqlite::Error::SqliteFailure(f, _))
                 if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                    && started.elapsed() < Duration::from_secs(10) =>
+                    && started.elapsed() < wait =>
             {
                 std::thread::sleep(Duration::from_millis(25));
             }

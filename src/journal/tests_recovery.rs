@@ -144,3 +144,34 @@ fn an_invalid_tip_is_neither_an_event_nor_a_parent() {
     t.repo.jgit(&["update-ref", &name, &tip], None).unwrap();
     assert_eq!(counts(&index::open(&t.repo).unwrap()), (3, 3, 0));
 }
+
+#[test]
+fn a_cache_from_another_chain_never_lets_an_event_in() {
+    use super::recovery::check_parent;
+    // the chain the new event extends: #3 is c3, #2 c2b, #1 c1
+    let back = |p: &str, k: i64| match (p, k) {
+        ("c3", 1) => Some("c2b".to_string()),
+        ("c3", 2) => Some("c1".to_string()),
+        _ => None,
+    };
+    assert!(check_parent(Some(&(3, "c3".into())), "c3", 4, back).is_ok(), "the very parent");
+    assert!(check_parent(Some(&(2, "c2b".into())), "c3", 4, back).is_ok(), "a lagging cache on this chain");
+    assert!(check_parent(Some(&(2, "c2a".into())), "c3", 4, back).is_err(), "a restored cache of a rewound chain");
+    assert!(check_parent(Some(&(5, "c5".into())), "c3", 4, back).is_err(), "a cache ahead of the chain");
+    assert!(check_parent(None, "c3", 4, back).is_ok());
+}
+
+#[test]
+fn show_says_when_the_start_of_a_session_cannot_be_read() {
+    let t = setup();
+    t.session("gap");
+    t.session("gap");
+    let tip = t.repo.jgit(&["rev-parse", "refs/kyb/journal/gap~2"], None).unwrap();
+    // the oldest kept event's object goes missing: the walk reads only what is after it
+    let obj = t.repo.journal_dir().join("objects").join(&tip.trim()[..2]).join(&tip.trim()[2..]);
+    if obj.exists() {
+        fs::remove_file(&obj).unwrap();
+        let out = super::commands::show(&t.repo, "gap", 1, None, None);
+        assert_eq!(out[0]["incomplete"], true, "{out:?}");
+    }
+}

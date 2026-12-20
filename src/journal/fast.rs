@@ -97,7 +97,13 @@ pub(super) fn append_event(
             Some(oid) => super::recovery::next_seq(&super::fast::event(r, oid).context("cannot read previous journal event")?, refname)?,
             None => 1,
         };
-        super::recovery::check_parent(cached, &prev.map(|oid| oid.to_string()).unwrap_or_default(), seq)?;
+        super::recovery::check_parent(cached, &prev.map(|oid| oid.to_string()).unwrap_or_default(), seq, |_, k| {
+            let mut at = prev?;
+            for _ in 0..k {
+                at = r.find_commit(at).ok()?.parent_id(0).ok()?;
+            }
+            Some(at.to_string())
+        })?;
         event["seq"] = Value::from(seq);
         let body = serde_json::to_string_pretty(event)?;
         let title = format!("{} #{} {}", event["type"].as_str().unwrap_or(""), event["seq"], event["agent"].as_str().unwrap_or(""));
