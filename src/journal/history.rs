@@ -94,7 +94,7 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
         oldest = oldest.min(s.events.first().map_or(i64::MAX, |e| e.0));
         // what the journal holds of it already (its hooks, an earlier import) stays as it is
         let known = repo.events(&Repo::ref_for(&redact::ident(&s.id)));
-        s.events = fresh(std::mem::take(&mut s.events), known.into_iter().map(|(_, ev)| ev).collect());
+        s.events = fresh(std::mem::take(&mut s.events), known.into_iter().map(|(_, ev)| ev).collect(), s.agent == "claude");
         let Some(first) = s.events.first() else { continue };
         let at = first.0;
         let head = s.head.clone().filter(|h| !repo.git(&["rev-parse", "-q", "--verify", &format!("{h}^{{commit}}")]).trim().is_empty());
@@ -158,8 +158,9 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
             }
         }
     }
-    if events > 0 {
-        // a bulk write leaves the vectors to this pass, or the imported work is found by words only
+    if !sessions.is_empty() {
+        // a bulk write leaves the vectors to this pass, or the imported work is found by words
+        // only; a rerun finishes what a run cut short left without them
         super::backfill::import(&db);
     }
     Ok(format!("history: {n} earlier session(s) imported ({events} events), {linked} commit(s) linked to them"))
@@ -168,16 +169,19 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
 /// The transcript events the journal does not hold yet. A journal event with the id of a
 /// transcript tool call stands for that call; any other stands for one transcript event of its
 /// kind, without an id the journal holds, within two seconds (a hook runs a moment after the
-/// transcript line is written), matched in time order: the earliest one still free.
-pub(super) fn fresh(events: Events, known: Vec<Value>) -> Events {
+/// transcript line is written), matched in time order: the earliest one still free. With
+/// `same_ids` (the agent's hook and transcript name a call alike: Claude Code; Codex's rollout
+/// numbers its items its own way) two calls of different ids are never the same.
+pub(super) fn fresh(events: Events, known: Vec<Value>, same_ids: bool) -> Events {
     let id = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
     let ids: HashSet<String> = events.iter().filter_map(|e| id(&e.2["tool_use_id"])).collect();
     let mut held: HashSet<String> = HashSet::new();
-    let mut free: Vec<(i64, String)> = vec![];
+    let mut free: Vec<(i64, String, Option<String>)> = vec![];
     for ev in &known {
-        match id(&ev["data"]["tool_use_id"]).filter(|i| ids.contains(i)) {
+        let call = id(&ev["data"]["tool_use_id"]);
+        match call.clone().filter(|i| ids.contains(i)) {
             Some(i) => _ = held.insert(i),
-            None => free.push((ev["at"].as_i64().unwrap_or(0), ev["type"].as_str().unwrap_or("").to_string())),
+            None => free.push((ev["at"].as_i64().unwrap_or(0), ev["type"].as_str().unwrap_or("").to_string(), call)),
         }
     }
     free.sort_by_key(|f| f.0);
@@ -192,7 +196,9 @@ pub(super) fn fresh(events: Events, known: Vec<Value>) -> Events {
         if id(&e.2["tool_use_id"]).is_some_and(|i| held.contains(&i)) {
             continue;
         }
-        match free.iter().position(|(at, t)| (at - e.0).abs() <= 2 && same(kind(e.1), t)) {
+        let mine = id(&e.2["tool_use_id"]);
+        let other = |c: &Option<String>| same_ids && mine.is_some() && c.is_some() && *c != mine;
+        match free.iter().position(|(at, t, c)| (at - e.0).abs() <= 2 && same(kind(e.1), t) && !other(c)) {
             Some(i) => _ = free.remove(i),
             None => out.push(e),
         }
@@ -407,10 +413,14 @@ fn codex_session(path: &Path, tops: &[String]) -> Option<Session> {
             _ => continue,
         };
         out.push((at, hook, p, branch.clone()));
-        // the rollout names only the branch it started on: after a command that may have
-        // switched it, the branch is not known (and that work links no commit)
-        let cmd = &out[out.len() - 1].2["tool_input"]["command"];
-        if item["type"] == "CommandExecution" && cmd.as_str().is_some_and(|c| c.contains("git checkout") || c.contains("git switch")) {
+        // the rollout names only the branch it started on: after a command that switched it,
+        // the branch is not known (and that work links no commit). A checkout of files
+        // (`git checkout -- path`) and a command that failed leave it as it was
+        let last = &out[out.len() - 1].2;
+        let switched = last["tool_input"]["command"]
+            .as_str()
+            .is_some_and(|c| c.contains("git switch") || (c.contains("git checkout") && !c.contains(" -- ")));
+        if item["type"] == "CommandExecution" && last["is_error"] == false && switched {
             branch = None;
         }
     }

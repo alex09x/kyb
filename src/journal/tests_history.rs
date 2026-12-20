@@ -123,7 +123,11 @@ fn a_call_the_journal_holds_by_its_id_leaves_a_neighbour_of_its_kind_to_import()
         json!({"at": 99, "type": "prompt", "data": {"prompt": "Velbrook rollout"}}),
         json!({"at": 102, "type": "tool", "data": {"tool_use_id": "tu-b"}}),
     ];
-    let left = history::fresh(vec![prompt, call(100, "tu-a"), call(101, "tu-b")], known);
+    let events = vec![prompt, call(100, "tu-a"), call(101, "tu-b")];
+    let left = history::fresh(events.clone(), known, true);
     let ids: Vec<&str> = left.iter().map(|e| e.2["tool_use_id"].as_str().unwrap_or("")).collect();
     assert_eq!(ids, ["tu-a"], "the call the hook missed is imported, the one it caught is not");
+    // a call the hook caught that the transcript does not show stands for no other call
+    let stray = vec![json!({"at": 100, "type": "tool", "data": {"tool_use_id": "tu-z"}})];
+    assert_eq!(history::fresh(events, stray, true).len(), 3);
 }

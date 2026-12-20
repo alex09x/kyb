@@ -220,6 +220,15 @@ fn codex_trusts_the_project_only_when_its_codex_config_is_the_journal_hooks_alon
     assert!(!t.tmp.path().join("writes").exists());
 
     fs::remove_file(t.dir.join(".codex/config.toml")).unwrap();
+    // our command once more, under an event install never writes
+    let path = t.dir.join(".codex/hooks.json");
+    let written = fs::read_to_string(&path).unwrap();
+    let mut extra: Value = serde_json::from_str(&written).unwrap();
+    extra["hooks"]["PreToolUse"] = extra["hooks"]["Stop"].clone();
+    fs::write(&path, extra.to_string()).unwrap();
+    assert!(super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").is_err());
+    assert!(!t.tmp.path().join("writes").exists());
+    fs::write(&path, written).unwrap();
     let note = super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap();
     assert_eq!(note, "codex: trusted the project, approved the journal hooks");
     let writes = fs::read_to_string(t.tmp.path().join("writes")).unwrap();

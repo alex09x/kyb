@@ -114,18 +114,25 @@ fn only_ours(top: &Path, exe: &str) -> Result<()> {
     if !other.is_empty() {
         bail!("the project has Codex config of its own ({}); trusting it is the project owner's call", other.join(", "));
     }
-    let hooks: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("hooks.json"))?)?;
-    let mut commands = vec![];
-    for groups in hooks["hooks"].as_object().into_iter().flat_map(|o| o.values()) {
-        for g in groups.as_array().into_iter().flatten() {
-            commands.extend(g["hooks"].as_array().into_iter().flatten().map(|h| h["command"].as_str().unwrap_or_default().to_string()));
-        }
-    }
-    let ours: Vec<String> = ["PostToolUse", "UserPromptSubmit", "Stop"]
-        .iter()
-        .map(|e| format!("{} journal hook codex {e}", super::install::quote(exe)))
-        .collect();
-    if commands.is_empty() || commands.iter().any(|c| !ours.contains(c)) || ours.iter().any(|o| !commands.contains(o)) {
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("hooks.json"))?)?;
+    // exactly what install writes: one hook per event, our command for that event, nothing else
+    let events = ["PostToolUse", "UserPromptSubmit", "Stop"];
+    let exact = file.as_object().is_some_and(|o| o.keys().all(|k| k == "hooks"))
+        && file["hooks"].as_object().is_some_and(|hooks| {
+            hooks.len() == events.len()
+                && events.iter().all(|e| {
+                    let commands: Vec<&Value> = hooks
+                        .get(*e)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|g| g["hooks"].as_array().into_iter().flatten())
+                        .map(|h| &h["command"])
+                        .collect();
+                    commands == [&Value::from(format!("{} journal hook codex {e}", super::install::quote(exe)))]
+                })
+        });
+    if !exact {
         bail!("{} holds hooks other than the journal's; trusting the project is its owner's call", dir.join("hooks.json").display());
     }
     Ok(())
