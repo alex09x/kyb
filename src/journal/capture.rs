@@ -175,12 +175,13 @@ struct Place {
     head: String,
     branch: String,
     db: Result<rusqlite::Connection>,
+    bulk: bool,
 }
 
 impl Place {
     fn of(repo: &Repo) -> Place {
         let (head, branch) = repo.head();
-        Place { head, branch, db: index::connect(repo) }
+        Place { head, branch, db: index::connect(repo), bulk: false }
     }
 }
 
@@ -225,17 +226,23 @@ fn write(
                         "at": at, "head": head, "branch": meta["branch"],
                         "worktree": repo.worktree_id(), "data": data, "redacted": masked});
     let commit = repo.append(&session, &mut ev)?;
-    index::add_or_mark(repo, place.db.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")), &commit, &ev)?;
+    index::add_or_mark(repo, place.db.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")), &commit, &ev, place.bulk)?;
     Ok(commit)
 }
 
 /// `import` for many lines: one lookup of HEAD and one index connection for all of them.
 pub fn import_all(repo: &Repo, lines: impl Iterator<Item = Result<Value>>) -> Result<usize> {
-    let place = Place::of(repo);
+    let mut place = Place::of(repo);
+    place.bulk = true;
     let mut n = 0;
     for line in lines {
         import_at(repo, &place, &line?)?;
         n += 1;
+    }
+    if n > 0 {
+        if let Ok(db) = &place.db {
+            super::backfill::import(db);
+        }
     }
     Ok(n)
 }

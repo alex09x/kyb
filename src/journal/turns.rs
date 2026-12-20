@@ -16,7 +16,6 @@
 
 use super::index::{files_of, CHUNK_CHARS};
 use super::search::{search, Hit};
-use crate::embed::Embedder;
 use anyhow::Result;
 use regex::Regex;
 use rusqlite::{params, Connection};
@@ -210,7 +209,7 @@ fn turn(db: &Connection, t: &str, session: &str, start: i64, focus: &[(i64, usiz
 }
 
 /// The turns the best events of `q` belong to, best turn first; journal_show gives a whole turn.
-pub fn search_turns(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Embedder, &str)>) -> Result<Vec<Value>> {
+pub(super) fn search_turns(db: &Connection, q: &str, limit: usize, emb: Option<super::vectors::QueryVector>) -> Result<Vec<Value>> {
     let limit = limit.clamp(1, 8);
     let parsed = super::index::parse_query(q, 0);
     let words = terms(&parsed.words.join(" "));

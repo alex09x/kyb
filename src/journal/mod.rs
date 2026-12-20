@@ -12,9 +12,12 @@
 //! recorded by their own hooks into a private git store next to the project and never pushed.
 //! KYB holds what a fleet verified and decided; the journal holds what happened, here.
 
+mod backfill;
 pub mod capture;
 mod carry;
 pub mod commands;
+#[cfg(unix)]
+mod daemon;
 mod fast;
 pub mod git;
 pub mod index;
@@ -27,6 +30,7 @@ mod notes;
 pub mod redact;
 pub mod search;
 pub mod turns;
+mod vectors;
 pub mod why;
 
 pub mod merge;
@@ -64,7 +68,13 @@ pub const USAGE: &str = "kyb-server journal <command>
   import                                   events as JSON lines on stdin (session, type, at, agent, data)
   rebuild                                  recreate the index from the journal
   gc                                       turn old events cold and pack the store
-  mcp                                      the read tools as an MCP server on stdio";
+  mcp                                      the read tools as an MCP server on stdio
+
+The local journal shares one embedding process across hooks and searches per user and model.
+The Apple Silicon archive includes BGE. To use another local model set KYB_JOURNAL_MODEL
+to the directory containing model.onnx and tokenizer.json. The process exits after 300 idle
+seconds (KYB_JOURNAL_IDLE_SECS). When unavailable, text search still works. During recovery
+from an import or rebuild, semantic results can be incomplete while the client fills gaps.";
 
 fn print(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
@@ -111,6 +121,15 @@ pub fn cli(args: &[String]) -> Result<i32> {
         println!("{USAGE}");
         return Ok(0);
     };
+    #[cfg(unix)]
+    if cmd == "embed-daemon" {
+        daemon::run()?;
+        return Ok(0);
+    }
+    if cmd == "embed-pending" {
+        backfill::run()?;
+        return Ok(0);
+    }
     if cmd == "hook" {
         hook(rest); // never breaks the agent
         return Ok(0);
@@ -138,9 +157,8 @@ pub fn cli(args: &[String]) -> Result<i32> {
                 }
             }
             let q = words.join(" ");
+            let emb = vectors::prepare(&q);
             let db = index::open(&repo)?;
-            let mut emb = search::load_embedder();
-            let emb = emb.as_mut().map(|(e, s)| (e, s.as_str()));
             if events {
                 let hits = search::search(&db, &q, limit.unwrap_or(10), emb)?;
                 let rows: Vec<Value> = hits

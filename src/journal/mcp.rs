@@ -12,8 +12,7 @@
 //! in its project directory; it serves only that project's journal and never writes events.
 
 use super::git::Repo;
-use super::{commands, index, search, turns};
-use crate::embed::Embedder;
+use super::{commands, index, turns, vectors};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -52,18 +51,19 @@ fn text(a: &Value, k: &str) -> Result<String> {
 
 struct Server {
     repo: Repo,
-    embedder: Option<Option<(Embedder, String)>>,
 }
 
 impl Server {
     fn call(&mut self, name: &str, a: &Value) -> Result<Value> {
+        if name == "journal_search" {
+            let q = text(a, "q")?;
+            let vector = vectors::prepare(&q);
+            let db = index::open(&self.repo)?;
+            let limit = int(a, "limit").unwrap_or(5).max(1) as usize;
+            return Ok(Value::from(turns::search_turns(&db, &q, limit, vector)?));
+        }
         let db = index::open(&self.repo)?;
         Ok(match name {
-            "journal_search" => {
-                let emb = self.embedder.get_or_insert_with(search::load_embedder);
-                let emb = emb.as_mut().map(|(e, s)| (e, s.as_str()));
-                Value::from(turns::search_turns(&db, &text(a, "q")?, int(a, "limit").unwrap_or(5).max(1) as usize, emb)?)
-            }
             "journal_recent" => Value::from(commands::recent(&db, int(a, "limit").unwrap_or(5).max(1) as usize)?),
             "journal_show" => {
                 let session = text(a, "session")?;
@@ -107,7 +107,7 @@ impl Server {
 }
 
 pub fn serve(repo: Repo) -> Result<()> {
-    let mut server = Server { repo, embedder: None };
+    let mut server = Server { repo };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines() {

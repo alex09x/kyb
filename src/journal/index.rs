@@ -134,6 +134,14 @@ pub fn chunks(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// The hook writes the vector itself, without holding a SQLite lock during
+/// inference. Git and FTS survive a timeout. Search can fill any gaps later.
+pub(super) fn add_live(db: &Connection, commit: &str, ev: &Value) -> Result<()> {
+    add(db, commit, ev)?;
+    let _ = super::vectors::on_insert(db, commit, &event_text(ev));
+    Ok(())
+}
+
 /// Index one event (a second add of the same commit is a no-op).
 pub fn add(db: &Connection, commit: &str, ev: &Value) -> Result<()> {
     let text = event_text(ev);
@@ -191,8 +199,9 @@ fn behind_dir(repo: &Repo) -> Result<std::path::PathBuf> {
 /// Index an event that is in git now. Every writer (hooks, import, link, merged) goes
 /// through here: a failed index write only marks the index for a full catch-up on the next
 /// read, and only a failed mark is an error, since nothing else would bring the event in.
-pub fn add_or_mark(repo: &Repo, db: Result<&Connection>, commit: &str, ev: &Value) -> Result<()> {
-    let Err(e) = db.and_then(|db| add(db, commit, ev)) else { return Ok(()) };
+pub fn add_or_mark(repo: &Repo, db: Result<&Connection>, commit: &str, ev: &Value, bulk: bool) -> Result<()> {
+    let write = if bulk { add } else { add_live };
+    let Err(e) = db.and_then(|db| write(db, commit, ev)) else { return Ok(()) };
     mark_behind(repo).map_err(|m| anyhow::anyhow!("event {commit} recorded, but neither indexed ({e:#}) nor marked ({m:#})"))?;
     use std::io::Write;
     let _ = writeln!(

@@ -14,18 +14,16 @@
 //! long event the match is. Equal scores put the newer event first, so a later value outranks
 //! the one it replaced.
 
-use super::index::{dot_q, parse_query, quantize};
-use crate::embed::Embedder;
+use super::index::{dot_q, parse_query};
+use super::vectors;
 use crate::journal::query::Query;
 use anyhow::Result;
 use rusqlite::{params, params_from_iter, Connection};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 const BUDGET: usize = 24;
 const RRF_K: f32 = 5.0;
 const W_SEM: f32 = 0.8;
-const EMBED_BATCH: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -39,34 +37,6 @@ pub struct Hit {
     /// byte offset of the matched chunk in the event's text
     pub focus: usize,
     pub text: String,
-}
-
-/// The embedding model, when one is installed: KYB_JOURNAL_MODEL, KYB_MODEL, or the
-/// default ~/.local/share/kyb/model. Without it search is lexical only.
-pub fn model_dir() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local/share/kyb/model"));
-    [std::env::var("KYB_JOURNAL_MODEL").ok().map(PathBuf::from), std::env::var("KYB_MODEL").ok().map(PathBuf::from), home]
-        .into_iter()
-        .flatten()
-        .find(|d| d.join("model.onnx").is_file() && d.join("tokenizer.json").is_file())
-}
-
-pub fn load_embedder() -> Option<(Embedder, String)> {
-    let dir = model_dir()?;
-    let meta = std::fs::metadata(dir.join("model.onnx")).ok()?;
-    let tok = std::fs::metadata(dir.join("tokenizer.json")).ok()?;
-    let at = |m: &std::fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
-    // which model, tokenizer and recipe made a stored vector: a change throws the old vectors out
-    let stamp = format!("{}|{}|{}|{}|{}|cls|512|int8|chunk", dir.display(), meta.len(), at(&meta)?, tok.len(), at(&tok)?);
-    Embedder::load_with(&dir, threads()).ok().map(|e| (e, stamp))
-}
-
-/// The journal embeds while an agent waits on its first search after new events (about
-/// 100 ms a chunk on four threads): half the machine, 4 to 16 threads, unless
-/// KYB_EMBED_THREADS says otherwise.
-fn threads() -> usize {
-    let half = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(4);
-    crate::embed::intra_threads(half.clamp(4, 16))
 }
 
 const HIT_SQL: &str = "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, c.start";
@@ -103,47 +73,6 @@ fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<Hit>> 
     let mut st = db.prepare(&sql)?;
     let rows = st.query_map(params_from_iter(args), hit_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
-}
-
-/// Embed the chunks of warm events that have no vector yet. The model runs outside any
-/// transaction and each batch is written in its own, so hooks never wait behind it.
-pub fn ensure_vectors(db: &Connection, emb: &mut Embedder, stamp: &str) -> Result<()> {
-    let old: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
-    if old.as_deref() != Some(stamp) {
-        // together: a reader never sees the new stamp over the old model's vectors
-        let tx = db.unchecked_transaction()?;
-        tx.execute("DELETE FROM vectors", [])?;
-        tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding', ?1)", [stamp])?;
-        tx.commit()?;
-    }
-    let missing: Vec<(i64, String)> = {
-        let mut st = db.prepare(
-            "SELECT c.id, e.text, c.start, c.end FROM chunks c JOIN events e ON e.rowid = c.event
-             LEFT JOIN vectors v ON v.chunk = c.id WHERE v.chunk IS NULL AND e.cold = 0 AND e.text != ''",
-        )?;
-        let rows = st.query_map([], |r| {
-            let text: String = r.get(1)?;
-            let (s, e) = (r.get::<_, i64>(2)? as usize, r.get::<_, i64>(3)? as usize);
-            Ok((r.get(0)?, text.get(s..e).unwrap_or("").to_string()))
-        })?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for part in missing.chunks(EMBED_BATCH) {
-        let texts: Vec<String> = part.iter().map(|(_, t)| t.clone()).collect();
-        let vecs = emb.embed_passages(&texts)?;
-        let tx = db.unchecked_transaction()?;
-        for ((id, _), v) in part.iter().zip(vecs) {
-            // only while the chunk exists, its event is warm and the model is still this one:
-            // a rebuild, gc or a search with another model may have run meanwhile
-            tx.execute(
-                "INSERT OR REPLACE INTO vectors(chunk, vec) SELECT c.id, ?2 FROM chunks c JOIN events e ON e.rowid = c.event
-                 WHERE c.id = ?1 AND e.cold = 0 AND (SELECT value FROM meta WHERE key = 'embedding') = ?3",
-                rusqlite::params![id, quantize(&v), stamp],
-            )?;
-        }
-        tx.commit()?;
-    }
-    Ok(())
 }
 
 /// The events whose chunks are nearest to `query`. Scoring and reading the winners happen in
@@ -191,25 +120,22 @@ fn latest(db: &Connection, q: &Query, n: usize) -> Result<Vec<Hit>> {
 }
 
 /// Events matching `q`, best first. With no free words: the newest events passing the filters.
-pub fn search(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Embedder, &str)>) -> Result<Vec<Hit>> {
+pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vectors::QueryVector>) -> Result<Vec<Hit>> {
     let now = chrono::Utc::now().timestamp();
     let query = parse_query(q, now);
     let Some(fts) = query.fts() else {
         return latest(db, &query, limit);
     };
-    let Some((emb, stamp)) = emb else {
+    let Some((stamp, qvec)) = vector.and_then(|v| vectors::query(db, v, &query).ok()) else {
         return lexical(db, &query, &fts, limit);
     };
-    // the model runs outside any transaction; both rankings then read one snapshot
-    ensure_vectors(db, emb, stamp)?;
-    let words = query.words.join(" ").replace('"', "");
-    let qvec = emb.embed_query(&words)?;
+    let budget = BUDGET.max(limit);
     db.execute_batch("BEGIN")?;
     let read = || -> Result<(Vec<Hit>, Vec<Hit>)> {
-        let lex = lexical(db, &query, &fts, BUDGET)?;
+        let lex = lexical(db, &query, &fts, budget)?;
         // vectors of another model (a search with another one ran meanwhile) are not compared
         let current: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
-        let sem = if current.as_deref() == Some(stamp) { semantic(db, &query, &qvec, BUDGET)? } else { vec![] };
+        let sem = if current.as_deref() == Some(stamp.as_str()) { semantic(db, &query, &qvec, budget)? } else { vec![] };
         Ok((lex, sem))
     };
     let got = read();

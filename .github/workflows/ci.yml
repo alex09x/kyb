@@ -1,3 +1,9 @@
+# KYB (Know Your Business) — CI and release builds
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
 name: ci
 
 on:
@@ -97,22 +103,8 @@ jobs:
         with:
           path: model
           key: bge-base-en-v1.5-int8-Xenova-bge-base-en-v1.5-4d6cd88
-      # the same pin and hashes as both Dockerfiles
-      - name: Fetch the embedding model
-        if: steps.model-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          repo=Xenova/bge-base-en-v1.5
-          rev=4d6cd88e18e51a5e020c2c305726d76ada9c03cf
-          mkdir -p model
-          curl -fsSL -o model/model.onnx \
-            "https://huggingface.co/${repo}/resolve/${rev}/onnx/model_quantized.onnx"
-          curl -fsSL -o model/tokenizer.json \
-            "https://huggingface.co/${repo}/resolve/${rev}/tokenizer.json"
-          printf '%s  %s\n' \
-            c9729cc84cbd0e9fecc759505d2be65916c9fe05222d7ea26c65fcb3382af38d model/model.onnx \
-            d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 model/tokenizer.json \
-            | sha256sum -c -
+      - name: Fetch and verify the embedding model
+        run: bash scripts/journal-model.sh model --fetch
       - name: The embedding pipeline still produces the recorded vector
         run: mitts test --locked golden_vector --nocapture
       # eval/search: fails when top-1 or recall@5 of the shipped search drops
@@ -204,6 +196,11 @@ jobs:
         run: curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION=v0.5.12 sh
       - name: Build macOS binary
         run: mitts build --release --locked
+      - name: Test local journal hooks against the bundled model
+        run: |
+          bash scripts/journal-model.sh model --fetch
+          scripts/package-macos-arm64.sh v0.0.0 "$RUNNER_TEMP/kyb-test"
+          python3 scripts/test-journal-model.py "$RUNNER_TEMP/kyb-test/kyb-v0.0.0-aarch64-apple-darwin.tar.gz"
       - name: Verify Homebrew formula
         run: |
           if [ -f Formula/kyb.rb ]; then
@@ -213,7 +210,7 @@ jobs:
         run: |
           KYB_DATA=./test-data KYB_INDEX=./test-index ./target/release/kyb-server &
           SERVER_PID=$!
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             curl -sf http://127.0.0.1:9310/healthz && break
             sleep 0.5
           done
@@ -326,6 +323,8 @@ jobs:
           KYB_HOST=127.0.0.1 bash skills/kyb/bin/kyb tags
           kill "$server_pid"
 
+      - name: Fetch and verify the bundled journal model
+        run: bash scripts/journal-model.sh model --fetch
       - name: Package Apple Silicon release archive
         id: package
         run: ./scripts/package-macos-arm64.sh "$RELEASE_TAG" dist
@@ -416,7 +415,7 @@ jobs:
           set -euo pipefail
           docker run -d --name kyb -p 9310:9310 "ghcr.io/${{ github.repository }}@$(cat image-digest.txt)"
           trap 'docker logs kyb || true; docker rm -f kyb || true' EXIT
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             curl -sf localhost:9310/healthz && exit 0
             sleep 0.5
           done

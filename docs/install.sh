@@ -21,7 +21,8 @@
 # Settings (environment, all optional):
 #   KYB_MODE=auto|brew|native|docker|client
 #                                      native = macOS release archive under launchd, no Homebrew;
-#                                      client = only the CLI and skill, for a server elsewhere
+#                                      client = CLI and skill for a server elsewhere, plus the
+#                                      local journal on Apple Silicon (no service started)
 #   KYB_SERVER=your-server             where the CLI points (client mode; default this machine)
 #   KYB_VERSION=v0.9.2                 release to install (default: the latest release)
 #   KYB_DIR=~/kyb                      Docker and native: where the data (and compose files) live
@@ -148,12 +149,18 @@ install_brew() {
 # macOS without Homebrew: the release archive, checked against the SHA-256 digest
 # GitHub records for the asset, binaries in ~/.local/bin, the server under launchd.
 install_native() {
-  local version="$1" asset tmp want got src uid
+  local version="$1" mode="${2:-native}" remote="${3:-}" asset tmp want got src uid
+  local prefix="$HOME/.local"
   asset="kyb-$version-aarch64-apple-darwin.tar.gz"
   if ! { have python3 && python3 -c 1 >/dev/null 2>&1; }; then
     die "the kyb CLI needs python3 (xcode-select --install); install it and run this again"
   fi
-  say "server: release archive $asset under launchd"
+  if [ "$mode" = client ]; then
+    say "local journal, CLI and skill from $asset"
+    prefix="$HOME/.local/libexec/kyb-journal"
+  else
+    say "server: release archive $asset under launchd"
+  fi
   tmp="$(mktemp -d)"
   want="$(github_api "repos/$KYB_REPO/releases/tags/$version" | ASSET="$asset" python3 -c '
 import json, os, sys
@@ -169,8 +176,31 @@ for a in json.load(sys.stdin).get("assets", []):
   ok "$asset SHA-256 matches the release"
   tar -xzf "$tmp/$asset" -C "$tmp"
   src="$tmp/kyb-$version-aarch64-apple-darwin"
-  install -d "$HOME/.local/bin" "$KYB_DIR/data" "$(dirname "$KYB_PLIST")"
-  install -m 755 "$src/bin/kyb-server" "$HOME/.local/bin/kyb-server"
+  install -d "$prefix/bin"
+  # Older releases lack the journal. Leave any manually configured model alone.
+  local model="share/kyb/bge-base-en-v1.5-int8"
+  if [ -d "$src/$model" ]; then
+    if [ -e "$prefix/$model" ] || [ -L "$prefix/$model" ]; then
+      ok "keeping the installed model in $prefix/$model"
+    else
+      install -d "$prefix/share/kyb"
+      local staging
+      staging="$(mktemp -d "$prefix/share/kyb/.model.XXXXXX")"
+      install -m 644 "$src/$model/model.onnx" "$src/$model/tokenizer.json" "$src/$model/LICENSE" "$staging/"
+      mv "$staging" "$prefix/$model"
+    fi
+  fi
+  if [ "$mode" = client ]; then
+    if [ -d "$src/$model" ]; then
+      install -m 755 "$src/bin/kyb-server" "$prefix/bin/kyb-server"
+    fi
+    KYB_SERVER="$remote" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
+      || { rm -rf "$tmp"; die "skills/install.sh failed"; }
+    rm -rf "$tmp"
+    return
+  fi
+  install -d "$KYB_DIR/data" "$(dirname "$KYB_PLIST")"
+  install -m 755 "$src/bin/kyb-server" "$prefix/bin/kyb-server"
   cat > "$KYB_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -260,6 +290,10 @@ install_docker() {
 # puts the CLI in ~/.local/bin and the skill into every agent found.
 install_client() {
   local version="$1" server="${2:-}" tmp src
+  if [ "$(detect_os)" = macos ] && [ "$(detect_arch)" = arm64 ]; then
+    install_native "$version" client "$server"
+    return
+  fi
   have python3 || die "the kyb CLI needs python3; install it and run this again"
   say "CLI and agent skill ($version)"
   tmp="$(mktemp -d)"

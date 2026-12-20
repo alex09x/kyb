@@ -1,3 +1,13 @@
+/*
+ * KYB (Know Your Business) — semantic search
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
 //! Semantic search with an English embedding model
 //! (bge-base-en-v1.5, int8 ONNX) served locally through ONNX Runtime.
 //!
@@ -180,7 +190,7 @@ fn fingerprint_of(weights: &str, recipe: &str) -> String {
     format!("{weights}|{recipe}")
 }
 
-fn model_fingerprint(dir: &Path) -> Result<String> {
+pub(crate) fn model_fingerprint(dir: &Path) -> Result<String> {
     let mut parts = vec![];
     for name in ["model.onnx", "tokenizer.json"] {
         let bytes = std::fs::read(dir.join(name))?;

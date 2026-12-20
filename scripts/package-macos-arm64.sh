@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# KYB (Know Your Business) — local Apple Silicon package
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
+#
 # package-macos-arm64.sh — build the one supported kyb release asset.
 #
 # ARTIFACT CONTRACT
@@ -9,6 +16,7 @@
 #   layout      one top-level directory, kyb-${TAG}-aarch64-apple-darwin/, holding
 #                 bin/kyb          the shell CLI, checked in at skills/kyb/bin/kyb
 #                 bin/kyb-server   the release binary from target/release/kyb-server
+#                 share/kyb/bge-base-en-v1.5-int8/   local model, tokenizer and license
 #                 skills/          the complete skills tree, including skills/install.sh
 #                 LICENSE
 #                 README.md
@@ -88,6 +96,11 @@ STAGE="$STAGE_ROOT/$PKG"
 mkdir -p "$STAGE/bin"
 install -m 755 "$SERVER_BIN" "$STAGE/bin/kyb-server"
 install -m 755 "$CLI_BIN" "$STAGE/bin/kyb"
+MODEL="share/kyb/bge-base-en-v1.5-int8"
+mkdir -p "$STAGE/$MODEL"
+install -m 644 "$REPO_ROOT"/model/{model.onnx,tokenizer.json} "$STAGE/$MODEL/"
+install -m 644 "$REPO_ROOT/packaging/BGE-LICENSE" "$STAGE/$MODEL/LICENSE"
+bash "$REPO_ROOT/scripts/journal-model.sh" "$STAGE/$MODEL" --verify
 cp -R "$REPO_ROOT/skills" "$STAGE/skills"
 install -m 644 "$REPO_ROOT/LICENSE" "$STAGE/LICENSE"
 install -m 644 "$REPO_ROOT/README.md" "$STAGE/README.md"
@@ -136,6 +149,9 @@ MEMBERS="$(tar -tzf "$ARCHIVE")"
 for required_member in \
   "$PKG/bin/kyb" \
   "$PKG/bin/kyb-server" \
+  "$PKG/$MODEL/model.onnx" \
+  "$PKG/$MODEL/tokenizer.json" \
+  "$PKG/$MODEL/LICENSE" \
   "$PKG/skills/install.sh" \
   "$PKG/skills/validate-frontmatter.py" \
   "$PKG/skills/kyb/SKILL.md" \
