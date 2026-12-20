@@ -215,12 +215,24 @@ fn a_credential_under_a_key_in_another_language_is_masked() {
     // the key names are test data: the same credential key in Russian, German and Spanish
     let p = json!({"session_id": "loc", "cwd": t.dir.to_string_lossy(), "tool_name": "Write",
                    "tool_input": {"file_path": "conf.json",
-                                  "content": "{\"пароль\": \"orbit-one\", \"Passwort\": \"orbit-two\"}\nСекрет: orbit-three\ncontraseña=orbit-four\n"},
+                                  "content": "{\"пароль\": \"orbit-one\", \"Passwort\": \"orbit-two\"}\nСекрет: orbit-three\ncontraseña=orbit-four\nучётный_пароль: orbit-five\n"},
                    "tool_response": "ok"});
     capture::record("claude", "PostToolUse", &p).unwrap();
     let ev = t.repo.events(&Repo::ref_for("loc")).pop().unwrap().1.to_string();
     assert!(!ev.contains("orbit-"), "{ev}");
     assert!(ev.contains("пароль"), "the key itself stays: {ev}");
+}
+
+#[test]
+fn a_structured_credential_key_in_another_language_is_masked() {
+    let t = setup();
+    // test data: a compound credential key in Russian, under the tool input
+    let p = json!({"session_id": "loc2", "cwd": t.dir.to_string_lossy(), "tool_name": "Bash",
+                   "tool_input": {"command": "true", "учётный_пароль": "orbit-seven"},
+                   "tool_response": "ok"});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    let ev = t.repo.events(&Repo::ref_for("loc2")).pop().unwrap().1.to_string();
+    assert!(!ev.contains("orbit-seven"), "{ev}");
 }
 
 #[test]

@@ -23,7 +23,7 @@ pub const MASK: &str = "[redacted]";
 // The words after `cookie` are the same names in the languages the journal meets most (German,
 // Spanish, Portuguese, French, Russian): text in any language is stored as written, so a key
 // named in one of them is a credential key too.
-const KEY_NAME: &str = r"[a-z0-9_\-]*(?:password|passwd|pass[_-]?phrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|passwort|kennwort|contrase[nñ]a|senha|mot[_-]?de[_-]?passe|пароль|токен|секрет)(?:[_-]?(?:confirmation|confirm|value|hash))?";
+const KEY_NAME: &str = r"[\w\-]*(?:password|passwd|pass[_-]?phrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|passwort|kennwort|contrase[nñ]a|senha|mot[_-]?de[_-]?passe|пароль|токен|секрет)(?:[_-]?(?:confirmation|confirm|value|hash))?";
 
 /// One shell word as the value of an option, whole: quoted pieces, escapes and bare
 /// characters joined (`'can'\''t-x'`). It may start with one dash (`-x9`), never two (the
