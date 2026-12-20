@@ -75,7 +75,8 @@ pub fn clean_value(v: &mut Value) -> usize {
             let keys: Vec<String> = o.keys().filter(|k| clean(k).1).cloned().collect();
             for k in keys {
                 if let Some(x) = o.remove(&k) {
-                    o.insert(clean(&k).0, x);
+                    // a key stands for itself: an id, never a marker two keys could share
+                    o.insert(id(&k), x);
                     n += 1;
                 }
             }
@@ -83,6 +84,18 @@ pub fn clean_value(v: &mut Value) -> usize {
         }
         _ => 0,
     }
+}
+
+/// A name that identifies something (a session, a branch, a key) as the journal stores it:
+/// as it is when it has no word in another script, else `nonlatin-` and a hash of it, the
+/// same for the same name and apart for different ones.
+pub fn id(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if !name.chars().any(foreign) {
+        return name.to_string();
+    }
+    let h = Sha256::digest(name.as_bytes());
+    format!("nonlatin-{}", h.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 #[cfg(test)]
@@ -100,5 +113,15 @@ mod tests {
         assert!(clean_value(&mut v) >= 3);
         assert!(!v.to_string().chars().any(foreign), "{v}");
         assert_eq!(v["input"]["content"], "value = 1  # [non-English]\nother = 2\n");
+    }
+
+    #[test]
+    fn a_name_in_another_script_becomes_a_stable_id_of_its_own() {
+        assert_eq!(id("feature/login"), "feature/login");
+        let (a, b) = (id("feature/δοκιμή"), id("feature/άλλο"));
+        assert!(a.starts_with("nonlatin-") && a != b && a == id("feature/δοκιμή"), "{a} {b}");
+        let mut v = serde_json::json!({"α": 1, "β": 2});
+        clean_value(&mut v);
+        assert_eq!(v.as_object().unwrap().len(), 2, "two keys stay two");
     }
 }

@@ -223,11 +223,12 @@ impl Repo {
         Ok(())
     }
 
-    /// The project's HEAD commit and branch (empty strings when there is none).
+    /// The project's HEAD commit and branch (empty strings when there is none). The branch as
+    /// the journal stores and compares it: a name in another script becomes a stable id.
     pub fn head(&self) -> (String, String) {
         let sha = self.git(&["rev-parse", "--verify", "-q", "HEAD"]).trim().to_string();
         let branch = self.git(&["symbolic-ref", "-q", "--short", "HEAD"]).trim().to_string();
-        (sha, branch)
+        (sha, super::language::id(&branch))
     }
 
     /// A non-reversible id of this checkout (paths can hold anything, even credentials).

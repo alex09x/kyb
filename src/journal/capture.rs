@@ -204,8 +204,14 @@ fn write(
         masked += redact::redact_value(&mut data);
         masked += redact::redact_value(&mut meta);
     }
-    // English only, always: a word in another script never reaches git or the index
+    // English only, always: a word in another script never reaches git or the index. The
+    // session and branch identify: they become stable ids, never a shared marker
     language::clean_value(&mut data);
+    for k in ["session", "branch"] {
+        if let Some(s) = meta[k].as_str() {
+            meta[k] = Value::from(language::id(s));
+        }
+    }
     language::clean_value(&mut meta);
     if kind == "tool" || kind == "edit" {
         // an edit's input is the code it wrote: kept like an output, so `why` can find a line

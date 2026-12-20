@@ -208,6 +208,8 @@ struct Linked {
 
 /// Linked commits (commit events) whose subject is `subject`.
 fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<Linked> {
+    // stored the way the journal stores every text: English only
+    let subject = &super::language::clean(subject).0;
     let Ok(mut st) = db.prepare("SELECT commit_sha, head, files FROM events WHERE type = 'commit' AND instr(text, ?1) > 0") else {
         return vec![];
     };
@@ -231,7 +233,7 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
     if let Some(n) = pr.captures(&subject).map(|m| m[1].to_string()) {
         if let Some(shas) = pr_commits(repo, &n) {
             // the server's own answer, even when it names only `c` itself: nothing is guessed
-            let mut out: BTreeSet<String> = shas.into_iter().collect();
+            let mut out: BTreeSet<String> = shas.into_iter().filter(|h| !made_after(repo, c, h)).collect();
             out.remove(c);
             return out;
         }
@@ -276,6 +278,8 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
         }
     }
     out.remove(c);
+    // no path may take a commit made on top of `c` for its source
+    out.retain(|h| !made_after(repo, c, h));
     out
 }
 

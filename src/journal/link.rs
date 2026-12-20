@@ -192,11 +192,13 @@ struct Ev {
     sha: String,
 }
 
-/// Whether commit `head` carries the edit held in journal commit `sha` (see `carry`).
-fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>, changed: &BTreeSet<String>) -> bool {
+/// Whether commit `head` carries the edit held in journal commit `sha` (see `carry`): Some
+/// answer when the recorded input says something checkable, None when it does not (a tool
+/// that records only the path, an input cut at the limit).
+fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>, changed: &BTreeSet<String>) -> Option<bool> {
     let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
     let parts = carry::pieces(ev["data"]["input"].as_str().unwrap_or(""));
-    carry::kept(repo, head, &parts, files, changed)
+    carry::telling_any(&parts).then(|| carry::kept(repo, head, &parts, files, changed))
 }
 
 pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
@@ -271,13 +273,20 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         let own = |r: &Ev| if branch.is_empty() { r.branch.is_empty() && at_parent(r) } else { r.branch == branch };
         // an edit that claims this commit: recent (an old unlinked edit does not claim a later
         // commit), of one of its files, and not already tied to a commit of those files
-        let claims = |r: &Ev| r.kind == "edit" && r.at >= since_at && !r.files.is_disjoint(&changed) && !linked.done(r, &worktree);
+        // and not contradicted by it: an edit dropped or left unstaged claims nothing. On this
+        // branch an edit recorded without its text still counts; from another branch it must
+        // be shown carried
+        let open = |r: &Ev| r.kind == "edit" && r.at >= since_at && !r.files.is_disjoint(&changed) && !linked.done(r, &worktree, &changed);
+        let claims = |r: &Ev| open(r) && kept(repo, &head, &r.sha, &r.files, &changed) != Some(false);
         // from another branch only such an edit made at this commit's parent before this
-        // branch existed (`switch -c` took it along) and that the commit carries, with the
-        // request that led to it: anything else there, or work a switch dropped, is that
-        // branch's business
+        // branch existed (`switch -c` took it along), with the request that led to it:
+        // anything else there, or work a switch dropped, is that branch's business
         let carried = |r: &Ev| {
-            !own(r) && claims(r) && at_parent(r) && born.is_some_and(|b| r.at <= b) && kept(repo, &head, &r.sha, &r.files, &changed)
+            !own(r)
+                && at_parent(r)
+                && born.is_some_and(|b| r.at <= b)
+                && open(r)
+                && kept(repo, &head, &r.sha, &r.files, &changed) == Some(true)
         };
         // the commit takes whole turns (a prompt and what followed it up to the next prompt)
         // whose edits it holds; a turn whose edits went elsewhere, or none, stays open
@@ -352,16 +361,16 @@ impl Linked {
         Ok(out)
     }
 
-    /// Whether an edit is tied already: a linked span covers it, and the commits of those
-    /// spans changed every file it edited. An edit of two files whose commit took one still
-    /// claims the commit of the other.
-    fn done(&self, r: &Ev, worktree: &str) -> bool {
+    /// Whether an edit is tied already as far as `changed` goes: a linked span covers it, and
+    /// the commits of those spans changed each of its files `changed` holds. An edit of two
+    /// files whose commit took one still claims the commit of the other, never the first again.
+    fn done(&self, r: &Ev, worktree: &str, changed: &BTreeSet<String>) -> bool {
         let mut took = BTreeSet::new();
         for (s, files) in &self.spans {
             if s.covers(r.seq, worktree, &r.branch) {
                 took.extend(files.iter());
             }
         }
-        !took.is_empty() && r.files.iter().all(|f| took.contains(f))
+        !took.is_empty() && r.files.iter().filter(|f| changed.contains(*f)).all(|f| took.contains(f))
     }
 }

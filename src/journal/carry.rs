@@ -28,6 +28,8 @@ pub(super) struct Piece {
     /// lines the edit added and removed, a line kept as context counted out
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    /// the patch deleted the file
+    pub deleted: bool,
 }
 
 fn count(t: &str) -> HashMap<&str, i64> {
@@ -45,19 +47,29 @@ fn diff_lines(new: &str, old: &str) -> (Vec<String>, Vec<String>) {
     (added, removed)
 }
 
-/// A Codex patch or a unified diff: its lines per file.
+/// A Codex patch or a unified diff: its lines per file. `+++ b/` and `--- a/` name a file
+/// only in a unified diff; in a Codex patch they are an added `++x` or a removed `--x`.
 fn patch_pieces(patch: &str) -> Vec<Piece> {
+    let unified = patch.starts_with("--- ") || patch.starts_with("diff --git") || patch.contains("\n@@ -");
     let mut out: Vec<Piece> = vec![];
     for l in patch.lines() {
-        let header =
-            ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "+++ b/", "--- a/"].iter().find_map(|h| l.strip_prefix(h));
+        let mut header = ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|h| l.strip_prefix(h));
+        if unified && header.is_none() {
+            header = ["+++ b/", "--- a/"].iter().find_map(|h| l.strip_prefix(h));
+        }
         if let Some(p) = header {
-            if !out.last().is_some_and(|x| x.file.as_deref() == Some(p.trim())) {
-                out.push(Piece { file: Some(p.trim().to_string()), ..Default::default() });
+            let p = p.trim();
+            if !out.last().is_some_and(|x| x.file.as_deref() == Some(p)) {
+                out.push(Piece { file: Some(p.to_string()), ..Default::default() });
+            }
+            if l.starts_with("*** Delete File: ") {
+                if let Some(x) = out.last_mut() {
+                    x.deleted = true;
+                }
             }
             continue;
         }
-        if l.starts_with("+++") || l.starts_with("---") || l.starts_with("*** ") {
+        if l.starts_with("*** ") || (unified && (l.starts_with("+++ ") || l.starts_with("--- "))) {
             continue;
         }
         let Some(cur) = out.last_mut() else { continue };
@@ -87,7 +99,7 @@ pub(super) fn pieces(input: &str) -> Vec<Piece> {
         for (new, old) in [("new_string", "old_string"), ("new_str", "old_str"), ("new_source", "")] {
             if e.get(new).is_some() || (!old.is_empty() && e.get(old).is_some()) {
                 let (added, removed) = diff_lines(e[new].as_str().unwrap_or(""), e[old].as_str().unwrap_or(""));
-                out.push(Piece { file: f.clone(), whole: None, added, removed });
+                out.push(Piece { file: f.clone(), added, removed, ..Default::default() });
             }
         }
     }
@@ -97,72 +109,124 @@ pub(super) fn pieces(input: &str) -> Vec<Piece> {
     out
 }
 
+fn telling_or_blank(l: &str) -> bool {
+    !l.contains(redact::MASK) && !l.contains(language::WORD) && !l.contains(language::TEXT)
+}
+
 /// A line that can stand as evidence: not masked, not replaced by the language filter, and
 /// with a letter or a digit in it.
 fn telling(l: &str) -> bool {
-    !l.contains(redact::MASK) && !l.contains(language::WORD) && !l.contains(language::TEXT) && l.chars().any(char::is_alphanumeric)
+    telling_or_blank(l) && l.chars().any(char::is_alphanumeric)
 }
 
-fn same_file(named: &str, rel: &str) -> bool {
-    named == rel || named.ends_with(&format!("/{rel}"))
+/// Whether a path a tool named is the repository file `rel`: an absolute path under the
+/// checkout, or a relative one, exactly (`src/foo` is never `foo`).
+fn same_file(repo: &Repo, named: &str, rel: &str) -> bool {
+    let p = std::path::Path::new(named);
+    if !p.is_absolute() {
+        return named == rel;
+    }
+    let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
+    p == repo.top.join(rel) || p == top.join(rel)
+}
+
+type Lines = HashMap<String, usize>;
+
+/// The lines `head` adds and removes in `f`, each as often as it does.
+fn diff_of(repo: &Repo, head: &str, f: &str) -> (Lines, Lines) {
+    let d = repo.git(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--text",
+        "--no-textconv",
+        "-U0",
+        &format!("{head}^"),
+        head,
+        "--",
+        &format!(":(literal){f}"),
+    ]);
+    // hunk lines only: a header ("+++ b/x") comes before the first "@@"
+    let hunks: Vec<&str> = d.lines().skip_while(|l| !l.starts_with("@@")).collect();
+    let side = |s: char| {
+        let mut m = Lines::new();
+        for l in hunks.iter().filter_map(|l| l.strip_prefix(s)) {
+            *m.entry(l.trim_end_matches('\r').to_string()).or_default() += 1;
+        }
+        m
+    };
+    (side('+'), side('-'))
+}
+
+/// Whether every one of `want` is among `have`, as often as `want` holds it.
+fn within(want: &[&String], have: &Lines) -> bool {
+    let mut need: HashMap<&str, usize> = HashMap::new();
+    for l in want {
+        *need.entry(l.trim_end_matches('\r')).or_default() += 1;
+    }
+    need.iter().all(|(l, n)| have.get(*l).is_some_and(|h| h >= n))
+}
+
+/// Whether any of `pieces` says something that can be checked: a deletion, a whole content
+/// that is not masked, or a telling line.
+pub(super) fn telling_any(pieces: &[Piece]) -> bool {
+    pieces.iter().any(|p| {
+        p.deleted
+            || p.whole.as_ref().is_some_and(|w| w.lines().all(telling_or_blank))
+            || p.added.iter().chain(&p.removed).any(|l| telling(l))
+    })
+}
+
+/// The repository files a piece is about, among the ones the commit changed: those the edit
+/// was recorded for (`own`, resolved from where the agent worked); a patch's path picks
+/// among them, exactly, or as a path relative to a subdirectory.
+fn targets<'a>(repo: &Repo, p: &Piece, own: &BTreeSet<String>, changed: &'a BTreeSet<String>) -> Vec<&'a String> {
+    let mine: Vec<&String> = changed.iter().filter(|f| own.contains(*f)).collect();
+    let Some(n) = &p.file else { return mine };
+    let exact: Vec<&String> = mine.iter().copied().filter(|f| same_file(repo, n, f)).collect();
+    if !exact.is_empty() || std::path::Path::new(n).is_absolute() {
+        return exact;
+    }
+    mine.into_iter().filter(|f| f.ends_with(&format!("/{n}"))).collect()
 }
 
 /// Whether commit `head` makes the change one of `pieces` describes, in the file it names:
 /// a Write's content is the file's content; an edit's every telling added line is among the
-/// lines the commit adds there (its removed lines, for an edit that only removed). `own` is
-/// the file an edit without a path of its own was recorded for.
+/// lines the commit adds there (its removed lines, for an edit that only removed); a deleted
+/// file is gone.
 pub(super) fn kept(repo: &Repo, head: &str, pieces: &[Piece], own: &BTreeSet<String>, changed: &BTreeSet<String>) -> bool {
-    let mut diffs: HashMap<String, (BTreeSet<String>, BTreeSet<String>)> = HashMap::new();
-    let mut diff_of = |f: &str| -> (BTreeSet<String>, BTreeSet<String>) {
-        diffs
-            .entry(f.to_string())
-            .or_insert_with(|| {
-                let d = repo.git(&[
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-color",
-                    "--text",
-                    "--no-textconv",
-                    "-U0",
-                    &format!("{head}^"),
-                    head,
-                    "--",
-                    &format!(":(literal){f}"),
-                ]);
-                // hunk lines only: a header ("+++ b/x") comes before the first "@@"
-                let hunks: Vec<&str> = d.lines().skip_while(|l| !l.starts_with("@@")).collect();
-                let side = |s: char| hunks.iter().filter_map(|l| l.strip_prefix(s)).map(|l| l.trim_end_matches('\r').to_string()).collect();
-                (side('+'), side('-'))
-            })
-            .clone()
-    };
+    let mut diffs: HashMap<String, (Lines, Lines)> = HashMap::new();
     pieces.iter().any(|p| {
-        let targets: Vec<&String> = match &p.file {
-            Some(n) => changed.iter().filter(|f| same_file(n, f)).collect(),
-            None => changed.iter().filter(|f| own.contains(*f)).collect(),
-        };
-        targets.into_iter().any(|f| {
-            if let Some(w) = &p.whole {
-                if !w.lines().all(telling_or_blank) {
-                    return false; // masked or filtered: the content cannot be compared
-                }
-                return repo.git(&["cat-file", "-p", &format!("{head}:{f}")]).trim_end() == w.trim_end();
+        targets(repo, p, own, changed).into_iter().any(|f| {
+            let at_head = repo.git_checked(&["cat-file", "-p", &format!("{head}:{f}")]);
+            if p.deleted {
+                return at_head.is_err();
             }
-            let (plus, minus) = diff_of(f);
+            let (plus, minus) = diffs.entry(f.clone()).or_insert_with(|| diff_of(repo, head, f));
+            if let Some(w) = &p.whole {
+                // a file the commit removed holds no content at all; a Write's every telling
+                // line is in the file as committed (a hand may have changed others since), and
+                // the commit adds at least one of them
+                let Ok(text) = at_head else { return false };
+                let lines: Vec<String> = w.lines().map(String::from).collect();
+                let wrote: Vec<&String> = lines.iter().filter(|l| telling(l)).collect();
+                if wrote.is_empty() {
+                    return w.lines().all(telling_or_blank) && text.trim().is_empty() == w.trim().is_empty();
+                }
+                let mut has = Lines::new();
+                for l in text.lines() {
+                    *has.entry(l.trim_end_matches('\r').to_string()).or_default() += 1;
+                }
+                return within(&wrote, &has) && wrote.iter().any(|l| plus.contains_key(l.trim_end_matches('\r')));
+            }
             let added: Vec<&String> = p.added.iter().filter(|l| telling(l)).collect();
             if !added.is_empty() {
-                return added.iter().all(|l| plus.contains(l.trim_end_matches('\r')));
+                return within(&added, plus);
             }
             let removed: Vec<&String> = p.removed.iter().filter(|l| telling(l)).collect();
-            p.added.iter().all(|l| l.trim().is_empty())
-                && !removed.is_empty()
-                && removed.iter().all(|l| minus.contains(l.trim_end_matches('\r')))
+            p.added.iter().all(|l| l.trim().is_empty()) && !removed.is_empty() && within(&removed, minus)
         })
     })
-}
-
-fn telling_or_blank(l: &str) -> bool {
-    !l.contains(redact::MASK) && !l.contains(language::WORD) && !l.contains(language::TEXT)
 }
 
 #[cfg(test)]
@@ -172,7 +236,7 @@ mod tests {
     #[test]
     fn an_edit_splits_per_file() {
         let p = pieces(r#"{"file_path":"/w/a.rs","old_string":"x\n","new_string":"x\ny\n"}"#);
-        assert_eq!(p, vec![Piece { file: Some("/w/a.rs".into()), whole: None, added: vec!["y".into()], removed: vec![] }]);
+        assert_eq!(p, vec![Piece { file: Some("/w/a.rs".into()), added: vec!["y".into()], ..Default::default() }]);
         let p = pieces(r#"{"file_path":"/w/a.rs","edits":[{"old_string":"gone line","new_string":""}]}"#);
         assert_eq!(p[0].removed, vec!["gone line".to_string()]);
         assert_eq!(p[0].file.as_deref(), Some("/w/a.rs"));
@@ -184,5 +248,8 @@ mod tests {
         assert_eq!((p[0].file.as_deref(), p[0].added.clone()), (Some("one.txt"), vec!["agent text".to_string()]));
         assert_eq!((p[1].added.clone(), p[1].removed.clone()), (vec!["other text".to_string()], vec!["old two".to_string()]));
         assert!(pieces("*** Begin Patch\n+cut… [120 more chars]").is_empty());
+        let p = pieces("*** Begin Patch\n*** Update File: c.c\n@@\n+++counter;\n---gone;\n*** Delete File: old.txt\n*** End Patch");
+        assert_eq!((p[0].added.clone(), p[0].removed.clone()), (vec!["++counter;".to_string()], vec!["--gone;".to_string()]));
+        assert!(p[1].deleted && p[1].file.as_deref() == Some("old.txt"));
     }
 }
