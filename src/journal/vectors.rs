@@ -36,9 +36,9 @@ pub(super) fn model_dir() -> Option<PathBuf> {
     let legacy = share.map(|p| p.join("bge-base-en-v1.5-int8"));
     [
         std::env::var_os("KYB_JOURNAL_MODEL").map(PathBuf::from),
+        bundled,
         std::env::var_os("KYB_MODEL").map(PathBuf::from),
         home,
-        bundled,
         legacy,
     ]
     .into_iter()

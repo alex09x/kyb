@@ -14,6 +14,7 @@
 use super::{query::Query, vectors};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -73,14 +74,26 @@ pub(super) fn run() -> Result<()> {
     let stamp = std::env::var("KYB_PENDING_STAMP")?;
     let stamp = (!stamp.is_empty()).then_some(stamp);
     let dir = vectors::model_dir().context("missing model")?;
-    let guard = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path.with_extension("backfill.lock"))?;
+    // A previous model can still be finishing a request when a hook switches
+    // the index. Coalesce workers for the same model only. The transaction
+    // in repair rejects any reply whose generation has since been replaced.
+    let generation = Sha256::digest(stamp.as_deref().unwrap_or_default().as_bytes());
+    let guard = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension(format!("backfill-{generation:x}.lock")))?;
     if guard.try_lock().is_err() {
         return Ok(());
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_secs(2))?;
     // a daemon that is starting up again gets a few tries before the pass gives up
     let mut failures = 0;
     loop {
+        if stamp.is_some() && matches!(vectors::current(&db), Ok(current) if current != stamp) {
+            break;
+        }
         match vectors::repair(&db, &dir, stamp.as_deref(), &all(), Instant::now() + Duration::from_secs(30)) {
             Ok(true) => failures = 0,
             Ok(false) => break,

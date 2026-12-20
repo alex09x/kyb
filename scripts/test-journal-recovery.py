@@ -6,6 +6,8 @@
 # Project: https://github.com/alex09x/kyb
 # SPDX-License-Identifier: MIT
 
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -141,10 +143,15 @@ def check(archive, root):
     assert changed != raw and len(changed) == len(raw)
     tokenizer.write_bytes(changed)
     os.utime(tokenizer, ns=(st.st_atime_ns, st.st_mtime_ns))
-    hook("fresh", "Refresh the model")
-    assert sql(stamp) != previous and counts()[:2] == (6, 6)
-    # A model switch on a hook also queues the older records without a search.
-    complete(5)
+    # Neither an old binary nor a retiring model may suppress the new pass.
+    generation = hashlib.sha256(previous[0][0].encode()).hexdigest()
+    with index.with_suffix(".backfill.lock").open("a") as legacy, \
+            index.with_suffix(f".backfill-{generation}.lock").open("a") as retiring:
+        for lock in (legacy, retiring):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        hook("fresh", "Refresh the model")
+        assert sql(stamp) != previous and counts()[:2] == (6, 6)
+        complete(5)
     assert not lookup("RAM session:private")
     print("Git recovery, rollback, hook link, vector scope, GC and model change passed")
 

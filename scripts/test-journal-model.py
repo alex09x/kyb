@@ -170,6 +170,12 @@ def check(archive, tmp):
     # Simulate a BGE cache, then retrieve across languages without a shared word.
     cross = tmp / "multilingual"
     cross.mkdir()
+    # A model for the shared server must not shadow the bundled journal.
+    server_model = tmp / "server-model"
+    server_model.mkdir()
+    for file in ("model.onnx", "tokenizer.json"):
+        (server_model / file).touch()
+    env["KYB_MODEL"] = str(server_model)
     run("git", "init", "-q", "-b", "main", cwd=cross)
     run("git", "commit", "--allow-empty", "-qm", "init", cwd=cross)
     hook(30, cwd=cross, text="The application server listens for connections on port 8100.")

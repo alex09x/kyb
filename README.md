@@ -186,10 +186,11 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
   One local process serves hooks and searches and exits after five idle minutes.
   Without a model, word and prefix search still work. The journal needs `kyb-server` on the host.
 
-  To use the same model with a build from source, run
+  To use the same model with a build from source, install Python 3, curl and shasum, then run
   `bash scripts/journal-model.sh "$HOME/.local/share/kyb/granite-97m-r2-int8" --fetch`
-  and set `KYB_JOURNAL_MODEL` to that directory for hooks and searches. This setting takes
-  precedence over `KYB_MODEL`, then `~/.local/share/kyb/model`, then the bundled model.
+  and set `KYB_JOURNAL_MODEL` to that directory for hooks and searches. The journal looks
+  there first, then for bundled Granite. If neither is present, it checks `KYB_MODEL`,
+  `~/.local/share/kyb/model` and the legacy bundled BGE directory in that order.
   Other weights use the legacy English BGE profile. The shared KYB server still uses BGE.
   When the journal detects a model change it discards the old vectors. Search fills gaps
   in the background, so early semantic results can be incomplete. The Git records stay

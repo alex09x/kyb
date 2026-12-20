@@ -17,6 +17,7 @@ verify() (
 SUMS
 )
 if [[ "${2:-}" == --fetch ]] && ! verify "$dest" >/dev/null 2>&1; then
+  command -v python3 >/dev/null 2>&1 || { echo 'Granite setup needs Python 3 to compact the tokenizer' >&2; exit 1; }
   mkdir -p "$dest"
   tmp="$(mktemp -d "$dest/.fetch.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
