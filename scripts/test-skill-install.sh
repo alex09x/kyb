@@ -63,7 +63,8 @@ for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.m
   for marker in 'kyb:begin' 'kyb:end' 'Keep the project instructions.'; do
     [ "$(grep -cF "$marker" "$instructions")" = 1 ] || { echo "bad marker in $instructions" >&2; exit 1; }
   done
-  for tool in 'kyb journal search' journal_recent journal_search journal_show journal_why journal_digest kyb_brief; do
+  for tool in 'kyb journal search' journal_recent journal_search journal_show journal_why journal_digest kyb_brief \
+              'skip all shared-server steps' 'skip every write'; do
     grep -qF "$tool" "$instructions" || { echo "missing $tool in $instructions" >&2; exit 1; }
   done
 done

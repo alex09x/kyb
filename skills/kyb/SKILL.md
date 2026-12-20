@@ -73,7 +73,13 @@ It writes hooks and imports available Claude Code and Codex transcripts for this
 
 ## Shared infrastructure and decisions
 
-**Shared service.** The shared knowledge commands use HTTP (default port 9310).
+**Only continue below for a configured shared service.** In local-only mode skip
+the brief, lessons and all server operations. With read-only access follow the
+owner's applicable lessons and perform the reads, but skip every write in this
+manual, including task claims, verification and recording decisions. Report any
+needed update without changing endpoints or credentials.
+
+The shared knowledge commands use HTTP (default port 9310).
 The CLI finds the service via `KYB_HOST`/`KYB_ADDR` or
 `~/.config/kyb/host` (written by the installer). If the
 server is unavailable, report the failure. **Prefer the available `kyb_*` tools** for
@@ -152,7 +158,7 @@ other provider, workspace or machine ever reads.
 
 Whenever you touch one of our services, servers or deploys — a base nobody feeds is worthless.
 
-**Run `kyb brief` first — this is important, do not skip it.** Before you plan any work, one
+**With a shared server, run `kyb brief` first.** Before you plan any work, one
 call (`kyb brief`, MCP `kyb_brief`) shows the owner's lessons for this project, the open
 incidents, the work in progress or blocked, the deadlines and the decisions retracted recently.
 Follow the lessons; the rest is context for the task you were given, **not a to-do list**: never
