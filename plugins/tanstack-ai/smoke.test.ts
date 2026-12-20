@@ -52,10 +52,12 @@ it('round-trips approved synthetic facts against a fresh isolated real KYB serve
     const adapter = kybMemory({ url, application: 'synthetic-smoke', consent: () => ['Synthetic preference: TypeScript'] });
     const scope = { threadId: 'synthetic-thread', tenantId: 'synthetic-tenant', namespace: 'synthetic' };
     expect(await adapter.save(scope, { user: 'Never persist this transcript', assistant: 'Nor this one' })).toEqual([{ ok: true }]);
-    expect((await adapter.recall(scope, 'TypeScript')).systemPrompt).toContain('Synthetic preference');
+    const recalled = await adapter.recall(scope, 'TypeScript');
+    expect(recalled.systemPrompt).toBe('');
+    expect(recalled.fragments?.[0].text).toBe('Synthetic preference: TypeScript');
     for (const other of [{ ...scope, userId: 'different' }, { ...scope, tenantId: undefined },
       { ...scope, threadId: 'other' }, { ...scope, namespace: undefined }]) {
-      expect((await adapter.recall(other, 'TypeScript')).systemPrompt).toBe('');
+      expect((await adapter.recall(other, 'TypeScript')).fragments).toEqual([]);
     }
     const rows = await (await fetch(`${url}/search?q=&deadlines=false`)).json();
     expect(rows.hits).toHaveLength(1);

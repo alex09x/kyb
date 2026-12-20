@@ -25,11 +25,78 @@ class RecordingClient(BaseChatClient):
         return ChatResponse(messages=[Message("assistant", ["ok"])])
 
 
+class BadCompressedStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"bad gzip"
+
+
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def response(p):
+        return {"workspace": p.scope_tag, "isolated": True, "text": "unchecked secret",
+                "facts": [{"key": "existing", "tags": [p.scope_tag],
+                           "title": "project fact", "snippet": "approved body"}], "lessons": []}
+
+    async def test_collision_reserved_and_final_key(self):
+        keys = []
+        for ws, key in (("alpha", "beta-config"), ("alpha-beta", "config"),
+                        ("inc", "config"), ("task", "config"),
+                        ("retired", "config"), ("lesson", "config"),
+                        ("withdrawn", "config"), ("superseded", "x" * 100),
+                        ("w" * 80, "x" * 100)):
+            p = KYBContextProvider(workspace=ws)
+            p._request = AsyncMock(return_value={})
+            await p.remember(key=key, title="Approved", body="Body")
+            payload = p._request.call_args.kwargs["json"]
+            self.assertRegex(payload["key"], r"^maf-[a-f0-9]{64}$")
+            self.assertEqual(payload["tags"], [p.scope_tag])
+            keys.append(payload["key"])
+        self.assertEqual(len(keys), len(set(keys)))
+        for key in ("_", "a_", "a-", "a" * 101):
+            with self.assertRaises(ValueError):
+                await p.remember(key=key, title="X", body="X")
+
+    async def test_structured_only_exact_scope_and_whole_entries(self):
+        p = KYBContextProvider(workspace="alpha", max_chars=400)
+        ctx = SessionContext(input_messages=[])
+        response = self.response(p)
+        p._request = AsyncMock(return_value=response)
+        await p.before_run(agent=None, session=None, context=ctx, state={})
+        text = ctx.get_messages()[0].text
+        self.assertIn("approved body", text)
+        self.assertNotIn("unchecked secret", text)
+        response["facts"][0]["snippet"] = "qualification " * 100
+        await p.before_run(agent=None, session=None, context=ctx, state={})
+        text = ctx.get_messages()[0].text
+        self.assertLessEqual(len(text), 400)
+        self.assertIn("truncated", text)
+        self.assertNotIn("qualification", text)
+        response["facts"][0]["tags"] = [KYBContextProvider(workspace="alpha-beta").scope_tag]
+        with self.assertRaises(KYBError):
+            await p.before_run(agent=None, session=None, context=ctx, state={})
+        self.assertEqual(ctx.get_messages(), [])
+
+    async def test_metadata_mismatch(self):
+        p = KYBContextProvider(workspace="alpha")
+        ctx = SessionContext(input_messages=[])
+        for change in (
+            {"workspace": "alpha"}, {"isolated": False}, {"facts": None},
+            {"facts": [{"key": "alpha-beta-config", "tags": ["alpha-beta"]}]},
+            {"facts": [{"key": "x", "tags": [p.scope_tag, None]}]},
+            {"facts": [{"key": "x", "tags": [p.scope_tag, "lesson"]}]},
+            {"facts": [{"key": "x", "tags": [p.scope_tag], "title": "X"}]},
+            {"lessons": [{"key": "x", "title": "X", "scope": "alpha"}]},
+            {"lessons": [{"key": "x", "scope": "all"}]},
+        ):
+            p._request = AsyncMock(return_value={**self.response(p), **change})
+            with self.assertRaises(KYBError):
+                await p.before_run(agent=None, session=None, context=ctx, state={})
+            self.assertEqual(ctx.get_messages(), [])
+
     async def test_real_sdk_agent_lifecycle_no_automatic_write(self):
         p = KYBContextProvider(workspace="alpha")
         p._request = AsyncMock(
-            return_value={"workspace": "alpha", "text": "project fact"}
+            return_value=self.response(p)
         )
         client = RecordingClient()
         agent = Agent(client, context_providers=[p])
@@ -42,13 +109,13 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_scope_bound_and_explicit_write(self):
         p = KYBContextProvider(workspace="alpha", max_chars=400)
         ctx = SessionContext(input_messages=[])
-        p._request = AsyncMock(return_value={"workspace": "alpha", "text": "x" * 10000})
+        p._request = AsyncMock(return_value=self.response(p))
         await p.before_run(agent=None, session=AgentSession(), context=ctx, state={})
         self.assertLessEqual(len(ctx.get_messages()[0].text), 400)
         await p.remember(key="decision", title="A decision", body="Approved fact")
         payload = p._request.call_args.kwargs["json"]
-        self.assertEqual(payload["key"], "alpha-decision")
-        self.assertEqual(payload["tags"], ["alpha"])
+        self.assertRegex(payload["key"], r"^maf-[a-f0-9]{64}$")
+        self.assertEqual(payload["tags"], [p.scope_tag])
         for result in (
             {"workspace": "beta", "text": "secret"},
             {"workspace": "alpha", "text": "secret", "facts": [{"key": "beta-x"}]},
@@ -90,6 +157,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(KYBError):
                 await strict.before_run(agent=None, session=None, context=ctx, state={})
         for response in (
+            httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=BadCompressedStream()),
             httpx.Response(401),
             httpx.Response(302, headers={"Location": "https://example.com"}),
             httpx.Response(200, content=b"x" * 262145),

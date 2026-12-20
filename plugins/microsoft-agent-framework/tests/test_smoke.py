@@ -57,14 +57,14 @@ class IsolatedSmoke(unittest.IsolatedAsyncioTestCase):
                         else:
                             self.fail("isolated KYB readiness timed out")
                     alpha = KYBContextProvider(workspace="alpha", base_url=url)
-                    beta = KYBContextProvider(workspace="beta", base_url=url)
+                    beta = KYBContextProvider(workspace="alpha-beta", base_url=url)
                     await alpha.remember(
-                        key="deployment",
+                        key="beta-config",
                         title="Alpha deployment",
                         body="alpha-only-marker",
                     )
                     await beta.remember(
-                        key="deployment",
+                        key="config",
                         title="Beta deployment",
                         body="beta-only-marker",
                     )
@@ -84,6 +84,21 @@ class IsolatedSmoke(unittest.IsolatedAsyncioTestCase):
                         self.assertIn(own, text)
                         self.assertNotIn(other, text)
                         self.assertEqual(state["recall_status"], "ok")
+                    for workspace in ("inc", "task", "retired", "withdrawn", "superseded", "lesson", "w" * 80):
+                        provider = KYBContextProvider(workspace=workspace, base_url=url)
+                        await provider.remember(key="x" * 100, title="Scoped fact", body="reserved-scope-marker")
+                        context = SessionContext(input_messages=[])
+                        await provider.before_run(agent=None, session=None, context=context, state={})
+                        self.assertIn("reserved-scope-marker", context.get_messages()[0].text)
+                    async with httpx.AsyncClient(trust_env=False) as client:
+                        response = await client.post(url + "/knowledge", json={
+                            "key": "legacy-approved", "title": "Existing approved fact",
+                            "body": "pre-existing-marker", "tags": [alpha.scope_tag],
+                        })
+                        response.raise_for_status()
+                    context = SessionContext(input_messages=[])
+                    await alpha.before_run(agent=None, session=None, context=context, state={})
+                    self.assertIn("pre-existing-marker", context.get_messages()[0].text)
                     readme = Path(__file__).resolve().parents[1] / "README.md"
                     example = (
                         readme.read_text().split("```python\n", 1)[1].split("```", 1)[0]
