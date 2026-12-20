@@ -15,7 +15,7 @@
 use super::git::Repo;
 pub(super) use super::notes::{is_merge_note, note_entries, note_of};
 use super::notes::{note_objects, NoteList};
-use super::{carry, index, language, redact};
+use super::{carry, index, redact};
 use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -114,8 +114,6 @@ pub(super) fn commit_event(repo: &Repo, session: &str, head: &str, branch: &str,
         masked += redact::redact_value(&mut data);
         masked += redact::redact_value(&mut br);
     }
-    language::clean_value(&mut data);
-    language::clean_value(&mut br);
     json!({"v": 1, "type": "commit", "session": session, "seq": 0, "agent": "git",
            "at": chrono::Utc::now().timestamp(), "head": head, "branch": br,
            "worktree": repo.worktree_id(), "data": data, "redacted": masked})
