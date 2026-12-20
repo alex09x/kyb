@@ -65,14 +65,15 @@ impl Span {
     /// Add `s`, joining a span of its worktree and branch that it overlaps or touches: spans
     /// with a gap between stay apart, so none opens the events of other work in between.
     pub(super) fn add_to(spans: &mut Vec<Span>, s: Span) {
-        let near = |x: &Span| x.worktree == s.worktree && x.branch == s.branch && s.first <= x.last + 1 && x.first <= s.last + 1;
-        match spans.iter_mut().find(|x| near(x)) {
-            Some(x) => {
-                x.first = x.first.min(s.first);
-                x.last = x.last.max(s.last);
-            }
-            None => spans.push(s),
+        // every span it touches joins it, so `[1,2]`, `[5,6]` and then `[3,4]` make one
+        let mut s = s;
+        let near = |x: &Span, s: &Span| x.worktree == s.worktree && x.branch == s.branch && s.first <= x.last + 1 && x.first <= s.last + 1;
+        while let Some(i) = spans.iter().position(|x| near(x, &s)) {
+            let x = spans.remove(i);
+            s.first = s.first.min(x.first);
+            s.last = s.last.max(x.last);
         }
+        spans.push(s);
     }
 
     /// The JSON of `spans` in a note entry or a commit event: `events` (the outer bounds) and
@@ -190,24 +191,41 @@ struct Ev {
 }
 
 /// Whether commit `head` makes the change the edit in journal commit `sha` made: a line the
-/// edit wrote is among the lines the commit adds to one of its files, or, for an edit that
-/// wrote nothing (a deletion), the commit removes lines there. An edit a switch dropped and
-/// a hand redid differently is not carried. Lines the journal masked, or cut at its limit,
-/// prove nothing and are skipped.
+/// edit wrote, indentation and all, is among the lines the commit adds to one of its files;
+/// for an edit that wrote nothing, a line it replaced is among the lines the commit removes.
+/// An edit a switch dropped and a hand redid differently is not carried. An input cut at the
+/// journal's limit proves nothing, nor does a line the journal masked.
 fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>) -> bool {
     let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
-    let input = ev["data"]["input"].as_str().unwrap_or("");
-    // an input cut at the limit is no JSON: its escaped newlines still separate its lines
-    let wrote = super::why::written(input).replace("\\n", "\n");
-    let lines: BTreeSet<&str> =
-        wrote.lines().map(str::trim).filter(|l| l.chars().count() >= 4 && !l.contains(redact::MASK) && !l.contains("…")).collect();
+    let Ok(input) = serde_json::from_str::<Value>(ev["data"]["input"].as_str().unwrap_or("")) else { return false };
+    let wrote = super::why::written(&input.to_string());
+    let replaced = input["old_string"].as_str().unwrap_or("");
+    let usable = |text: &str| -> BTreeSet<String> {
+        text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !l.contains(redact::MASK)).map(String::from).collect()
+    };
+    let (added, removed) = (usable(&wrote), usable(replaced));
     files.iter().any(|f| {
-        let diff = repo.git(&["diff", "--no-ext-diff", "--no-color", "-U0", &format!("{head}^"), head, "--", &format!(":(literal){f}")]);
-        let changed = |sign: char| diff.lines().filter(move |l| l.starts_with(sign) && !l.starts_with(&format!("{sign}{sign}{sign}")));
-        if lines.is_empty() {
-            return wrote.trim().is_empty() && changed('-').next().is_some();
+        let diff = repo.git(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "--text",
+            "--no-textconv",
+            "-U0",
+            &format!("{head}^"),
+            head,
+            "--",
+            &format!(":(literal){f}"),
+        ]);
+        // hunk lines only: a header ("+++ b/x") comes before the first "@@"
+        let hunks: Vec<&str> = diff.lines().skip_while(|l| !l.starts_with("@@")).collect();
+        let has =
+            |sign: char, want: &BTreeSet<String>| hunks.iter().filter_map(|l| l.strip_prefix(sign)).any(|l| want.contains(l.trim_end()));
+        if added.is_empty() {
+            !removed.is_empty() && has('-', &removed)
+        } else {
+            has('+', &added)
         }
-        changed('+').any(|l| lines.contains(l[1..].trim()))
     })
 }
 

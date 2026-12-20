@@ -129,3 +129,14 @@ fn an_edit_whose_line_was_already_there_carries_nothing() {
     git(&t.dir, &["commit", "-q", "-am", "unrelated"]);
     assert!(link::link_commit(&t.repo).unwrap().is_none());
 }
+
+#[test]
+fn a_short_carried_line_and_one_starting_with_signs_still_link() {
+    let t = setup();
+    prompt(&t.dir, "s", "s bump");
+    write(&t.dir, "s", "app.c", "++counter;\nx=1\n");
+    git(&t.dir, &["switch", "-q", "-c", "feat"]);
+    git(&t.dir, &["add", "app.c"]);
+    git(&t.dir, &["commit", "-q", "-m", "bump"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some());
+}

@@ -56,7 +56,7 @@ fn patterns() -> &'static [Pat] {
             // pattern that would mask only a part of it; wherever it sits inside a word, and with
             // whatever is glued to its end, so an assignment never sees "[redacted]-rest"
             // (up to a separator, so a key after it is still seen by its own pattern)
-            p(r#"(?i)kyb_[0-9a-f]{64}[^\s"'`,;&=]*"#, Kind::Plain),
+            p(r#"(?i)kyb_[0-9a-f]{64}[^\s"'`,;&]*"#, Kind::Plain),
             // an HTTP Authorization header: the whole value whatever the scheme, Digest's
             // quoted parameters included; quoted (JSON) or to the end of the line, which may
             // be the next one

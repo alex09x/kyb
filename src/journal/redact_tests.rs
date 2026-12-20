@@ -289,3 +289,9 @@ fn a_credential_right_after_kybs_token_is_masked_too() {
     let (out, _) = redact(&format!(r#"kyb_{},password="hunter2-synthetic""#, "c".repeat(64)));
     assert!(!out.contains("hunter2-synthetic"), "{out}");
 }
+
+#[test]
+fn an_equals_sign_glued_to_kybs_token_is_part_of_it() {
+    let (out, _) = redact(&format!("password=kyb_{}=private-suffix", "d".repeat(64)));
+    assert!(!out.contains("private-suffix"), "{out}");
+}
