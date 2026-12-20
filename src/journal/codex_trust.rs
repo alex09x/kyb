@@ -16,6 +16,7 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -161,10 +162,13 @@ pub(super) fn trust_with(bin: &str, top: &Path, exe: &str) -> Result<String> {
         server.call("config/batchWrite", json!({"edits": [edit], "reloadUserConfig": true}))?;
         done.push("approved the journal hooks");
     }
-    // all three, each trusted: a hook Codex does not list would record nothing
-    let trusted = ours(&mut server, &top, exe)?.into_iter().filter(|(_, _, s)| s == "trusted").count();
-    if trusted < 3 {
-        bail!("codex trusts {trusted} of the 3 journal hooks");
+    // every one trusted, and each of the three events among them: a hook Codex does not list
+    // would record nothing
+    let now = ours(&mut server, &top, exe)?;
+    let untrusted = now.iter().filter(|(_, _, s)| s != "trusted").count();
+    let events: HashSet<&str> = now.iter().filter_map(|(k, _, _)| k.rsplitn(3, ':').nth(2)?.rsplit(':').next()).collect();
+    if untrusted > 0 || events.len() < 3 {
+        bail!("codex trusts the journal hooks of {} event(s) of 3, {untrusted} left untrusted", events.len());
     }
     Ok(if done.is_empty() { "codex: the journal hooks were already trusted".into() } else { format!("codex: {}", done.join(", ")) })
 }
