@@ -90,8 +90,8 @@ pub fn prepare(repo: &Repo, db: &Connection) -> Result<()> {
     }
     for (session, s) in merged_spans(repo, &tx)? {
         tx.execute(
-            "INSERT INTO temp.journal_merged(session, first, last, worktree) VALUES (?1, ?2, ?3, ?4)",
-            params![session, s.first, s.last, s.worktree],
+            "INSERT INTO temp.journal_merged(session, first, last, worktree, branch) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session, s.first, s.last, s.worktree, s.branch],
         )?;
     }
     tx.commit()?;

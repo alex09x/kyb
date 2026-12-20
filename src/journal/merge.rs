@@ -172,11 +172,15 @@ fn line_counts(repo: &Repo, c: &str) -> LineCounts {
     m
 }
 
+/// Whether commit `c` carries the change of `source` (see carried).
+pub(super) fn carries(repo: &Repo, c: &str, source: &str) -> bool {
+    tree_entries(repo, c).is_some_and(|tree| carried(repo, &tree, &line_counts(repo, c), source))
+}
+
 /// Whether the squash `c` carries the change of `source`, file by file: the file ends as
 /// `source` left it (tree entry: mode, type and object), or it has the same mode there and
-/// each line `source` removed and added is among c's changes to that file, as often. Used
-/// when several commits share a subject, where the subject decides nothing; a tree that
-/// cannot be read carries nothing.
+/// each line `source` removed and added is among c's changes to that file, as often. The
+/// subject of a squash body decides nothing alone; a tree that cannot be read carries nothing.
 fn carried(repo: &Repo, c_tree: &BTreeMap<String, String>, c_lines: &LineCounts, source: &str) -> bool {
     let Some(s_tree) = tree_entries(repo, source) else { return false };
     let files = changed_files(repo, source);
@@ -244,8 +248,7 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
         );
     }
     // a subject alone is weak ("fix tests"): the commit must also have changed one of c's
-    // files, and when several such commits share the subject (two worktrees, the same fix
-    // message), only those whose lines the squash carries
+    // files, and the squash must carry its change (see carried)
     let body = repo.git(&["log", "-1", "--format=%b", c]);
     // (two commits of one squash with the same subject, the second rewriting the first's
     // lines, then tie neither: no tie without evidence)
@@ -256,10 +259,11 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
             .filter(|l| l.head != c && !l.files.is_disjoint(changed))
             .map(|l| l.head)
             .collect();
-        if heads.len() <= 1 {
-            out.extend(heads);
+        if heads.is_empty() {
             continue;
         }
+        // even one candidate: the real author may have worked in another clone, and the one
+        // found here is a local, unmerged commit with the same subject and file
         let state = c_state.get_or_insert_with(|| tree_entries(repo, c).map(|t| (t, line_counts(repo, c))));
         if let Some((tree, lines)) = state {
             out.extend(heads.into_iter().filter(|h| carried(repo, tree, lines, h)));
@@ -317,13 +321,12 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
         let changed = changed_files(repo, c);
         let existing = repo.read_note(c);
         if !existing.is_empty() {
-            // made here, or tied already; a tie cut short before all its commit events were
-            // written is finished
-            if link::is_merge_note(&existing) {
-                for (s, span) in sessions_of(repo, &db, c) {
-                    if !has_commit_event(&db, &s, c) {
-                        link::write(repo, &db, &s, link::commit_event(repo, &s, c, branch, &changed, &span))?;
-                    }
+            // made here, tied already, or a note git copied onto a rebased or amended commit:
+            // each of its sessions gets the commit event the copy lacks, so the commit is seen
+            // where it landed (a tie cut short is finished the same way)
+            for (s, span) in sessions_of(repo, &db, c) {
+                if !has_commit_event(&db, &s, c) {
+                    link::write(repo, &db, &s, link::commit_event(repo, &s, c, branch, &changed, &span))?;
                 }
             }
             continue;

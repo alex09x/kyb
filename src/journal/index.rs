@@ -70,7 +70,7 @@ pub fn connect(repo: &Repo) -> Result<Connection> {
     // the branch scope of this connection, empty until scope::prepare fills it
     db.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS journal_scope(worktree TEXT, branch TEXT, main TEXT);
-         CREATE TEMP TABLE IF NOT EXISTS journal_merged(session TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, worktree TEXT NOT NULL);
+         CREATE TEMP TABLE IF NOT EXISTS journal_merged(session TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, worktree TEXT NOT NULL, branch TEXT);
          CREATE INDEX IF NOT EXISTS temp.journal_merged_session ON journal_merged(session);
          CREATE TEMP TABLE IF NOT EXISTS journal_reach(sha TEXT PRIMARY KEY);",
     )?;
@@ -262,10 +262,19 @@ pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
     // removed: a writer that fails meanwhile leaves its own mark for the next pass
     let before = marks(repo)?;
     let whole = !before.is_empty();
+    // a writer killed between its git append and its index write leaves no mark, only a gap:
+    // event numbers run 1, 2, 3... in each session, so fewer indexed events than the highest
+    // number means one is missing, and that session is checked whole
+    let gapped: std::collections::HashSet<String> = {
+        let mut st = db.prepare("SELECT session FROM events GROUP BY session HAVING COUNT(*) < MAX(seq)")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|s| s.map(|s| Repo::ref_for(&s))).collect::<rusqlite::Result<_>>()?
+    };
     let refs = repo.jgit(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/kyb/journal/"], None)?;
     for (tip, r) in refs.lines().filter_map(|l| l.split_once(' ')) {
-        if whole || !known(db, tip) {
-            if let Err(e) = fill(repo, db, r, whole) {
+        let gap = gapped.contains(r);
+        if whole || gap || !known(db, tip) {
+            if let Err(e) = fill(repo, db, r, whole || gap) {
                 // fill goes newest first: a pass cut short leaves a known tip over a gap
                 mark_behind(repo)?;
                 return Err(e);

@@ -255,3 +255,14 @@ fn a_cookie_with_a_quoted_key_or_without_its_closing_quote() {
         assert!(!out.contains("second-pair-secret"), "{out}");
     }
 }
+
+#[test]
+fn kybs_own_token_and_an_escaped_quote_in_an_option_value() {
+    let token = format!("kyb_{}", "0".repeat(64));
+    let (out, n) = redact(&format!("token created:\n{token}\n"));
+    assert!(!out.contains(&token) && n == 1, "{out}");
+    let (out, _) = redact(r#"tool --password "first\"syntheticdemo" --verbose"#);
+    assert!(!out.contains("syntheticdemo") && out.contains("--verbose"), "{out}");
+    let (out, _) = redact(r#"tool --password "cut \"off-syntheticdemo"#);
+    assert!(!out.contains("syntheticdemo"), "{out}");
+}

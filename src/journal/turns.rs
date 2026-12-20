@@ -242,5 +242,21 @@ pub fn search_turns(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Em
         left = left.saturating_sub(tv.to_string().chars().count());
         out.push(tv);
     }
+    // the budget holds for the answer as it goes out (compact JSON, the list included): the
+    // estimates above can overshoot, so the last turn is cut to fit, or dropped
+    let size = |v: &[Value]| Value::from(v.to_vec()).to_string().chars().count();
+    let budget = search_chars();
+    let mut tries = 0;
+    while size(&out) > budget {
+        let Some(last) = out.pop() else { break };
+        let over = size(&out) + 1 + last.to_string().chars().count();
+        let room = last.to_string().chars().count().saturating_sub(over.saturating_sub(budget) + 64 * (tries + 1));
+        tries += 1;
+        if room < 600 || tries > 4 {
+            continue; // dropped
+        }
+        let key = &order[out.len()];
+        out.push(turn(db, t, &key.0, key.1, &focus[key], &words, room)?);
+    }
     Ok(out)
 }

@@ -36,7 +36,8 @@ pub const SCOPE_SQL: &str = "(NOT EXISTS (SELECT 1 FROM temp.journal_scope)
   OR (e.worktree = (SELECT worktree FROM temp.journal_scope) AND COALESCE(e.branch, '') = (SELECT branch FROM temp.journal_scope)
       AND ((SELECT branch FROM temp.journal_scope) != '' OR e.head IN (SELECT sha FROM temp.journal_reach)))
   OR EXISTS (SELECT 1 FROM temp.journal_merged m WHERE m.session = e.session AND e.seq BETWEEN m.first AND m.last
-             AND (m.worktree = '' OR COALESCE(e.worktree, '') = m.worktree))
+             AND (m.worktree = '' OR COALESCE(e.worktree, '') = m.worktree)
+             AND (m.branch IS NULL OR COALESCE(e.branch, '') = m.branch))
   OR (e.type = 'commit' AND e.head IN (SELECT sha FROM temp.journal_reach))
   OR (COALESCE(e.branch, '') = (SELECT main FROM temp.journal_scope) AND e.head IN (SELECT sha FROM temp.journal_reach)))";
 

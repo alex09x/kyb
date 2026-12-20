@@ -26,8 +26,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
         {"name": "journal_show", "description": "Events of one session in order, optionally a range of event numbers; a long answer stops early and says where to continue. Only the events this checkout sees; all:true for every branch's.",
          "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "all": {"type": "boolean"}}, "required": ["session"]}},
-        {"name": "journal_why", "description": "Why a line of code is what it is: git blame -> commit -> the session, prompts and edits that produced it.",
-         "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}}, "required": ["path", "line"]}},
+        {"name": "journal_why", "description": "Why a line of code is what it is: git blame -> commit -> the session, prompts and edits that produced it. Only the events this checkout sees; all:true for every branch's.",
+         "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "all": {"type": "boolean"}}, "required": ["path", "line"]}},
         {"name": "journal_digest", "description": "One session condensed: its requests, final reply, commits, files edited and the errors it ran into - for deciding what verified fact is worth keeping in the shared KYB base.",
          "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}, "all": {"type": "boolean"}}, "required": ["session"]}}
     ])
@@ -72,7 +72,7 @@ impl Server {
             }
             "journal_why" => {
                 let path = commands::repo_path(&self.repo, &text(a, "path")?, &self.repo.top);
-                commands::why(&self.repo, &path, int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32)
+                commands::why_in(&self.repo, &db, &path, int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32, all(a))
             }
             "journal_digest" => commands::digest(&db, &text(a, "session")?, all(a))?,
             other => return Err(anyhow!("unknown tool {other}")),
@@ -93,7 +93,8 @@ impl Server {
             }),
             "tools/list" => json!({"tools": tools()}),
             "tools/call" => match self.call(params["name"].as_str().unwrap_or(""), &params["arguments"]) {
-                Ok(data) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&data).unwrap_or_default()}]}),
+                // compact: the size the search budget counts is the size the agent reads
+                Ok(data) => json!({"content": [{"type": "text", "text": serde_json::to_string(&data).unwrap_or_default()}]}),
                 Err(e) => json!({"content": [{"type": "text", "text": format!("error: {e:#}")}], "isError": true}),
             },
             "ping" => json!({}),

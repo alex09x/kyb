@@ -163,9 +163,28 @@ fn written(input: &str) -> String {
     out
 }
 
-/// The newest edit of `path` that wrote the blamed line's text, as (session, its turn up to
-/// the edit); with `within`, only an edit one of those sessions' spans covers.
-fn by_text(repo: &Repo, blame: &str, path: &str, within: &[(String, Vec<Span>)]) -> Option<(String, Vec<Span>)> {
+/// What `by_text` found: the session, the events to show, and whether they are shown
+/// although out of this checkout's view (the blamed commit carries their linked commit).
+type Found = (String, Vec<Span>, bool);
+
+fn read_event(repo: &Repo, sha: &str) -> Value {
+    serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default()
+}
+
+/// The newest edit of `path` that wrote the blamed line's text, as its session and its turn
+/// up to the edit; with `within`, only an edit one of those sessions' spans covers. An edit
+/// this checkout does not see counts only when its own linked commit is carried by the
+/// blamed `commit` (a squash nobody mapped yet), and then that commit's spans are shown: a
+/// line main also has must not lead to an unmerged branch's session. `all` sees everything.
+fn by_text(
+    repo: &Repo,
+    db: &Connection,
+    all: bool,
+    commit: &str,
+    blame: &str,
+    path: &str,
+    within: &[(String, Vec<Span>)],
+) -> Option<Found> {
     let text = blame.lines().find_map(|l| l.strip_prefix('\t'))?.trim();
     if text.chars().count() < MIN_LINE_CHARS {
         return None;
@@ -174,47 +193,81 @@ fn by_text(repo: &Repo, blame: &str, path: &str, within: &[(String, Vec<Span>)])
     let escaped = serde_json::to_string(text).ok()?;
     let escaped = &escaped[1..escaped.len() - 1];
     let file = serde_json::to_string(path).ok()?;
-    let db = super::index::open(repo).ok()?;
     let mut st = db
         .prepare(
-            r"SELECT commit_sha, session, seq, COALESCE(worktree, '') FROM events WHERE type = 'edit' AND files LIKE ?3 ESCAPE '\'
-              AND (instr(text, ?1) > 0 OR instr(text, ?2) > 0) ORDER BY at DESC",
+            r"SELECT commit_sha, session, seq, COALESCE(worktree, ''), COALESCE(branch, ''),
+                     commit_sha IN (SELECT commit_sha FROM visible_events)
+              FROM events WHERE type = 'edit' AND files LIKE ?3 ESCAPE '\' AND (instr(text, ?1) > 0 OR instr(text, ?2) > 0)
+              ORDER BY at DESC",
         )
         .ok()?;
     let like = format!("%{}%", super::index::like_literal(&file));
-    let rows: Vec<(String, String, i64, String)> = st
-        .query_map(params![text, escaped, like], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    type Row = (String, String, i64, String, String, bool);
+    let rows: Vec<Row> = st
+        .query_map(params![text, escaped, like], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
         .ok()?
         .filter_map(|r| r.ok())
         .collect();
-    // the text must be in what the edit wrote, not only in the text it replaced or its output
-    let inside = |s: &str, q: i64, wt: &str| within.is_empty() || within.iter().any(|(w, sp)| w == s && sp.iter().any(|x| x.covers(q, wt)));
-    let (_, session, seq, _) = rows.into_iter().filter(|(_, s, q, wt)| inside(s, *q, wt)).find(|(sha, _, _, _)| {
-        let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
+    let inside = |r: &Row| within.is_empty() || within.iter().any(|(w, sp)| *w == r.1 && sp.iter().any(|x| x.covers(r.2, &r.3, &r.4)));
+    for r in rows.iter().filter(|r| inside(r)) {
+        // the text must be in what the edit wrote, not only in the text it replaced or its output
+        let ev = read_event(repo, &r.0);
         let w = written(ev["data"]["input"].as_str().unwrap_or(""));
-        ev["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path)) && (w.contains(text) || w.contains(escaped))
-    })?;
-    let start: i64 = db
-        .query_row(
-            "SELECT COALESCE(MAX(seq), ?2) FROM events WHERE session = ?1 AND type = 'prompt' AND seq <= ?2",
-            params![session, seq],
-            |r| r.get(0),
-        )
-        .ok()?;
-    Some((session, vec![Span { first: start, last: seq, worktree: String::new() }]))
+        if !(ev["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path)) && (w.contains(text) || w.contains(escaped))) {
+            continue;
+        }
+        if all || r.5 {
+            let t = super::query::events_table(all);
+            let start: i64 = db
+                .query_row(
+                    &format!("SELECT COALESCE(MAX(seq), ?2) FROM {t} WHERE session = ?1 AND type = 'prompt' AND seq <= ?2"),
+                    params![r.1, r.2],
+                    |x| x.get(0),
+                )
+                .ok()?;
+            return Some((r.1.clone(), vec![Span { first: start, last: r.2, worktree: r.3.clone(), branch: Some(r.4.clone()) }], false));
+        }
+        // out of view: only through a linked commit of its own that `commit` carries
+        if let Some(spans) = carried_link(repo, db, commit, r) {
+            return Some((r.1.clone(), spans, true));
+        }
+    }
+    None
+}
+
+/// The spans of a commit event of the edit's session that covers the edit and whose commit
+/// `commit` carries.
+fn carried_link(repo: &Repo, db: &Connection, commit: &str, r: &(String, String, i64, String, String, bool)) -> Option<Vec<Span>> {
+    let mut st = db.prepare("SELECT commit_sha, head FROM events WHERE session = ?1 AND type = 'commit' AND seq > ?2 ORDER BY seq").ok()?;
+    let links: Vec<(String, String)> =
+        st.query_map(params![r.1, r.2], |x| Ok((x.get(0)?, x.get(1)?))).ok()?.filter_map(|x| x.ok()).collect();
+    links.into_iter().find_map(|(sha, head)| {
+        let spans = Span::all(&read_event(repo, &sha)["data"]);
+        (spans.iter().any(|s| s.covers(r.2, &r.3, &r.4)) && super::merge::carries(repo, commit, &head)).then_some(spans)
+    })
 }
 
 /// Whether a journal event (from git) is one of `spans`.
 fn covered(spans: &[Span], e: &Value) -> bool {
-    e["seq"].as_i64().is_some_and(|q| spans.iter().any(|s| s.covers(q, e["worktree"].as_str().unwrap_or(""))))
+    e["seq"]
+        .as_i64()
+        .is_some_and(|q| spans.iter().any(|s| s.covers(q, e["worktree"].as_str().unwrap_or(""), e["branch"].as_str().unwrap_or(""))))
 }
 
 /// Which of a merge note's sessions made the blamed line: the one whose edit wrote its text,
 /// else the first whose linked spans edited the file.
-fn of_merge(repo: &Repo, blame: &str, path: &str, all: &[Value]) -> Option<(String, Vec<Span>)> {
+fn of_merge(
+    repo: &Repo,
+    db: &Connection,
+    all_scope: bool,
+    commit: &str,
+    blame: &str,
+    path: &str,
+    all: &[Value],
+) -> Option<(String, Vec<Span>)> {
     let ranges: Vec<(String, Vec<Span>)> =
         all.iter().filter_map(|s| Some((s["session"].as_str()?.to_string(), Span::all(s)))).filter(|(_, sp)| !sp.is_empty()).collect();
-    if let Some((s, _)) = by_text(repo, blame, path, &ranges) {
+    if let Some((s, _, _)) = by_text(repo, db, all_scope, commit, blame, path, &ranges) {
         if let Some(r) = ranges.iter().find(|r| r.0 == s) {
             return Some(r.clone());
         }
@@ -227,8 +280,16 @@ fn of_merge(repo: &Repo, blame: &str, path: &str, all: &[Value]) -> Option<(Stri
 }
 
 /// Line -> commit (git blame) -> note -> the session events that produced it; without a
-/// note, the edit that wrote the line's text.
+/// note, the edit that wrote the line's text. Only events this checkout sees.
 pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
+    match super::index::open(repo) {
+        Ok(db) => why_in(repo, &db, path, line, false),
+        Err(e) => json!({"error": format!("{e:#}")}),
+    }
+}
+
+/// `why` on an open index; with `all`, every branch's events.
+pub fn why_in(repo: &Repo, db: &Connection, path: &str, line: u32, all: bool) -> Value {
     let blame = repo.git(&["blame", "-L", &format!("{line},{line}"), "--porcelain", "--", path]);
     let Some(commit) = blame.split_whitespace().next() else {
         return json!({"error": format!("cannot blame {path}:{line}")});
@@ -236,12 +297,16 @@ pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
     let mut out = json!({"file": path, "line": line, "commit": commit,
                          "subject": repo.git(&["log", "-1", "--format=%s", commit]).trim(), "session": null});
     let note = repo.read_note(commit);
+    // events the blamed commit itself carries are shown even when this checkout's scope does
+    // not reach their session's branch
+    let mut carried = false;
     let (session, spans) = if note.is_empty() {
         // no link on this commit: a squash or rebase on the server made a new one. The edit
         // that wrote the line still holds its text.
-        let Some(found) = by_text(repo, &blame, path, &[]) else { return out };
+        let Some((session, spans, via)) = by_text(repo, db, all, commit, &blame, path, &[]) else { return out };
         out["matched_by"] = Value::from("line text");
-        found
+        carried = via;
+        (session, spans)
     } else {
         let n: Value = serde_json::from_str(&note).unwrap_or(Value::Null);
         let spans = Span::all(&n);
@@ -249,10 +314,11 @@ pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
             out["note"] = Value::from(note);
             return out;
         };
+        let all_scope = all;
         match n["sessions"].as_array().filter(|s| s.len() > 1) {
-            Some(all) => {
-                out["sessions"] = all.iter().map(|s| s["session"].clone()).collect();
-                of_merge(repo, &blame, path, all).unwrap_or((session.to_string(), spans))
+            Some(every) => {
+                out["sessions"] = every.iter().map(|s| s["session"].clone()).collect();
+                of_merge(repo, db, all_scope, commit, &blame, path, every).unwrap_or((session.to_string(), spans))
             }
             None => (session.to_string(), spans),
         }
@@ -261,7 +327,11 @@ pub fn why(repo: &Repo, path: &str, line: u32) -> Value {
     out["session"] = Value::from(session);
     // the whole linked range from git, not show's first page: a long output early in the
     // range must not hide the prompts and edits after it
-    let evs: Vec<Value> = repo.events(&Repo::ref_for(session)).into_iter().map(|(_, e)| e).filter(|e| covered(&spans, e)).collect();
+    // a scope that cannot be read shows nothing rather than everything
+    let seen = if all || carried { None } else { Some(seen(db, session).unwrap_or_default()) };
+    let visible = |e: &Value| seen.as_ref().is_none_or(|s| e["seq"].as_i64().is_some_and(|q| s.contains(&q)));
+    let evs: Vec<Value> =
+        repo.events(&Repo::ref_for(session)).into_iter().map(|(_, e)| e).filter(|e| covered(&spans, e) && visible(e)).collect();
     out["prompts"] = evs.iter().filter(|e| e["type"] == "prompt").map(|e| Value::from(clip(&e["data"]["prompt"], 500))).collect();
     out["edits"] = evs
         .iter()

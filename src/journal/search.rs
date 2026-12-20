@@ -29,7 +29,6 @@ const EMBED_BATCH: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct Hit {
-    pub rowid: i64,
     pub commit: String,
     pub session: String,
     pub seq: i64,
@@ -73,8 +72,8 @@ fn threads() -> usize {
 const HIT_SQL: &str = "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, c.start";
 
 fn hit_of(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
+    // column 0 is the event's rowid, read by the queries that select into this
     Ok(Hit {
-        rowid: r.get(0)?,
         commit: r.get(1)?,
         session: r.get(2)?,
         seq: r.get(3)?,
@@ -111,8 +110,11 @@ fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<Hit>> 
 pub fn ensure_vectors(db: &Connection, emb: &mut Embedder, stamp: &str) -> Result<()> {
     let old: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
     if old.as_deref() != Some(stamp) {
-        db.execute("DELETE FROM vectors", [])?;
-        db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding', ?1)", [stamp])?;
+        // together: a reader never sees the new stamp over the old model's vectors
+        let tx = db.unchecked_transaction()?;
+        tx.execute("DELETE FROM vectors", [])?;
+        tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding', ?1)", [stamp])?;
+        tx.commit()?;
     }
     let missing: Vec<(i64, String)> = {
         let mut st = db.prepare(
@@ -144,8 +146,10 @@ pub fn ensure_vectors(db: &Connection, emb: &mut Embedder, stamp: &str) -> Resul
     Ok(())
 }
 
-fn semantic(db: &Connection, q: &Query, emb: &mut Embedder, text: &str, n: usize) -> Result<Vec<Hit>> {
-    let query = emb.embed_query(text)?;
+/// The events whose chunks are nearest to `query`. Scoring and reading the winners happen in
+/// the caller's read transaction: a rebuild in between reuses event rowids, and the pair read
+/// back must be the pair that was scored.
+fn semantic(db: &Connection, q: &Query, query: &[f32], n: usize) -> Result<Vec<Hit>> {
     let (filters, args) = q.filters();
     // score every vector without reading event text; the text is read for the winners only
     let sql = format!(
@@ -156,7 +160,7 @@ fn semantic(db: &Connection, q: &Query, emb: &mut Embedder, text: &str, n: usize
     let mut scored: Vec<(f32, i64, i64, i64)> = st
         .query_map(params_from_iter(args), |r| {
             let vec: Vec<u8> = r.get(3)?;
-            Ok((dot_q(&query, &vec), r.get(0)?, r.get(1)?, r.get(2)?))
+            Ok((dot_q(query, &vec), r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.3.cmp(&a.3)));
@@ -196,21 +200,33 @@ pub fn search(db: &Connection, q: &str, limit: usize, emb: Option<(&mut Embedder
     let Some((emb, stamp)) = emb else {
         return lexical(db, &query, &fts, limit);
     };
-    let lex = lexical(db, &query, &fts, BUDGET)?;
+    // the model runs outside any transaction; both rankings then read one snapshot
     ensure_vectors(db, emb, stamp)?;
     let words = query.words.join(" ").replace('"', "");
-    let sem = semantic(db, &query, emb, &words, BUDGET)?;
-    let mut score: HashMap<i64, f32> = HashMap::new();
-    let mut by_id: HashMap<i64, Hit> = HashMap::new();
+    let qvec = emb.embed_query(&words)?;
+    db.execute_batch("BEGIN")?;
+    let read = || -> Result<(Vec<Hit>, Vec<Hit>)> {
+        let lex = lexical(db, &query, &fts, BUDGET)?;
+        // vectors of another model (a search with another one ran meanwhile) are not compared
+        let current: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
+        let sem = if current.as_deref() == Some(stamp) { semantic(db, &query, &qvec, BUDGET)? } else { vec![] };
+        Ok((lex, sem))
+    };
+    let got = read();
+    let _ = db.execute_batch(if got.is_ok() { "COMMIT" } else { "ROLLBACK" });
+    let (lex, sem) = got?;
+    // events are told apart by their journal commit, which a rebuild never gives another event
+    let mut score: HashMap<String, f32> = HashMap::new();
+    let mut by_id: HashMap<String, Hit> = HashMap::new();
     for (i, h) in lex.into_iter().enumerate() {
-        *score.entry(h.rowid).or_default() += (1.0 - W_SEM) / (RRF_K + i as f32 + 1.0);
-        by_id.insert(h.rowid, h);
+        *score.entry(h.commit.clone()).or_default() += (1.0 - W_SEM) / (RRF_K + i as f32 + 1.0);
+        by_id.insert(h.commit.clone(), h);
     }
     for (i, h) in sem.into_iter().enumerate() {
-        *score.entry(h.rowid).or_default() += W_SEM / (RRF_K + i as f32 + 1.0);
-        by_id.entry(h.rowid).or_insert(h);
+        *score.entry(h.commit.clone()).or_default() += W_SEM / (RRF_K + i as f32 + 1.0);
+        by_id.entry(h.commit.clone()).or_insert(h);
     }
-    let mut ids: Vec<i64> = score.keys().copied().collect();
+    let mut ids: Vec<String> = score.keys().cloned().collect();
     ids.sort_by(|a, b| score[b].partial_cmp(&score[a]).unwrap_or(std::cmp::Ordering::Equal).then(by_id[b].at.cmp(&by_id[a].at)));
     Ok(ids.into_iter().take(limit).filter_map(|id| by_id.remove(&id)).collect())
 }

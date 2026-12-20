@@ -52,6 +52,9 @@ fn patterns() -> &'static [Pat] {
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", Kind::Plain),
             // a key cut off before its end marker (`head id_rsa`): mask through the end of the text
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*", Kind::Plain),
+            // KYB's own access token (`kyb_` and 64 hex digits, as auth prints it), before any
+            // pattern that would mask only a part of it
+            p(r"(?i)\bkyb_[0-9a-f]{64}\b", Kind::Plain),
             // an HTTP Authorization header: the whole value whatever the scheme, Digest's
             // quoted parameters included; quoted (JSON) or to the end of the line, which may
             // be the next one
@@ -72,7 +75,12 @@ fn patterns() -> &'static [Pat] {
             // JSON inside a JSON string: {\"password\":\"hunter2\"}, its own escapes included
             p(&format!(r#"(?i)(?P<pre>^|[^a-z0-9_])\\"{KEY_NAME}\\"\s*:\s*\\"(?P<s>(?:\\\\\\"|\\[^"]|[^"\\])+)\\""#), Kind::Quoted),
             // a command-line option with its value after a space: `--password hunter2`
-            p(&format!(r#"(?i)(?:^|\s)--?{KEY_NAME}\s+(?P<s>"[^"\n]*"|'[^'\n]*'|[^\s"'\-][^\s"']*)"#), Kind::Assignment),
+            // (a double-quoted value with its escaped quotes, `"first\"rest"`, or cut off before
+            // its closing quote through the end of the line)
+            p(
+                &format!(r#"(?im)(?:^|\s)--?{KEY_NAME}\s+(?P<s>"(?:\\.|[^"\\\n])*"|"(?:\\.|[^"\\\n]|\\$)*$|'[^'\n]*'|'[^'\n]*$|[^\s"'\-][^\s"']*)"#),
+                Kind::Assignment,
+            ),
             // key = "value" masked whole, spaces and punctuation included
             p(&format!(r#"{k}"(?P<s>(?:\\.|[^"\\\n])+)""#), Kind::Quoted),
             p(&format!(r#"{k}'(?P<s>(?:\\.|[^'\\\n])+)'"#), Kind::Quoted),

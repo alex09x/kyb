@@ -21,28 +21,34 @@ use std::collections::BTreeSet;
 
 const LINK_WINDOW_S: i64 = 6 * 3600;
 
-/// The events of one session a commit is tied to: first and last event number, and the
-/// worktree they were made in ("" when unknown or several).
+/// The events of one session a commit is tied to: first and last event number, the worktree
+/// they were made in ("" when unknown or several) and their branch (None when unknown, as
+/// in links made before branches were recorded; "" for a detached HEAD).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Span {
     pub first: i64,
     pub last: i64,
     pub worktree: String,
+    pub branch: Option<String>,
 }
 
 impl Span {
-    /// From a note or a commit event's data: `events: [first, last]` and `worktree`.
+    /// From a note or a commit event's data: `events: [first, last]`, `worktree`, `branch`.
     pub(super) fn of(v: &Value) -> Option<Span> {
         Some(Span {
             first: v["events"][0].as_i64()?,
             last: v["events"][1].as_i64()?,
             worktree: v["worktree"].as_str().unwrap_or("").to_string(),
+            branch: v["branch"].as_str().map(String::from),
         })
     }
 
-    /// Whether event `seq`, made in `worktree`, is one of the span's.
-    pub(super) fn covers(&self, seq: i64, worktree: &str) -> bool {
-        seq >= self.first && seq <= self.last && (self.worktree.is_empty() || self.worktree == worktree)
+    /// Whether event `seq`, made in `worktree` on `branch`, is one of the span's.
+    pub(super) fn covers(&self, seq: i64, worktree: &str, branch: &str) -> bool {
+        seq >= self.first
+            && seq <= self.last
+            && (self.worktree.is_empty() || self.worktree == worktree)
+            && self.branch.as_deref().is_none_or(|b| b == branch)
     }
 
     /// Every span of a note entry or commit event: its `spans` list (a squash of one session's
@@ -54,10 +60,10 @@ impl Span {
         }
     }
 
-    /// Add `s`, widening the span of its worktree if there is one: spans of different
-    /// worktrees stay apart, so neither opens the events of the other's worktree in between.
+    /// Add `s`, widening the span of its worktree and branch if there is one: other spans
+    /// stay apart, so none opens the events of another line of work in between.
     pub(super) fn add_to(spans: &mut Vec<Span>, s: Span) {
-        match spans.iter_mut().find(|x| x.worktree == s.worktree) {
+        match spans.iter_mut().find(|x| x.worktree == s.worktree && x.branch == s.branch) {
             Some(x) => {
                 x.first = x.first.min(s.first);
                 x.last = x.last.max(s.last);
@@ -75,6 +81,9 @@ impl Span {
                 // the span's events were made there; events of the session in between from
                 // another worktree are not part of this commit
                 v["worktree"] = Value::from(s.worktree.as_str());
+            }
+            if let Some(b) = &s.branch {
+                v["branch"] = Value::from(b.as_str());
             }
             v
         };
@@ -166,22 +175,30 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         return recover(repo, &db, &head, &branch, &changed, &existing);
     }
     let since_at = chrono::Utc::now().timestamp() - LINK_WINDOW_S;
+    // evidence from this line of work only, this worktree on this branch: one session can
+    // work in several worktrees and switch branches, and an event elsewhere neither claims
+    // this commit nor becomes part of it
+    let worktree = repo.worktree_id();
     let candidates: Vec<String> = {
         let mut st = db.prepare(
-            "SELECT session FROM events WHERE worktree = ?1 AND type != 'commit' AND at >= ?2
+            "SELECT session FROM events WHERE worktree = ?1 AND COALESCE(branch, '') = ?3 AND type != 'commit' AND at >= ?2
              GROUP BY session ORDER BY MAX(at) DESC",
         )?;
-        let rows = st.query_map(params![repo.worktree_id(), since_at], |r| r.get(0))?;
+        let rows = st.query_map(params![worktree, since_at, branch], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     for session in candidates {
-        // the last commit this session made and is linked to, by its note (a failed note leaves
-        // no link); a merge mapped after a pull ties old work to a new commit and moves nothing
+        // the last commit this session made here and is linked to, by its note (a failed note
+        // leaves no link); a merge mapped after a pull ties old work to a new commit and moves
+        // nothing
         let mut since = 0;
         {
-            let mut st = db.prepare("SELECT seq, head FROM events WHERE session = ?1 AND type = 'commit' ORDER BY seq DESC")?;
+            let mut st = db.prepare(
+                "SELECT seq, head FROM events WHERE session = ?1 AND type = 'commit' AND worktree = ?2 AND COALESCE(branch, '') = ?3
+                 ORDER BY seq DESC",
+            )?;
             let rows: Vec<(i64, Option<String>)> =
-                st.query_map([&session], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+                st.query_map(params![session, worktree, branch], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             for (seq, h) in rows {
                 let note = h.map(|h| repo.read_note(&h)).unwrap_or_default();
                 if !note.is_empty() && !is_merge_note(&note) {
@@ -191,11 +208,11 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
             }
         }
         let rows: Vec<(i64, String, String, i64)> = {
-            // evidence from this checkout only: one session can work in several worktrees
             let mut st = db.prepare(
-                "SELECT seq, type, files, at FROM events WHERE session = ?1 AND seq > ?2 AND type != 'commit' AND worktree = ?3",
+                "SELECT seq, type, files, at FROM events
+                 WHERE session = ?1 AND seq > ?2 AND type != 'commit' AND worktree = ?3 AND COALESCE(branch, '') = ?4",
             )?;
-            let r = st.query_map(params![session, since, repo.worktree_id()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let r = st.query_map(params![session, since, worktree, branch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             r.collect::<rusqlite::Result<_>>()?
         };
         // the edit itself must be recent: an old unlinked edit does not claim a later commit
@@ -207,11 +224,14 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         let span = Span {
             first: rows.iter().map(|r| r.0).min().unwrap_or(0),
             last: rows.iter().map(|r| r.0).max().unwrap_or(0),
-            worktree: repo.worktree_id(),
+            worktree: worktree.clone(),
+            branch: Some(branch.clone()),
         };
         // the note first: if it fails, no commit event marks these events as linked
-        let note = json!({"kyb_journal": 1, "session": session, "events": [span.first, span.last], "worktree": span.worktree}).to_string();
-        repo.note(&head, &note, false)?;
+        let mut note = Span::json(std::slice::from_ref(&span));
+        note["kyb_journal"] = json!(1);
+        note["session"] = Value::from(session.as_str());
+        repo.note(&head, &note.to_string(), false)?;
         let ev = commit_event(repo, &session, &head, &branch, &changed, std::slice::from_ref(&span));
         return write(repo, &db, &session, ev).map(Some);
     }

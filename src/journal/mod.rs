@@ -33,6 +33,8 @@ mod tests;
 #[cfg(test)]
 mod tests_edges;
 #[cfg(test)]
+mod tests_review;
+#[cfg(test)]
 mod tests_scope;
 
 use anyhow::{anyhow, bail, Result};

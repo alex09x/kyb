@@ -269,9 +269,12 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
             quote(exe)
         )
     };
-    // (`merge --squash` runs post-merge with 1 and moves nothing: skipped)
-    for (name, guard, start) in
-        [("post-merge", "[ \"$1\" = 1 ] && exit 0\n", "HEAD@{1}"), ("post-rewrite", "[ \"$1\" = rebase ] || exit 0\n", "ORIG_HEAD")]
+    // (`merge --squash` runs post-merge with 1 and moves nothing: skipped. An amend copies the
+    // commit's note after post-commit ran, so post-rewrite links again: the copied note gets
+    // its commit event, and the amended commit is seen where it lands)
+    let rewrite =
+        format!("[ \"$1\" = amend ] && {{ {} journal link >/dev/null 2>&1; exit 0; }}\n[ \"$1\" = rebase ] || exit 0\n", quote(exe));
+    for (name, guard, start) in [("post-merge", "[ \"$1\" = 1 ] && exit 0\n", "HEAD@{1}"), ("post-rewrite", rewrite.as_str(), "ORIG_HEAD")]
     {
         let path = hooks.join(name);
         if path.exists() && !ours(&path) {
