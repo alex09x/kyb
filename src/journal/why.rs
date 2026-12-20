@@ -16,50 +16,9 @@ use super::git::Repo;
 use super::link::Span;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 /// Shorter lines (`}`, `return x;`) are too common to name one edit.
 const MIN_LINE_CHARS: usize = 12;
-
-/// What an edit wrote, from its recorded input: the new text of Claude, Qwen and Codex edit
-/// tools, never the text it replaced. An input cut at the limit is no longer JSON; then the
-/// whole input stands in.
-pub(super) fn written(input: &str) -> String {
-    let Ok(v) = serde_json::from_str::<Value>(input) else { return input.to_string() };
-    let mut out = String::new();
-    // an edit's new text minus the lines it only kept as context
-    // (lines compared whole, indentation included, and counted: a duplicated line or one that
-    // only moved in or out is new)
-    let mut added = |new: &str, old: &str| {
-        let mut kept: HashMap<&str, usize> = HashMap::new();
-        for l in old.lines() {
-            *kept.entry(l).or_default() += 1;
-        }
-        for l in new.lines() {
-            match kept.get_mut(l) {
-                Some(n) if *n > 0 => *n -= 1,
-                _ => {
-                    out.push_str(l);
-                    out.push('\n');
-                }
-            }
-        }
-    };
-    for e in std::iter::once(&v).chain(v["edits"].as_array().into_iter().flatten()) {
-        for (new, old) in [("new_string", "old_string"), ("new_str", "old_str"), ("content", ""), ("new_source", "")] {
-            if let Some(s) = e[new].as_str() {
-                added(s, e[old].as_str().unwrap_or(""));
-            }
-        }
-    }
-    // a Codex patch: the added lines
-    let patch = v["input"].as_str().or(v["patch"].as_str()).or(v.as_str()).unwrap_or("");
-    for l in patch.lines().filter_map(|l| l.strip_prefix('+')) {
-        out.push_str(l);
-        out.push('\n');
-    }
-    out
-}
 
 /// What `by_text` found: the session, the events to show, and whether they are shown
 /// although out of this checkout's view (the blamed commit carries their linked commit).
@@ -79,6 +38,12 @@ fn wrote_line(input: &str, path: &str, line: &str) -> bool {
             f == path || f.ends_with(&format!("/{path}")) || path.ends_with(&format!("/{f}"))
         })
     };
+    if serde_json::from_str::<Value>(input).is_err() && !input.trim_start().starts_with("*** Begin Patch") {
+        // an input cut at the limit is no JSON any more: its lines, still escaped, stand in
+        let Ok(escaped) = serde_json::to_string(line) else { return false };
+        let escaped = &escaped[1..escaped.len() - 1];
+        return input.split("\\n").flat_map(|s| s.split('"')).any(|l| l.trim() == escaped);
+    }
     super::carry::pieces(input).iter().filter(|p| about(&p.file)).any(|p| {
         p.added.iter().map(String::as_str).chain(p.whole.as_deref().map(str::lines).into_iter().flatten()).any(|l| l.trim() == line)
     })

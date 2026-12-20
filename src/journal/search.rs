@@ -26,6 +26,9 @@ const BUDGET: usize = 24;
 const RRF_K: f32 = 5.0;
 const W_SEM: f32 = 0.8;
 /// The weight of a match by its age: 1 now, 0.85 at a month, never under 0.70.
+/// Hits with their relevance, higher is better.
+type Scored = Vec<(Hit, f32)>;
+
 const AGE_FLOOR: f32 = 0.70;
 const AGE_HALF_LIFE_DAYS: f32 = 30.0;
 
@@ -152,7 +155,7 @@ pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vect
     };
     let budget = BUDGET.max(limit);
     db.execute_batch("BEGIN")?;
-    let read = || -> Result<(Vec<(Hit, f32)>, Vec<Hit>)> {
+    let read = || -> Result<(Scored, Vec<Hit>)> {
         let lex = lexical(db, &query, &fts, budget)?;
         // vectors of another model (a search with another one ran meanwhile) are not compared
         let current: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
