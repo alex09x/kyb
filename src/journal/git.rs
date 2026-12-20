@@ -73,7 +73,9 @@ fn isolated_git() -> Command {
 
 impl Repo {
     pub fn find(cwd: &Path) -> Result<Repo> {
-        let out = Command::new("git")
+        // `cwd` alone picks the repository: an inherited GIT_DIR or GIT_WORK_TREE (a hook of
+        // another checkout) never does
+        let out = isolated_git()
             .args(["rev-parse", "--show-toplevel", "--git-common-dir"])
             .current_dir(cwd)
             .stderr(Stdio::null())
@@ -92,7 +94,9 @@ impl Repo {
     }
 
     pub(super) fn run(&self, args: &[&str], envs: &[(&str, String)], input: Option<&[u8]>) -> Result<(bool, String, String)> {
-        let mut cmd = Command::new("git");
+        // the checkout found by `find`, never one an inherited location names; the journal's
+        // own commands set GIT_DIR again below
+        let mut cmd = isolated_git();
         cmd.args(args)
             .current_dir(&self.top)
             .env("GIT_AUTHOR_NAME", AUTHOR)
@@ -102,13 +106,6 @@ impl Repo {
             .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if envs.iter().any(|(k, _)| *k == "GIT_DIR") {
-            // an inherited location (a hook runs with some of these set) must never send the
-            // journal's refs or objects into the project's repository
-            for k in INHERITED_LOCATION {
-                cmd.env_remove(k);
-            }
-        }
         for (k, v) in envs {
             cmd.env(k, v);
         }

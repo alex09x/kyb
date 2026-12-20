@@ -27,7 +27,13 @@ use std::collections::HashSet;
 
 const DATE_SLACK_S: i64 = 30 * 86400;
 
-/// The branch the project's work is merged into: origin's HEAD, else main or master.
+/// What stands for the main branch when a project has none known: no branch name can hold
+/// a `:`, so it matches no recorded branch, and a detached HEAD (recorded as "") is never
+/// taken for the main line.
+const NO_MAIN: &str = ":none";
+
+/// The branch the project's work is merged into: origin's HEAD, else main or master, else
+/// `NO_MAIN` (a `develop` or `trunk` with no origin: nothing is inherited from a main line).
 pub fn default_branch(repo: &Repo) -> String {
     let remote = repo.git(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]);
     if let Some((_, b)) = remote.trim().split_once('/') {
@@ -38,7 +44,24 @@ pub fn default_branch(repo: &Repo) -> String {
             return b.to_string();
         }
     }
-    String::new()
+    NO_MAIN.to_string()
+}
+
+/// When the current branch was created off another one (`switch -c`, `checkout -b`,
+/// `worktree add -b`) and at which commit, by its reflog: a branch whose oldest entry says
+/// otherwise (a first commit, a clone, a rename) or one without a reflog is never taken as new.
+/// The branch's real ref: the journal's branch is an id of it.
+pub(super) fn born(repo: &Repo) -> Option<(i64, String)> {
+    let real = repo.git(&["symbolic-ref", "-q", "HEAD"]).trim().to_string();
+    if real.is_empty() {
+        return None;
+    }
+    let log = repo.git(&["reflog", "show", "--date=unix", "--format=%gd %H %gs", &real]);
+    // refs/heads/feat@{1766000000} <sha> branch: Created from HEAD
+    let mut parts = log.lines().last()?.trim().splitn(3, ' ');
+    let (at, sha, how) = (parts.next()?, parts.next()?, parts.next()?);
+    how.starts_with("branch: Created from").then_some(())?;
+    Some((at.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()?, sha.to_string()))
 }
 
 /// The commits among `shas` that `head`'s history holds. The walk goes back only to a month
@@ -57,11 +80,13 @@ pub fn reachable(repo: &Repo, head: &str, shas: &[String]) -> HashSet<String> {
     let dates = repo.git_input(&["log", "--no-walk", "--stdin", "--format=%ct"], &(existing.join("\n") + "\n"));
     let Some(oldest) = dates.lines().filter_map(|l| l.trim().parse::<i64>().ok()).min() else { return HashSet::new() };
     let wanted: HashSet<&str> = existing.into_iter().collect();
-    repo.git(&["rev-list", &format!("--since={}", oldest - DATE_SLACK_S), head])
-        .lines()
-        .filter(|c| wanted.contains(c))
-        .map(String::from)
-        .collect()
+    // `--since-as-filter` walks past an old commit to newer ones behind it (a skewed clock);
+    // plain `--since` stops there, and is only the fallback for a git older than 2.37
+    let since = oldest - DATE_SLACK_S;
+    let list = repo
+        .git_checked(&["rev-list", &format!("--since-as-filter={since}"), head])
+        .unwrap_or_else(|_| repo.git(&["rev-list", &format!("--since={since}"), head]));
+    list.lines().filter(|c| wanted.contains(c)).map(String::from).collect()
 }
 
 /// Fill this connection's scope tables for the current checkout. A branch with no commit yet
@@ -71,7 +96,10 @@ pub fn prepare(repo: &Repo, db: &Connection) -> Result<()> {
     db.execute_batch("DELETE FROM temp.journal_scope; DELETE FROM temp.journal_merged; DELETE FROM temp.journal_reach;")?;
     let (head, branch) = repo.head();
     // compared with recorded branches, which are kept by their id (`Repo::head`)
-    let main = super::redact::ident(&default_branch(repo));
+    let main = match default_branch(repo) {
+        b if b == NO_MAIN => b,
+        b => super::redact::ident(&b),
+    };
     let worktree = repo.worktree_id();
     let candidates: Vec<String> = if head.is_empty() {
         vec![]
@@ -85,7 +113,13 @@ pub fn prepare(repo: &Repo, db: &Connection) -> Result<()> {
     };
     let reach = reachable(repo, &head, &candidates);
     let tx = db.unchecked_transaction()?;
-    tx.execute("INSERT INTO temp.journal_scope(worktree, branch, main) VALUES (?1, ?2, ?3)", params![worktree, branch, main])?;
+    // main-line work at the commit this branch started from, but made after it started, is
+    // main's later work, not this branch's inheritance
+    let (born_at, fork) = born(repo).map_or((None, None), |(at, sha)| (Some(at), Some(sha)));
+    tx.execute(
+        "INSERT INTO temp.journal_scope(worktree, branch, main, fork, born) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![worktree, branch, main, fork, born_at],
+    )?;
     for sha in &reach {
         tx.execute("INSERT OR IGNORE INTO temp.journal_reach(sha) VALUES (?1)", [sha])?;
     }

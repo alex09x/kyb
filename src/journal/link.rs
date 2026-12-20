@@ -231,17 +231,7 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     // this commit nor becomes part of it. A detached HEAD is no line of work: only its parent.
     let worktree = repo.worktree_id();
     let parent = repo.git(&["rev-parse", "--verify", "-q", &format!("{head}^")]).trim().to_string();
-    // when this branch was created off another one (`switch -c`, `checkout -b`), by its
-    // reflog; a first commit's branch or one without a reflog is never taken as new
-    // (the branch's real ref: `branch` is the journal's id of it)
-    let real = repo.git(&["symbolic-ref", "-q", "HEAD"]).trim().to_string();
-    let born: Option<i64> =
-        (!real.is_empty()).then(|| repo.git(&["reflog", "show", "--date=unix", "--format=%gd %gs", &real])).and_then(|l| {
-            // refs/heads/feat@{1766000000} branch: Created from HEAD
-            let (at, how) = l.lines().last()?.trim().split_once(' ')?;
-            how.starts_with("branch: Created from").then_some(())?;
-            at.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()
-        });
+    let born: Option<i64> = super::scope::born(repo).map(|(at, _)| at);
     const OURS: &str = "worktree = ?1 AND type != 'commit' AND ((COALESCE(branch, '') = ?2 AND ?2 != '') OR (?3 != '' AND head = ?3))";
     let candidates: Vec<String> = {
         let mut st = db.prepare(&format!("SELECT session FROM events WHERE {OURS} AND at >= ?4 GROUP BY session ORDER BY MAX(at) DESC"))?;

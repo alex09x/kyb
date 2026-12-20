@@ -39,7 +39,8 @@ pub const SCOPE_SQL: &str = "(NOT EXISTS (SELECT 1 FROM temp.journal_scope)
              AND (m.worktree = '' OR COALESCE(e.worktree, '') = m.worktree)
              AND (m.branch IS NULL OR COALESCE(e.branch, '') = m.branch))
   OR (e.type = 'commit' AND e.head IN (SELECT sha FROM temp.journal_reach))
-  OR (COALESCE(e.branch, '') = (SELECT main FROM temp.journal_scope) AND e.head IN (SELECT sha FROM temp.journal_reach)))";
+  OR (COALESCE(e.branch, '') = (SELECT main FROM temp.journal_scope) AND e.head IN (SELECT sha FROM temp.journal_reach)
+      AND NOT COALESCE((SELECT e.head = fork AND e.at > born FROM temp.journal_scope), 0)))";
 
 /// The table a read of one session's events goes to: what this checkout sees, or with
 /// `scope:all` every event.

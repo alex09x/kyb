@@ -288,3 +288,27 @@ fn a_session_working_in_two_worktrees_shows_only_the_merged_worktrees_events() {
     assert_eq!(seen(&t.dir, "lanterns"), set(&["s"]));
     assert!(seen(&t.dir, "orchids").is_empty(), "b's event between a's is not a's");
 }
+
+#[test]
+fn a_detached_sibling_is_not_the_main_line_when_the_project_has_no_main() {
+    let t = setup();
+    git(&t.dir, &["branch", "-m", "trunk"]);
+    let d = t.tmp.path().join("d");
+    git(&t.dir, &["worktree", "add", "-q", "--detach", d.to_str().unwrap()]);
+    prompt(&d, "sd", "sd lanterns detached idea");
+    prompt(&t.dir, "st", "st lanterns on trunk");
+    assert_eq!(seen(&t.dir, "lanterns"), set(&["st"]), "trunk never sees a detached sibling's work");
+    assert!(seen(&d, "lanterns").contains("sd"));
+}
+
+#[test]
+fn main_work_after_a_fork_stays_out_even_before_main_commits_again() {
+    let t = setup();
+    prompt(&t.dir, "m1", "m1 lanterns before the fork");
+    let a = t.tmp.path().join("a");
+    git(&t.dir, &["worktree", "add", "-q", "-b", "feat-a", a.to_str().unwrap()]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    prompt(&t.dir, "m2", "m2 lanterns after the fork, same main commit");
+    assert_eq!(seen(&a, "lanterns"), set(&["m1"]), "the fork inherits main up to its start only");
+    assert!(seen(&t.dir, "lanterns").contains("m2"));
+}
