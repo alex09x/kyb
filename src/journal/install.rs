@@ -221,13 +221,10 @@ pub(super) fn bounded(mut cmd: std::process::Command, limit: std::time::Duration
             break s;
         }
         if std::time::Instant::now() >= until {
-            // the group by the system's own kill: at its usual paths first (PATH may be anything
-            // here), then whichever PATH finds
+            // SAFETY: killpg only sends a signal; the group is the child's own (process_group(0)
+            // above), so its id is the child's pid and nothing outside it is signalled
             #[cfg(unix)]
-            let group = ["/bin/kill", "/usr/bin/kill", "kill"].iter().any(|k| {
-                let r = std::process::Command::new(k).args(["-s", "KILL", "--", &format!("-{}", child.id())]).status();
-                r.is_ok_and(|s| s.success())
-            });
+            let group = unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) } == 0;
             #[cfg(not(unix))]
             let group = false;
             let _ = child.kill();
