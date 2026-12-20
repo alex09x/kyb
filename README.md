@@ -284,7 +284,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.3 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.4 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
@@ -386,12 +386,12 @@ kyb confident outcome <id> --result reverted --ref "PR #61"   # later, by anyone
 
 ## The agent skill
 
-`bash skills/install.sh` installs, for **every agent found on the machine**:
-
-- the CLI and the MCP bridge (one copy of each on PATH),
-- the manual `SKILL.md`,
-- a **pointer section in each agent's always-loaded global instructions** — a skill an agent
-  never opens is a skill it never uses.
+`bash skills/install.sh` installs the CLI and hook helpers on PATH. It copies
+[the skill](skills/kyb/SKILL.md) and its [reference guides](skills/kyb/references)
+to each detected client in this table. A short section in the global instructions
+points agents to the skill. The skill lists the tools and their required arguments.
+Agents can open individual guides offline for examples and troubleshooting.
+The [journal hooks](#journal-hooks-and-history) are a separate, per-project setup.
 
 | Agent | Skill path | Pointer |
 |---|---|---|
@@ -415,7 +415,15 @@ npx skills add alex09x/kyb
 
 ## MCP
 
-The server speaks MCP itself, at `POST /mcp`. Nothing is installed on the client:
+For **local sessions**, configure a stdio client to launch `kyb journal mcp` with
+the repository as its working directory. It exposes five reads. Start with
+`journal_recent` or `journal_search`, inspect a range with `journal_show`, trace a
+line with `journal_why` or summarize a session with `journal_digest`.
+
+For **shared knowledge**, register the server's HTTP endpoint with your client.
+Use `kyb_brief` for a workspace overview, `kyb_query` for an English search and
+`kyb_get` to read the full entry. The [tool map](skills/kyb/SKILL.md#shared-mcp-tools)
+lists all 23 shared tools, with arguments and examples.
 
 ```sh
 claude mcp add --transport http kyb http://<host>:9310/mcp   # Claude Code
@@ -428,16 +436,15 @@ qwen mcp add -t http kyb http://<host>:9310/mcp             # Qwen Code
 Cursor, Windsurf, VS Code and any other client that speaks MCP over HTTP take the same URL in
 their own configuration file, in that client's schema (VS Code, for instance, lists it under
 `servers` with `type: http`). That is the whole setup on the server side; attribution of writes
-made over MCP depends on what the client sends - see [Attribution](#attribution-which-agent-wrote-what). The tool list comes from the server, so upgrading the server is how
-every connected agent gets new tools — there is no client to update, and no version of a
-client that can disagree with the server about what exists.
+made over MCP depends on what the client sends. See [Attribution](#attribution-which-agent-wrote-what).
+Refresh the tool list or reconnect after a server upgrade.
 
 A tool call is replayed through the same router that serves the public API, so there is one
 implementation of what `POST /knowledge` means, the audit log records MCP-driven writes like
 any other write, and a route that changes changes here with it.
 
 It is stateless: no sessions, no server-initiated stream, `GET` and `DELETE` answer `405` and
-say so. Batches work. `?readonly=1` on the URL drops the six writing tools for that
+say so. Batches work. `?readonly=1` on the URL leaves 13 reads and drops ten write tools for that
 registration — a guard rail for an agent, not a security boundary, since nothing stops a
 caller from omitting it. The boundary is the token: `/mcp` passes the caller's
 `Authorization` header to every tool call it replays, so a tool can do exactly what the same
@@ -446,9 +453,8 @@ token can do over REST.
 `rm` and `reindex` are not exposed over MCP at all: retracting an entry and rebuilding the
 index should not be something an agent reaches for mid-thought.
 
-**This adds no reach that the API did not already have.** `POST /knowledge` and
-`DELETE /knowledge/{key}` already answer unauthenticated on this port; `/mcp` is exactly as
-open as they are and no more. Bind accordingly — see the note in `src/config.rs`.
+When authentication is off, anyone who can reach the shared endpoint can call its
+write tools. Configure [access controls](#access-tokens-and-roles) before exposing it.
 
 ### It does not replace the CLI
 
@@ -584,6 +590,10 @@ from `src/web/css` and `src/web/js` at compile time and driven end to end by a b
 | `GET` | `/knowledge/{key}/diff` | `?from=<sha>&to=<sha>` — unified git diff between two revisions |
 | `GET` | `/knowledge/{key}/related` | what the entry refers to and what refers to it, each with how (`knowledge`, `parent_task`, `link`) |
 | `GET` | `/places` | services and hosts named by incidents, with open and total counts |
+| `GET`, `POST` | `/lessons/drafts` | list proposals by workspace or submit an evidence-backed draft |
+| `GET` | `/lessons/drafts/{key}` | fetch one proposal and the SHA needed for an update |
+| `POST` | `/lessons/drafts/{key}/promote`, `/lessons/drafts/{key}/reject` | promote with owner approval and admin access, or record why the proposal was rejected |
+| `GET`, `POST` | `/context/feedback` | list workspace feedback or record an outcome for a specific source revision |
 | `GET` | `/impact` | `?service=<name>` or `?host=<name>` — incidents on it, the notes they cite, the open tasks pointing at them |
 | `POST` | `/knowledge` | upsert by key. Body: `{key, title, body, tags?, refs?}` → `{key, sha, changed, action}`. Identical content = `changed:false`, no commit |
 | `GET` | `/knowledge/{key}` | the entry (kind-specific fields included); archived incidents/tasks come back with `archived:true`; `?at=<sha>` returns a version from history |

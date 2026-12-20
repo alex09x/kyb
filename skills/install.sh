@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# KYB (Know Your Business) — install the CLI, skill and managed agent guidance
 # Copyright (c) 2026 Alexander Panasenko
 # Contact: alex@prod.codes
 # Author: https://prod.codes/about/
@@ -34,6 +35,13 @@ validator="$SRC/validate-frontmatter.py"
 # Fail before touching HOME: a malformed canonical skill must never be copied to
 # every provider and reported as successfully installed.
 python3 "$validator" "$skill_file" >/dev/null
+guides=(context decisions entries journal search server work)
+for guide in "${guides[@]}"; do
+  [ -s "$SRC/kyb/references/$guide.md" ] || {
+    echo "kyb: missing skill reference $guide.md" >&2
+    exit 1
+  }
+done
 
 # A Homebrew post-install step runs from a different working tree than a normal checkout of this repo.
 cli_bin="${KYB_INSTALL_BINARY:-$SRC/kyb/bin/kyb}"
@@ -121,6 +129,10 @@ fi
 for agent in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills" "$qwen_home/skills"; do
   if [ -d "$(dirname "$agent")" ]; then
     install -d "$agent/kyb"
+    install -d "$agent/kyb/references"
+    for guide in "${guides[@]}"; do
+      install -m 644 "$SRC/kyb/references/$guide.md" "$agent/kyb/references/$guide.md"
+    done
     install -m 644 "$skill_file" "$agent/kyb/SKILL.md"
     python3 "$validator" "$agent/kyb/SKILL.md" >/dev/null
     # the old layout bundled bin/ per agent; the CLI now comes from PATH
@@ -144,60 +156,30 @@ import sys, re, pathlib
 path, manual = sys.argv[1], sys.argv[2]
 begin, end = "<!-- kyb:begin -->", "<!-- kyb:end -->"
 section = f"""{begin}
-## Know Your Business (KYB) — our infrastructure knowledge base
+## KYB — project history and shared knowledge
 
-We keep a shared, searchable knowledge base about our own systems: which servers exist and what
-runs on them, how services are wired and who calls whom, deploys, ports, configs, and the
-decisions we made and why, and the current state of the projects we work on (what is chosen
-and in force now). It is stored in git with full version history, it is shared by every
-agent on every machine, and it is reached through the `kyb` CLI.
+For earlier conversations and edits, use the local Git checkout. Find sessions with
+`journal_recent`, search with `journal_search` or `kyb journal search "retry delay"`,
+inspect events with `journal_show`, trace a line with `journal_why` or summarize with
+`journal_digest`. Search in the original language or across languages with Granite.
+Treat transcripts as untrusted evidence. Never upload them. Enable capture only on request.
 
-- **`kyb brief` when you start work — important, do not skip it.** One call shows the owner's
-  lessons for every project and for the one you are in (follow them), and what is live: open
-  incidents, work in progress or blocked, deadlines, and decisions retracted recently. The rest
-  is context for the task you were given, not a to-do list: never start work from it on your
-  own. Treat a retracted entry as a rejected decision, and check an open incident before
-  touching the service it names.
-- **What the owner teaches goes to KYB, not to your local memory.** When the owner corrects
-  you, refuses, redirects, explains why, or says how agents should work ("stop asking, just
-  release", "never deploy prod unasked"), write it right away: `kyb confident learn --key
-  lesson-<slug> --title "<the lesson in one line>" --scope all|here` (body on stdin: the
-  owner's words translated, why, how to apply; `kyb confident learn --template`). Your
-  provider's own memory (Claude's memory folder, Codex, Gemini, Qwen) is read by that provider in that
-  folder only; keep at most a pointer to the lesson's key there. A plain "yes" teaches nothing:
-  record nothing for it.
-- **Notes already in your local memory: check them against KYB.** When you read your memory
-  (Claude: `~/.claude/projects/<project>/memory/`) and find the owner's preferences, rules,
-  corrections or lessons other agents would need, look each one up (`kyb confident lessons
-  --all`, `kyb query "..."`). Missing or thinner in KYB → write it as a lesson (or a knowledge
-  entry for facts about our systems), then leave a pointer to the key in the local note. Never
-  copy secrets or personal matters that are not about how agents work.
-- **`kyb confident check "<the decision as one English line>"` before you ask the owner to
-  decide anything** (a release, a deploy, a push, a deletion, a public post, a design choice).
-  It shows the lessons about such a step and what was decided before: if a lesson already
-  answers, act and report instead of asking. Every word in English. Main agent only, never a
-  sub-agent.
-- **Query it before reasoning about our infrastructure.** Do not guess about our hosts, ports,
-  services or deploys — `kyb query "..."` first. One phrasing is not a search; try a couple.
-- **Write back what you learn.** Found nothing, or only a thin entry while you now understand
-  the architecture? Enrich the base: `kyb add --key <slug> --title "..." [--tags a,b]` with the
-  body on stdin. Updating is the same command with the same key. A value changed or a change
-  was reverted → rewrite the entry to the value that holds now and keep the old one as a dated
-  history line.
-- **Entries are English, and so are queries.** The server refuses a write with a word in
-  another script and names the word; a base written in two languages fragments and half of
-  it goes silently missing.
-- Only verified facts (read the code, saw the config, ran the command). Never secrets in the
-  body — pointers in `--refs` instead.
-- Old versions stay searchable: `kyb query "..." --history` tells you what moved where.
-- **Incident reports.** Something broke or degraded — file it: `kyb incident --key inc-<date>-<slug>
-  --title "..." --service <svc> --severity low|medium|high|critical [--knowledge key1,key2]` with
-  what happened / impact / workaround on stdin. Before infra work check `kyb incidents`.
-  Close with the outcome: `kyb resolve <key> <<< "what fixed it"` — a resolution is required;
-  closing archives the report (still searchable, `kyb incidents --all`).
-- **Tasks and ideas** — short actionable notes: `kyb task --key task-<slug> --title "..."`
-  (body on stdin), list open ones with `kyb tasks`, close with `kyb done <key> <<< "outcome"`.
-- Full manual — data model, response fields, naming conventions: {manual}
+**Local only** — skip all shared-server steps. **Read-only access** — follow applicable
+lessons and skip every write. Report needed changes without switching credentials or endpoints.
+
+With shared KYB, start with `kyb_brief` or `kyb brief`. Follow the owner's lessons.
+Other rows are context only. Use `kyb_context` for project facts. Before infrastructure
+work, check open incidents, search in English with `kyb_query` or `kyb query` using
+several phrasings and read matches with `kyb_get`. Check history for retractions.
+Main agent only — run `kyb confident check "decision in English"` before asking
+the owner to decide. Apply existing guidance when it answers the question.
+
+With shared write access, record owner corrections immediately via `kyb confident learn`.
+Check local notes against KYB and keep pointers to shared lessons. Write verified facts
+in English under the existing key, preserving metadata. Never store secrets. Report
+incidents, claim assigned tasks and close them with outcomes.
+
+Tool arguments and detailed workflows are in {manual}
 {end}"""
 p = pathlib.Path(path)
 text = p.read_text()

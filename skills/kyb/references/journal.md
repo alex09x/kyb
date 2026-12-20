@@ -1,0 +1,38 @@
+# Local journal setup and recovery
+
+Use [local reads](../SKILL.md#local-project-history) to answer questions. Only set
+up capture when requested. Inspect imported sessions locally and keep them private.
+
+## Capture and import
+
+- In a trusted checkout, `kyb journal install` detects supported clients and installs
+  Git and project hooks. To select one, use e.g. `kyb journal install --agent codex`.
+  Supported names are `claude`, `codex`, `qwen`, `antigravity`, `pi`, `muse`, `opencode`,
+  `cursor` and `copilot`. Selecting hook targets does not limit transcript import.
+  Leave existing hooks in place when installation reports a conflict. Read the client's
+  trust prompts. Installation attempts to register local MCP for Claude Code. Other
+  clients may need a stdio entry that runs `kyb journal mcp` in this repository.
+- `kyb journal clients` retries client setup. `kyb journal history` imports available
+  Claude Code and Codex transcripts again. `kyb journal import` writes JSON lines
+  from stdin. These commands have side effects. None is a read-only MCP tool.
+
+## Search and recovery
+
+- Filter by `file:`, `agent:`, `type:`, `session:` or `after:`. Only expand to
+  other branches when the request covers them. Use `scope:all` inside the search
+  query or `all: true` on the show, why and digest tools.
+- `kyb journal search --events --limit 10 "retry agent:codex"` returns event snippets.
+  The default turn view returns up to five turns, or up to eight if requested.
+  A search result includes `session`, `turn_events` and excerpts. For example, given
+  `turn_events: [10, 18]`, call `journal_show` with the same `session`, `start: 10`
+  and `end: 18`. Bounds are inclusive. If `journal_why` or `journal_digest` returns
+  an `error` field, report that limitation instead of inventing a reason.
+  `after:7d` uses a rolling window. `after:2026-01-01` starts at midnight UTC.
+  In `show`, `clipped` means data was shortened. A partial answer is not a complete
+  transcript. Check timestamps and branches when two runs disagree.
+- A new checkout can be empty while history imports. During a model switch or
+  index rebuild, semantic results can be incomplete. Try literal identifiers too.
+  The journal stores events in Git and indexes them in SQLite. `kyb journal rebuild`
+  rebuilds the local index. `kyb journal gc` packs the store and removes vectors for
+  old events (90 days by default). These maintenance commands modify local state.
+  Do not use shared `kyb reindex` to repair a local checkout.
