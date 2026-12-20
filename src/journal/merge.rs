@@ -208,8 +208,15 @@ struct Linked {
 
 /// Linked commits (commit events) whose subject is `subject`.
 fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<Linked> {
-    // stored the way the journal stores every text: English only
-    let subject = &super::language::clean(subject).0;
+    // stored the way `link::commit_event` stores it (masked, English only), and that form can
+    // be lossy: the commit a candidate names must carry the very same subject in git
+    let original = subject;
+    let mut stored = Value::from(subject);
+    if super::redact::enabled() {
+        super::redact::redact_value(&mut stored);
+    }
+    super::language::clean_value(&mut stored);
+    let subject = stored.as_str().unwrap_or_default();
     let Ok(mut st) = db.prepare("SELECT commit_sha, head, files FROM events WHERE type = 'commit' AND instr(text, ?1) > 0") else {
         return vec![];
     };
@@ -219,6 +226,10 @@ fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<Linke
         .filter_map(|(sha, head, files)| {
             let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
             if ev["data"]["summary"].as_str() != Some(subject) {
+                return None;
+            }
+            let theirs = repo.git(&["log", "-1", "--format=%s", &head]);
+            if !theirs.is_empty() && theirs.trim() != original {
                 return None;
             }
             Some(Linked { files: index::files_of(&files).into_iter().collect(), head })
@@ -309,6 +320,8 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
     if from.is_empty() {
         bail!("no range: give FROM (the commit before the pull, ORIG_HEAD)");
     }
+    // the journal keeps a branch by its id, as `Repo::head` gives it
+    let branch = &super::language::id(branch);
     let range = format!("{from}..{to}");
     // every commit of the range, parents first: the run is in the background, and a part
     // left over would never be tied

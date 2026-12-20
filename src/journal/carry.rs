@@ -119,29 +119,50 @@ fn telling(l: &str) -> bool {
     telling_or_blank(l) && l.chars().any(char::is_alphanumeric)
 }
 
+/// A path with `.` and `..` resolved and no leading `./`, so `./foo.rs` is `foo.rs`.
+fn normal(p: &str) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for c in std::path::Path::new(p).components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// Whether a path a tool named is the repository file `rel`: an absolute path under the
 /// checkout, or a relative one, exactly (`src/foo` is never `foo`).
 fn same_file(repo: &Repo, named: &str, rel: &str) -> bool {
-    let p = std::path::Path::new(named);
+    let p = normal(named);
     if !p.is_absolute() {
-        return named == rel;
+        return p == std::path::Path::new(rel);
     }
     let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
-    p == repo.top.join(rel) || p == top.join(rel)
+    p == normal(&repo.top.join(rel).to_string_lossy()) || p == top.join(rel)
 }
 
 type Lines = HashMap<String, usize>;
 
-/// The lines `head` adds and removes in `f`, each as often as it does.
+/// The lines `head` adds and removes in `f` against its first parent (a root commit against
+/// nothing), each as often as it does.
 fn diff_of(repo: &Repo, head: &str, f: &str) -> (Lines, Lines) {
     let d = repo.git(&[
-        "diff",
+        "diff-tree",
+        "-p",
+        "--root",
+        "-m",
+        "--first-parent",
+        "--no-commit-id",
         "--no-ext-diff",
         "--no-color",
         "--text",
         "--no-textconv",
         "-U0",
-        &format!("{head}^"),
         head,
         "--",
         &format!(":(literal){f}"),
@@ -167,16 +188,6 @@ fn within(want: &[&String], have: &Lines) -> bool {
     need.iter().all(|(l, n)| have.get(*l).is_some_and(|h| h >= n))
 }
 
-/// Whether any of `pieces` says something that can be checked: a deletion, a whole content
-/// that is not masked, or a telling line.
-pub(super) fn telling_any(pieces: &[Piece]) -> bool {
-    pieces.iter().any(|p| {
-        p.deleted
-            || p.whole.as_ref().is_some_and(|w| w.lines().all(telling_or_blank))
-            || p.added.iter().chain(&p.removed).any(|l| telling(l))
-    })
-}
-
 /// The repository files a piece is about, among the ones the commit changed: those the edit
 /// was recorded for (`own`, resolved from where the agent worked); a patch's path picks
 /// among them, exactly, or as a path relative to a subdirectory.
@@ -187,46 +198,60 @@ fn targets<'a>(repo: &Repo, p: &Piece, own: &BTreeSet<String>, changed: &'a BTre
     if !exact.is_empty() || std::path::Path::new(n).is_absolute() {
         return exact;
     }
+    let n = normal(n).to_string_lossy().to_string();
     mine.into_iter().filter(|f| f.ends_with(&format!("/{n}"))).collect()
 }
 
-/// Whether commit `head` makes the change one of `pieces` describes, in the file it names:
-/// a Write's content is the file's content; an edit's every telling added line is among the
-/// lines the commit adds there (its removed lines, for an edit that only removed); a deleted
-/// file is gone.
-pub(super) fn kept(repo: &Repo, head: &str, pieces: &[Piece], own: &BTreeSet<String>, changed: &BTreeSet<String>) -> bool {
+/// What one piece says about `head` in file `f`: Some(true) carried, Some(false)
+/// contradicted, None nothing checkable (masked, filtered, or no line with a letter or digit).
+/// A Write: its telling lines are in the file as committed (a hand may have changed others
+/// since) and the commit adds at least one. An edit: its telling added lines are among the
+/// commit's added lines there, else its telling removed lines among the removed ones. A
+/// deleted file is gone.
+fn piece_verdict(repo: &Repo, head: &str, p: &Piece, f: &str, diffs: &mut HashMap<String, (Lines, Lines)>) -> Option<bool> {
+    let at_head = repo.git_checked(&["cat-file", "-p", &format!("{head}:{f}")]);
+    if p.deleted {
+        return Some(at_head.is_err());
+    }
+    let (plus, minus) = diffs.entry(f.to_string()).or_insert_with(|| diff_of(repo, head, f));
+    if let Some(w) = &p.whole {
+        let wrote: Vec<&str> = w.lines().filter(|l| telling(l)).collect();
+        if wrote.is_empty() {
+            return None;
+        }
+        let Ok(text) = at_head else { return Some(false) };
+        let mut has = Lines::new();
+        for l in text.lines() {
+            *has.entry(l.trim_end_matches('\r').to_string()).or_default() += 1;
+        }
+        let wrote: Vec<String> = wrote.into_iter().map(String::from).collect();
+        let refs: Vec<&String> = wrote.iter().collect();
+        return Some(within(&refs, &has) && wrote.iter().any(|l| plus.contains_key(l.trim_end_matches('\r'))));
+    }
+    let added: Vec<&String> = p.added.iter().filter(|l| telling(l)).collect();
+    if !added.is_empty() {
+        return Some(within(&added, plus));
+    }
+    let removed: Vec<&String> = p.removed.iter().filter(|l| telling(l)).collect();
+    (!removed.is_empty()).then(|| within(&removed, minus))
+}
+
+/// Whether commit `head` carries an edit made of `pieces`, judged only by the pieces about
+/// the files in `changed`: Some(true) when one of them is carried, Some(false) when the
+/// checkable ones all are contradicted, None when none of them can be checked.
+pub(super) fn verdict(repo: &Repo, head: &str, pieces: &[Piece], own: &BTreeSet<String>, changed: &BTreeSet<String>) -> Option<bool> {
     let mut diffs: HashMap<String, (Lines, Lines)> = HashMap::new();
-    pieces.iter().any(|p| {
-        targets(repo, p, own, changed).into_iter().any(|f| {
-            let at_head = repo.git_checked(&["cat-file", "-p", &format!("{head}:{f}")]);
-            if p.deleted {
-                return at_head.is_err();
+    let mut seen = None;
+    for p in pieces {
+        for f in targets(repo, p, own, changed) {
+            match piece_verdict(repo, head, p, f, &mut diffs) {
+                Some(true) => return Some(true),
+                Some(false) => seen = Some(false),
+                None => {}
             }
-            let (plus, minus) = diffs.entry(f.clone()).or_insert_with(|| diff_of(repo, head, f));
-            if let Some(w) = &p.whole {
-                // a file the commit removed holds no content at all; a Write's every telling
-                // line is in the file as committed (a hand may have changed others since), and
-                // the commit adds at least one of them
-                let Ok(text) = at_head else { return false };
-                let lines: Vec<String> = w.lines().map(String::from).collect();
-                let wrote: Vec<&String> = lines.iter().filter(|l| telling(l)).collect();
-                if wrote.is_empty() {
-                    return w.lines().all(telling_or_blank) && text.trim().is_empty() == w.trim().is_empty();
-                }
-                let mut has = Lines::new();
-                for l in text.lines() {
-                    *has.entry(l.trim_end_matches('\r').to_string()).or_default() += 1;
-                }
-                return within(&wrote, &has) && wrote.iter().any(|l| plus.contains_key(l.trim_end_matches('\r')));
-            }
-            let added: Vec<&String> = p.added.iter().filter(|l| telling(l)).collect();
-            if !added.is_empty() {
-                return within(&added, plus);
-            }
-            let removed: Vec<&String> = p.removed.iter().filter(|l| telling(l)).collect();
-            p.added.iter().all(|l| l.trim().is_empty()) && !removed.is_empty() && within(&removed, minus)
-        })
-    })
+        }
+    }
+    seen
 }
 
 #[cfg(test)]

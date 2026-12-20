@@ -198,7 +198,7 @@ struct Ev {
 fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>, changed: &BTreeSet<String>) -> Option<bool> {
     let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
     let parts = carry::pieces(ev["data"]["input"].as_str().unwrap_or(""));
-    carry::telling_any(&parts).then(|| carry::kept(repo, head, &parts, files, changed))
+    carry::verdict(repo, head, &parts, files, changed)
 }
 
 pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
@@ -233,9 +233,10 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     let parent = repo.git(&["rev-parse", "--verify", "-q", &format!("{head}^")]).trim().to_string();
     // when this branch was created off another one (`switch -c`, `checkout -b`), by its
     // reflog; a first commit's branch or one without a reflog is never taken as new
-    let born: Option<i64> = (!branch.is_empty())
-        .then(|| repo.git(&["reflog", "show", "--date=unix", "--format=%gd %gs", &format!("refs/heads/{branch}")]))
-        .and_then(|l| {
+    // (the branch's real ref: `branch` is the journal's id of it)
+    let real = repo.git(&["symbolic-ref", "-q", "HEAD"]).trim().to_string();
+    let born: Option<i64> =
+        (!real.is_empty()).then(|| repo.git(&["reflog", "show", "--date=unix", "--format=%gd %gs", &real])).and_then(|l| {
             // refs/heads/feat@{1766000000} branch: Created from HEAD
             let (at, how) = l.lines().last()?.trim().split_once(' ')?;
             how.starts_with("branch: Created from").then_some(())?;
@@ -276,18 +277,19 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         // and not contradicted by it: an edit dropped or left unstaged claims nothing. On this
         // branch an edit recorded without its text still counts; from another branch it must
         // be shown carried
-        let open = |r: &Ev| r.kind == "edit" && r.at >= since_at && !r.files.is_disjoint(&changed) && !linked.done(r, &worktree, &changed);
-        let claims = |r: &Ev| open(r) && kept(repo, &head, &r.sha, &r.files, &changed) != Some(false);
+        // (judged by the files not tied yet alone)
+        let verdict = |r: &Ev| -> Option<Option<bool>> {
+            if r.kind != "edit" || r.at < since_at {
+                return None;
+            }
+            let fresh = linked.fresh(r, &worktree, &changed);
+            (!fresh.is_empty()).then(|| kept(repo, &head, &r.sha, &r.files, &fresh))
+        };
+        let claims = |r: &Ev| verdict(r).is_some_and(|v| v != Some(false));
         // from another branch only such an edit made at this commit's parent before this
         // branch existed (`switch -c` took it along), with the request that led to it:
         // anything else there, or work a switch dropped, is that branch's business
-        let carried = |r: &Ev| {
-            !own(r)
-                && at_parent(r)
-                && born.is_some_and(|b| r.at <= b)
-                && open(r)
-                && kept(repo, &head, &r.sha, &r.files, &changed) == Some(true)
-        };
+        let carried = |r: &Ev| !own(r) && at_parent(r) && born.is_some_and(|b| r.at <= b) && verdict(r).is_some_and(|v| v == Some(true));
         // the commit takes whole turns (a prompt and what followed it up to the next prompt)
         // whose edits it holds; a turn whose edits went elsewhere, or none, stays open
         let mut turns: Vec<Vec<&Ev>> = vec![];
@@ -361,16 +363,16 @@ impl Linked {
         Ok(out)
     }
 
-    /// Whether an edit is tied already as far as `changed` goes: a linked span covers it, and
-    /// the commits of those spans changed each of its files `changed` holds. An edit of two
-    /// files whose commit took one still claims the commit of the other, never the first again.
-    fn done(&self, r: &Ev, worktree: &str, changed: &BTreeSet<String>) -> bool {
+    /// The files of `changed` an edit made that no commit it is tied to took yet: an edit of
+    /// two files whose commit took one still claims the commit of the other, by that file
+    /// alone, and never the first again.
+    fn fresh(&self, r: &Ev, worktree: &str, changed: &BTreeSet<String>) -> BTreeSet<String> {
         let mut took = BTreeSet::new();
         for (s, files) in &self.spans {
             if s.covers(r.seq, worktree, &r.branch) {
                 took.extend(files.iter());
             }
         }
-        !took.is_empty() && r.files.iter().filter(|f| changed.contains(*f)).all(|f| took.contains(f))
+        r.files.iter().filter(|f| changed.contains(*f) && !took.contains(f)).cloned().collect()
     }
 }

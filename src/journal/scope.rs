@@ -70,7 +70,8 @@ pub fn reachable(repo: &Repo, head: &str, shas: &[String]) -> HashSet<String> {
 pub fn prepare(repo: &Repo, db: &Connection) -> Result<()> {
     db.execute_batch("DELETE FROM temp.journal_scope; DELETE FROM temp.journal_merged; DELETE FROM temp.journal_reach;")?;
     let (head, branch) = repo.head();
-    let main = default_branch(repo);
+    // compared with recorded branches, which are kept by their id (`Repo::head`)
+    let main = super::language::id(&default_branch(repo));
     let worktree = repo.worktree_id();
     let candidates: Vec<String> = if head.is_empty() {
         vec![]
