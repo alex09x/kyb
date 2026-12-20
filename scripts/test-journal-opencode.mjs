@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 const directory = process.cwd();
 const source = await readFile(".opencode/plugin/kyb-journal.ts");
 const { default: plugin } = await import("data:text/javascript;base64," + source.toString("base64"));
-const hooks = await plugin({ directory });
+const hooks = await plugin.server({ directory });
 const event = (type, properties) => hooks.event({ event: { type, properties } });
 for (const version of ["legacy", "current"]) {
     const sessionID = "opencode-" + version;
@@ -55,4 +55,45 @@ for (const version of ["legacy", "current"]) {
         await event("session.idle", { sessionID });
     }
 }
+// OpenCode 2: hooks registered by setup, the reply from the event stream
+const registered = {};
+const waiting = [];
+let processed = null;
+const iterator = {
+    next() {
+        processed?.();
+        processed = null;
+        return new Promise(resolve => waiting.push(resolve));
+    },
+    async return() { return { done: true }; }
+};
+async function emit(type, data) {
+    while (!waiting.length) await new Promise(resolve => setTimeout(resolve, 1));
+    const done = new Promise(resolve => { processed = resolve; });
+    waiting.shift()({ value: { type, data }, done: false });
+    await done;
+}
+const hook = domain => async (name, callback) => {
+    registered[domain + "." + name] = callback;
+    return { dispose: async () => {} };
+};
+const cleanup = await plugin.setup({
+    location: { directory },
+    session: { hook: hook("session") },
+    tool: { hook: hook("tool") },
+    event: { subscribe: () => ({ [Symbol.asyncIterator]: () => iterator }) }
+});
+const sessionID = "opencode-v2";
+await registered["session.prompt"]({ sessionID, messageID: "u1", prompt: { text: "Fix nebula", files: [] } });
+await emit("session.text.ended", { sessionID, assistantMessageID: "a1", ordinal: 0, text: "ignore-this-commentary" });
+await emit("session.text.ended", { sessionID: "elsewhere", assistantMessageID: "x", ordinal: 0, text: "ignore-this-other" });
+const call = { tool: "edit", sessionID, id: "call1", input: { filePath: "nebula.txt", oldString: "old", newString: "updated" } };
+await registered["tool.execute.after"]({ ...call, status: "completed",
+    result: { content: [{ type: "text", text: "Wrote nebula" }], metadata: { extra: "ignore-this-metadata" } } });
+await emit("session.text.ended", { sessionID, assistantMessageID: "a2", ordinal: 1, text: "finished" });
+await emit("session.text.ended", { sessionID, assistantMessageID: "a2", ordinal: 0, text: "Nebula" });
+await emit("session.execution.succeeded", { sessionID });
+// a second success without a new prompt records nothing
+await emit("session.execution.succeeded", { sessionID });
+await cleanup();
 console.log("OpenCode plugin event contracts passed");

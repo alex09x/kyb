@@ -43,18 +43,87 @@ function normalize(input) {
     return rest;
 }
 
-export default async function journal({ directory }) {
-    // The part stream contains snapshots. Keep only the latest public text
-    // for this turn and emit it once at idle. Never store reasoning parts.
-    const active = new Map();
+// Events of one session reach the recorder one at a time, in order.
+function queue(directory) {
     const pending = new Map();
-    function append(id, event, fields) {
+    return function append(id, event, fields) {
         const next = (pending.get(id) ?? Promise.resolve()).then(() => record(directory, id, event, fields));
         pending.set(id, next);
         return next.finally(() => {
             if (pending.get(id) === next) pending.delete(id);
         });
-    }
+    };
+}
+
+function text(content) {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content.filter(c => c?.type === "text" && typeof c.text === "string").map(c => c.text).join("\n");
+}
+
+// OpenCode 2: the prompt and tool calls come from hooks, the reply from the text of the
+// last assistant message that had any, recorded once the execution succeeds.
+async function setup(context) {
+    const directory = context.location?.directory;
+    const append = queue(directory);
+    const turns = new Map();
+    const registrations = await Promise.all([
+        context.session.hook("prompt", async ({ sessionID, prompt }) => {
+            // a prompt steered into a running execution joins its turn
+            if (!turns.has(sessionID)) turns.set(sessionID, { assistant: null, parts: new Map() });
+            const said = typeof prompt?.text === "string" ? prompt.text : "";
+            if (said.trim()) await append(sessionID, "UserPromptSubmit", { prompt: said });
+        }),
+        context.tool.hook("execute.after", async call => {
+            const failed = call.status === "error";
+            const result = call.result ?? {};
+            await append(call.sessionID, "PostToolUse", {
+                tool_name: call.tool, tool_use_id: call.id, tool_input: normalize(call.input),
+                tool_response: failed ? String(call.error?.message ?? "") :
+                    text(result.content) || (typeof result.output === "string" ? result.output : ""),
+                is_error: failed
+            });
+        })
+    ]);
+    const events = context.event.subscribe({ types: [
+        "session.text.ended", "session.execution.succeeded", "session.execution.failed",
+        "session.execution.interrupted", "session.deleted"
+    ] })[Symbol.asyncIterator]();
+    (async () => {
+        for (;;) {
+            const { value: event, done } = await events.next();
+            if (done) return;
+            const data = event?.data ?? {};
+            const turn = turns.get(data.sessionID);
+            if (!turn) continue;
+            if (event.type === "session.text.ended") {
+                if (data.assistantMessageID !== turn.assistant) {
+                    turn.assistant = data.assistantMessageID;
+                    turn.parts = new Map();
+                }
+                if (typeof data.text === "string") turn.parts.set(data.ordinal ?? turn.parts.size, data.text);
+                continue;
+            }
+            turns.delete(data.sessionID);
+            if (event.type !== "session.execution.succeeded") continue;
+            const answer = [...turn.parts].sort(([a], [b]) => a - b).map(([, part]) => part).join("\n");
+            await append(data.sessionID, "Stop", answer.trim() ? { last_assistant_message: answer } : {});
+        }
+    })().catch(() => {
+        // A journal failure must not block the agent.
+    });
+    return async () => {
+        await events.return?.();
+        await Promise.all(registrations.map(r => r.dispose()));
+    };
+}
+
+// OpenCode 1 and earlier: hook handlers returned by the plugin function.
+async function legacy({ directory }) {
+    // The part stream contains snapshots. Keep only the latest public text
+    // for this turn and emit it once at idle. Never store reasoning parts.
+    const active = new Map();
+    const append = queue(directory);
     function start(id, user) {
         const state = { user, prompts: new Map(), parts: new Map(), args: new Map(), assistant: null, done: false };
         active.set(id, state);
@@ -139,3 +208,7 @@ export default async function journal({ directory }) {
         }
     };
 }
+
+// OpenCode 2 loads `setup`; OpenCode 1 loads `server` (checked with 2.5.1 and 1.19.6).
+// A release that only calls a default-exported function cannot load this object.
+export default { id: "kyb-journal", setup, server: legacy };
