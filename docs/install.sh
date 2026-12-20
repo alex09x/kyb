@@ -138,8 +138,10 @@ install_brew() {
   say "server: Homebrew (alex09x/apps/kyb)"
   if brew list --formula kyb >/dev/null 2>&1; then
     brew upgrade kyb || true
-  else
-    brew install alex09x/apps/kyb
+  elif ! brew install alex09x/apps/kyb; then
+    # Homebrew refuses every formula, bottles included, while Xcode or its
+    # Command Line Tools lag behind macOS; the caller may fall back to the archive.
+    return 1
   fi
   brew services restart kyb >/dev/null
   wait_healthy || die "the kyb service did not answer on 127.0.0.1:$KYB_PORT; see $(brew --prefix)/var/log/kyb.log"
@@ -329,7 +331,15 @@ main() {
   [ -z "$KYB_DRY_RUN" ] || exit 0
 
   case "$mode" in
-    brew)     install_brew; install_brew_client "$server" ;;
+    brew)
+      if install_brew; then
+        install_brew_client "$server"
+      elif [ "$KYB_MODE" = auto ]; then
+        say "Homebrew could not install kyb (see above); using the release archive instead"
+        install_native "$(resolve_version)"
+      else
+        die "brew install alex09x/apps/kyb failed (see above); KYB_MODE=native installs the release archive without Homebrew"
+      fi ;;
     native)   install_native "$version" ;;
     docker)   install_docker "$version"; install_client "$version" "$server" ;;
     existing) ok "a kyb server already answers on 127.0.0.1:$KYB_PORT; leaving it as it is"
@@ -346,6 +356,9 @@ main() {
     say "the server listens on port $KYB_PORT: export KYB_ADDR=127.0.0.1:$KYB_PORT for the CLI"
   fi
   say "done. Try:  kyb health   then   kyb query \"what do we know\""
+  if [ "$os" = macos ] && [ "$arch" = arm64 ]; then
+    say "local session journal: run  kyb journal install  inside each repository your agents work in"
+  fi
 }
 
 main "$@"

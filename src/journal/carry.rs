@@ -103,10 +103,20 @@ pub(super) fn pieces(input: &str) -> Vec<Piece> {
             }
         }
     }
-    if let Some(p) = v["input"].as_str().or(v["patch"].as_str()).or(v.as_str()) {
+    if let Some(p) = patch_of(&v) {
         out.extend(patch_pieces(p));
     }
     out
+}
+
+/// The patch text of an apply_patch call. Codex sends it as `tool_input.command`; older
+/// payloads and the tests used `input` or `patch`. A shell command is never a patch.
+pub(super) fn patch_of(input: &Value) -> Option<&str> {
+    input["patch"]
+        .as_str()
+        .or(input["input"].as_str())
+        .or(input["command"].as_str().filter(|c| c.trim_start().starts_with("*** Begin Patch")))
+        .or(input.as_str())
 }
 
 fn telling_or_blank(l: &str) -> bool {

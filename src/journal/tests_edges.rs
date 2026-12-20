@@ -51,6 +51,30 @@ fn a_relative_path_from_a_subdirectory_is_taken_from_the_repository_root() {
 }
 
 #[test]
+fn a_codex_patch_sent_as_command_names_its_file_claims_the_commit_and_answers_why() {
+    // the shape codex-cli 0.179 sends: the patch in tool_input.command, the result as text
+    let t = setup();
+    let text = "def greet(name):\n    return 'hi ' + name\n\n\ndef whisper(name):\n    return greet(name).lower()\n";
+    std::fs::write(t.dir.join("app.py"), text).unwrap();
+    let patch = "*** Begin Patch\n*** Update File: app.py\n@@\n     return 'hi ' + name\n+\n+\n+def whisper(name):\n+    return greet(name).lower()\n*** End Patch\n";
+    let p = json!({"session_id": "cx-1", "cwd": t.dir.to_string_lossy(), "hook_event_name": "PostToolUse",
+                   "tool_name": "apply_patch", "tool_input": {"command": patch},
+                   "tool_response": "Exit code: 0\nOutput:\nSuccess. Updated the following files:\nM app.py\n"});
+    capture::record("codex", "PostToolUse", &p).unwrap();
+    let shell = json!({"session_id": "cx-1", "cwd": t.dir.to_string_lossy(), "tool_name": "Bash",
+                       "tool_input": {"command": "git diff -- app.py"}, "tool_response": "ok"});
+    capture::record("codex", "PostToolUse", &shell).unwrap();
+    let ev = t.events("cx-1");
+    assert_eq!(ev[0]["type"], "edit");
+    assert_eq!(ev[0]["data"]["files"], json!(["app.py"]));
+    assert_eq!(ev[1]["data"]["files"], json!([]), "a shell command is no patch");
+    git(&t.dir, &["commit", "-q", "-am", "add whisper"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some(), "the patch claims its commit");
+    let w = super::commands::why(&t.repo, "app.py", 6);
+    assert_eq!(w["session"], "cx-1", "{w}");
+}
+
+#[test]
 fn an_import_with_non_object_data_is_an_error_not_a_panic() {
     let t = setup();
     for data in [json!("text"), json!(3), json!([1])] {
