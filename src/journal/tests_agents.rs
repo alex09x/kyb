@@ -260,12 +260,26 @@ fn locked_git_config_leaves_agent_and_git_hooks_alone() {
 #[cfg(unix)]
 #[test]
 fn a_client_that_hangs_is_stopped_with_what_it_started() {
+    let t = setup();
+    let pidfile = t.tmp.path().join("bg.pid");
     let mut cmd = std::process::Command::new("sh");
-    cmd.args(["-c", "sleep 30 & echo started; sleep 30"]);
+    cmd.args(["-c", &format!("sleep 30 & echo $! > '{}'; sleep 30", pidfile.display())]);
     let began = std::time::Instant::now();
     let e = install::bounded(cmd, std::time::Duration::from_secs(1)).unwrap_err();
-    assert!(e.to_string().contains("no answer"), "{e}");
+    assert_eq!(e.to_string(), "no answer in 1s");
     assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    // the sleep it left in the background is gone too (a zombie waiting for its reaper counts)
+    let pid = fs::read_to_string(&pidfile).unwrap().trim().to_string();
+    let alive = || {
+        let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        let stat = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        !stat.is_empty() && !stat.starts_with('Z')
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while alive() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!alive(), "the background sleep {pid} still runs");
     let mut ok = std::process::Command::new("sh");
     ok.args(["-c", "echo done; echo note >&2"]);
     let out = install::bounded(ok, std::time::Duration::from_secs(10)).unwrap();

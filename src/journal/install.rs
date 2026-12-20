@@ -221,11 +221,18 @@ pub(super) fn bounded(mut cmd: std::process::Command, limit: std::time::Duration
             break s;
         }
         if std::time::Instant::now() >= until {
+            // the group by the system's own kill, by path: PATH may be anything here
             #[cfg(unix)]
-            let _ = std::process::Command::new("kill").args(["-s", "KILL", "--", &format!("-{}", child.id())]).status();
+            let group = ["/bin/kill", "/usr/bin/kill"].iter().any(|k| {
+                let r = std::process::Command::new(k).args(["-s", "KILL", "--", &format!("-{}", child.id())]).status();
+                r.is_ok_and(|s| s.success())
+            });
+            #[cfg(not(unix))]
+            let group = false;
             let _ = child.kill();
             let _ = child.wait();
-            bail!("no answer in {}s", limit.as_secs());
+            let left = if group { "" } else { "; what it started may still run" };
+            bail!("no answer in {}s{left}", limit.as_secs());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
