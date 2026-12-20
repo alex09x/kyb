@@ -38,6 +38,12 @@ const EDIT_TOOLS: &[&str] = &[
     "multi_replace_file_content",
     "multiedit",
     "patch",
+    "create",
+    "create_file",
+    "replace_string_in_file",
+    "multi_replace_string_in_file",
+    "StrReplace",
+    "Delete",
 ];
 const INPUT_LIMIT: usize = 2000;
 
@@ -110,7 +116,11 @@ fn rel(repo: &Repo, cwd: &Path, f: &str) -> String {
 /// Files a tool call wrote: the usual path keys, and the headers of a Codex patch.
 fn files_of_call(repo: &Repo, cwd: &Path, input: &Value) -> Vec<String> {
     let rel = |f: &str| rel(repo, cwd, f);
-    let mut out: Vec<String> = ["file_path", "notebook_path", "path"].iter().filter_map(|k| input[*k].as_str()).map(rel).collect();
+    let mut out: Vec<String> = std::iter::once(input)
+        .chain(input["edits"].as_array().into_iter().flatten())
+        .flat_map(|edit| ["file_path", "notebook_path", "path"].into_iter().filter_map(move |k| edit[k].as_str()))
+        .map(rel)
+        .collect();
     let patch = input["patch"].as_str().or(input["input"].as_str()).or(input.as_str()).unwrap_or("");
     for line in patch.lines() {
         for head in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
@@ -173,7 +183,10 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
                 // as one line, so `--password` and its value are redacted together
                 input["command"] = command.clone();
             }
-            let kind = if EDIT_TOOLS.contains(&tool.as_str()) && payload["is_error"] != true { "edit" } else { "tool" };
+            let changes_file = EDIT_TOOLS.contains(&tool.as_str())
+                || (tool == "str_replace_editor"
+                    && matches!(input["command"].as_str(), Some("create" | "str_replace" | "insert" | "undo_edit")));
+            let kind = if changes_file && payload["is_error"] != true { "edit" } else { "tool" };
             let files = files_of_call(&repo, Path::new(cwd), &input);
             (
                 kind,

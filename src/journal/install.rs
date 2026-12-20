@@ -12,7 +12,8 @@
 //! - agent hooks: Claude Code in `.claude/settings.local.json`, Codex in `.codex/hooks.json`,
 //!   Qwen Code in `.qwen/settings.json`, Antigravity in `.agents/hooks.json`, Pi in
 //!   `.pi/extensions/kyb-journal.ts`, Muse Code in `.muse/hooks.json` and OpenCode in
-//!   `.opencode/plugin/kyb-journal.ts` (project-local, kept out of git through
+//!   `.opencode/plugin/kyb-journal.ts`, Cursor in `.cursor/hooks.json` and GitHub Copilot
+//!   in `.github/hooks/kyb-journal.json` (project-local, kept out of git through
 //!   `.git/info/exclude`; a file git already tracks is left alone and that agent skipped);
 //! - git hooks post-commit (link the commit), pre-push (refuse journal refs) and
 //!   post-checkout (a new worktree gets the same agent hooks; git hooks, the journal and its

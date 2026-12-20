@@ -20,6 +20,7 @@ mod carry;
 pub mod commands;
 #[cfg(unix)]
 mod daemon;
+mod editor_hooks;
 mod fast;
 pub mod git;
 pub mod index;
@@ -31,6 +32,7 @@ pub mod mcp;
 mod notes;
 pub mod redact;
 pub mod search;
+mod transcript;
 pub mod turns;
 mod vectors;
 pub mod why;
@@ -44,6 +46,8 @@ mod tests;
 mod tests_agents;
 #[cfg(test)]
 mod tests_edges;
+#[cfg(test)]
+mod tests_editors;
 #[cfg(test)]
 mod tests_links;
 #[cfg(test)]
@@ -59,7 +63,8 @@ use serde_json::Value;
 use std::io::{BufRead, Read};
 
 pub const USAGE: &str = "kyb-server journal <command>
-  install [--agent NAME]...                project hooks for claude, codex, qwen, antigravity (agy), pi, muse, opencode
+  install [--agent NAME]...                project hooks for claude, codex, qwen, antigravity (agy),
+                                           pi, muse, opencode, cursor and copilot (GitHub Copilot CLI and VS Code)
                                            default: detect agents by their config directories
                                            trust the project and reload extensions in each client
   hook AGENT EVENT                         record one hook payload from stdin (used by the hooks)
@@ -107,14 +112,23 @@ fn hook(rest: &[String]) {
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
         let payload: Value = serde_json::from_str(&input)?;
+        if agent == "claude" && editor_hooks::foreign_claude_event(&payload) {
+            return Ok(());
+        }
         let (agent, event, payload) = if matches!(agent, "antigravity" | "agy") {
             let Some((name, normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
             ("antigravity", name, normalized)
+        } else if matches!(agent, "cursor" | "copilot") {
+            let Some((name, normalized)) = editor_hooks::normalize(agent, event, &payload) else { return Ok(()) };
+            (agent, name, normalized)
         } else {
             (agent, event, payload)
         };
         // A cancelled turn or missing transcript still ends a turn for GC.
-        if event != "Stop" || !matches!(agent, "pi" | "antigravity" | "opencode") || payload["last_assistant_message"].is_string() {
+        if event != "Stop"
+            || !matches!(agent, "pi" | "antigravity" | "opencode" | "cursor" | "copilot")
+            || payload["last_assistant_message"].is_string()
+        {
             capture::record(agent, event, &payload)?;
         }
         if event == "Stop" {
@@ -147,7 +161,13 @@ pub fn cli(args: &[String]) -> Result<i32> {
     }
     if cmd == "hook" {
         hook(rest); // never breaks the agent
-        if rest.first().is_some_and(|a| matches!(a.as_str(), "antigravity" | "agy")) {
+        if rest.first().is_some_and(|a| a == "cursor") {
+            if rest.get(1).is_some_and(|e| e == "beforeSubmitPrompt") {
+                println!("{}", serde_json::json!({"continue":true}));
+            } else {
+                println!("{{}}");
+            }
+        } else if rest.first().is_some_and(|a| matches!(a.as_str(), "antigravity" | "agy")) {
             // No input edits, permission decisions, or continuation requests.
             if rest.get(1).is_some_and(|e| e == "Stop") {
                 println!("{}", serde_json::json!({"decision":"stop"}));
@@ -240,7 +260,11 @@ pub fn cli(args: &[String]) -> Result<i32> {
                     bail!("unexpected install argument: {a}");
                 }
                 let agent = it.next().filter(|s| !s.is_empty() && !s.starts_with('-')).ok_or_else(|| anyhow!("--agent needs a name"))?;
-                let name = if agent == "agy" { "antigravity" } else { agent };
+                let name = match agent.as_str() {
+                    "agy" => "antigravity",
+                    "github-copilot" => "copilot",
+                    other => other,
+                };
                 if !agents.iter().any(|a| a == name) {
                     agents.push(name.to_owned());
                 }

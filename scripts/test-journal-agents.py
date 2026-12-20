@@ -33,7 +33,7 @@ def check(archive, tmp):
     if os.getenv("KYB_PI_SDK"):
         env["KYB_PI_SDK"] = os.environ["KYB_PI_SDK"]
     for folder in [".claude", ".codex", ".qwen", ".gemini/antigravity-cli", ".pi/agent",
-                   ".config/muse", ".config/opencode"]:
+                   ".config/muse", ".config/opencode", ".cursor", ".copilot"]:
         (home / folder).mkdir(parents=True, exist_ok=True)
 
     def run(*args, data=None, ok=True):
@@ -53,10 +53,11 @@ def check(archive, tmp):
     run(cli, "journal", "install")
     paths = [".claude/settings.local.json", ".codex/hooks.json", ".qwen/settings.json",
              ".agents/hooks.json", ".pi/extensions/kyb-journal.ts",
-             ".muse/hooks.json", ".opencode/plugin/kyb-journal.ts"]
+             ".muse/hooks.json", ".opencode/plugin/kyb-journal.ts",
+             ".cursor/hooks.json", ".github/hooks/kyb-journal.json"]
     before = {f: (repo/f).read_bytes() for f in paths}
     run(cli, "journal", "install", "--agent", "agy", "--agent", "pi",
-        "--agent", "muse", "--agent", "opencode")
+        "--agent", "muse", "--agent", "opencode", "--agent", "cursor", "--agent", "github-copilot")
     assert before == {f: (repo/f).read_bytes() for f in paths}
     assert not run("git", "status", "--porcelain")
     hooks = json.loads(config.read_text())
@@ -109,6 +110,67 @@ def check(archive, tmp):
     def read(session):
         return json.loads(run(cli, "journal", "show", session))
 
+    def flat(agent, name, msg):
+        cfg = json.loads((repo/paths[7 if agent=="cursor" else 8]).read_text())
+        assert cfg["version"] == 1
+        entry, = cfg["hooks"][name]
+        assert f"journal hook {agent} {name}" in entry["command"]
+        data = dict(msg, hook_event_name=name)
+        result = run("sh", "-c", entry["command"], data=json.dumps(data))
+        if agent == "cursor":
+            assert json.loads(result) == ({"continue": True} if name=="beforeSubmitPrompt" else {})
+        else:
+            assert not result.strip()
+
+    cursor = dict(conversation_id="cursor-example", workspace_roots=[str(repo)], generation_id="g1")
+    flat("cursor", "beforeSubmitPrompt", dict(cursor, prompt="Summarize eclipse", user_email="ignore-this-email"))
+    flat("cursor", "postToolUse", dict(cursor, cwd=str(repo), tool_name="Write",
+                                     tool_input={"path":"orbit.txt","content":"eclipse"},
+                                     tool_output=json.dumps({"success":True})))
+    flat("cursor", "postToolUseFailure", dict(cursor, tool_name="Write", tool_input={"path":"bad.txt"},
+                                            error_message="Denied"))
+    flat("cursor", "afterAgentResponse", dict(cursor, text="Eclipse documented"))
+    cursor_rows = read("cursor-example")
+    assert [e["type"] for e in cursor_rows] == ["prompt","edit","tool","reply"]
+    assert cursor_rows[1]["data"]["files"] == ["orbit.txt"]
+    assert cursor_rows[-1]["data"]["reply"] == "Eclipse documented"
+    for client in ("cli", "vscode"):
+        sid = "copilot-"+client
+        if client == "cli":
+            log = home/".copilot/session-state"/sid/"events.jsonl"
+            result = {"tool_result":{"result_type":"success","text_result_for_llm":"wrote guide"}}
+        else:
+            log = home/".config/Code/User/workspaceStorage/test/github.copilot-chat/transcripts"/(sid+".jsonl")
+            result = {"tool_response":"wrote guide"}
+        log.parent.mkdir(parents=True,exist_ok=True)
+        messages = [dict(type="user.message", data={"content":"Document solar energy"}),
+                    dict(type="assistant.message", data={"content":"Guide ready","reasoningText":"ignore-this-reasoning"}),
+                    dict(type="assistant.turn_end",data={})]
+        log.write_text("".join(json.dumps(m)+"\n" for m in messages))
+        copilot = dict(session_id=sid, cwd=str(repo))
+        flat("copilot","UserPromptSubmit",dict(copilot,prompt="Document solar energy"))
+        flat("copilot","PostToolUse",dict(copilot,tool_name="edit",tool_input={"path":"guide.txt"},**result))
+        flat("copilot","PostToolUseFailure",dict(copilot,tool_name="edit",tool_input={"path":"lost.txt"},error="denied"))
+        flat("copilot","Stop",dict(copilot,transcript_path=str(log)))
+        with log.open("a") as f:
+            f.write(json.dumps(dict(type="user.message",data={"content":"Later"}))+"\n")
+        flat("copilot","Stop",dict(copilot,transcript_path=str(log)))
+        events = read(sid)
+        assert [e["type"] for e in events] == ["prompt","edit","tool","reply"]
+        assert events[1]["data"]["output"] == "wrote guide"
+        assert events[-1]["data"]["reply"] == "Guide ready"
+        if client == "vscode":
+            edits = [{"filePath": name, "oldString": "old", "newString": "solar notes"}
+                     for name in ("one.md", "two.md")]
+            flat("copilot","PostToolUse",dict(copilot,tool_name="multi_replace_string_in_file",
+                                             tool_input={"replacements":edits},tool_response="updated"))
+            assert read(sid)[-1]["data"]["files"] == ["one.md","two.md"]
+        else:
+            for operation, status in [("view", "success"), ("str_replace", "failure")]:
+                flat("copilot","PostToolUse",dict(copilot,tool_name="str_replace_editor",
+                     tool_input={"path":"read.md","command":operation},tool_result={"result_type":status}))
+            assert [event["type"] for event in read(sid)[-2:]] == ["tool","tool"]
+
     events = read(agy)
     assert [e["type"] for e in events] == ["prompt", "edit", "reply"]
     assert events[0]["data"]["prompt"] == "Document orbit"
@@ -132,9 +194,9 @@ def check(archive, tmp):
         assert events[1]["data"]["files"] == ["nebula.txt"]
         assert json.loads(events[1]["data"]["input"])["new_string"] == "updated"
         assert events[2]["data"]["reply"] == "Nebula finished"
-    expected = dict(antigravity=3, pi=5, opencode=8, muse=3, claude=3, codex=3, qwen=3)
+    expected = dict(antigravity=3, pi=5, opencode=8, muse=3, claude=3, codex=3, qwen=3, cursor=4, copilot=11)
     for agent in expected:
-        marker = {"pi":"meteor","antigravity":"orbit","opencode":"nebula"}.get(agent,"comet")
+        marker = {"pi":"meteor","antigravity":"orbit","opencode":"nebula","cursor":"eclipse","copilot":"solar"}.get(agent,"comet")
         found = json.loads(run(cli, "journal", "search", "--events", marker, "agent:"+agent))
         assert found and all(e["agent"] == agent for e in found)
     with sqlite3.connect(repo/".git/kyb/index.sqlite") as db:

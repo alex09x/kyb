@@ -29,6 +29,7 @@ pub(super) fn defaults() -> Vec<String> {
         ("codex", ".codex", "CODEX_HOME"),
         ("qwen", ".qwen", "QWEN_HOME"),
         ("pi", ".pi/agent", "PI_CODING_AGENT_DIR"),
+        ("cursor", ".cursor", "CURSOR_CONFIG_DIR"),
     ] {
         if present(dir) || configured(env) {
             agents.push(agent.to_string());
@@ -38,6 +39,23 @@ pub(super) fn defaults() -> Vec<String> {
         agents.push("antigravity".into());
     }
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".config")));
+    if present(".copilot")
+        || configured("COPILOT_HOME")
+        || config.as_ref().is_some_and(|p| p.join("github-copilot").is_dir())
+        || [
+            "Library/Application Support/Code/User/globalStorage/github.copilot-chat",
+            ".config/Code/User/globalStorage/github.copilot-chat",
+        ]
+        .iter()
+        .any(|d| present(d))
+        || [".vscode/extensions", ".vscode-insiders/extensions", ".vscode-server/extensions"].iter().any(|d| {
+            home.as_ref()
+                .and_then(|h| h.join(d).read_dir().ok())
+                .is_some_and(|entries| entries.flatten().any(|e| e.file_name().to_string_lossy().starts_with("github.copilot-")))
+        })
+    {
+        agents.push("copilot".into());
+    }
     if config.as_ref().is_some_and(|p| p.join("muse").is_dir()) {
         agents.push("muse".into());
     }
@@ -56,7 +74,9 @@ fn file(agent: &str) -> Result<&'static str> {
         "pi" => Ok(".pi/extensions/kyb-journal.ts"),
         "muse" => Ok(".muse/hooks.json"),
         "opencode" => Ok(".opencode/plugin/kyb-journal.ts"),
-        _ => bail!("unknown agent {agent} (claude, codex, qwen, antigravity, pi, muse, opencode)"),
+        "cursor" => Ok(".cursor/hooks.json"),
+        "copilot" => Ok(".github/hooks/kyb-journal.json"),
+        _ => bail!("unknown agent {agent} (claude, codex, qwen, antigravity, pi, muse, opencode, cursor, copilot)"),
     }
 }
 
@@ -123,7 +143,9 @@ fn render(agent: &str, rel: &str, exe: &str, text: Option<&str>) -> Result<Strin
     let mut cfg: Value = serde_json::from_str(text.unwrap_or("{}")).with_context(|| format!("{rel} is not valid JSON"))?;
     ensure!(cfg.is_object(), "{rel} is not a JSON object");
     let before = cfg.clone();
-    if matches!(agent, "antigravity" | "agy") {
+    if matches!(agent, "cursor" | "copilot") {
+        super::editor_hooks::configure(&mut cfg, agent, exe)?;
+    } else if matches!(agent, "antigravity" | "agy") {
         configure_agy(&mut cfg, exe)?;
     } else {
         ensure!(cfg.get("hooks").is_none_or(Value::is_object), "{rel}: hooks must be an object");

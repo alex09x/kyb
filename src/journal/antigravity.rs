@@ -9,7 +9,6 @@
  */
 
 use serde_json::{json, Value};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 // Stop has no assistant text in the native wire format. Only the final public
@@ -28,39 +27,13 @@ fn last_response(payload: &Value, id: &str) -> Option<String> {
     if !expected || !path.is_file() {
         return None;
     }
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut end = f.metadata().ok()?.len();
-    let mut buf = vec![0; 65536];
-    let mut reversed = Vec::new();
-    // Stop at the most recent turn. Join split JSON records before decoding.
-    while end > 0 {
-        let n = end.min(buf.len() as u64) as usize;
-        end -= n as u64;
-        f.seek(SeekFrom::Start(end)).ok()?;
-        f.read_exact(&mut buf[..n]).ok()?;
-        for byte in buf[..n].iter().rev().copied().chain((end == 0).then_some(b'\n')) {
-            if byte != b'\n' {
-                if reversed.len() >= 16 * 1024 * 1024 {
-                    return None;
-                }
-                reversed.push(byte);
-                continue;
-            }
-            if reversed.is_empty() {
-                continue;
-            }
-            reversed.reverse();
-            let row: Value = serde_json::from_slice(&reversed).ok()?;
-            reversed.clear();
-            if row["type"] == "USER_INPUT" {
-                return None;
-            }
-            if row["type"] == "PLANNER_RESPONSE" && row["source"] == "MODEL" {
-                return row["content"].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
-            }
-        }
+    let row = super::transcript::latest(&path, |row| {
+        row["type"] == "USER_INPUT" || (row["type"] == "PLANNER_RESPONSE" && row["source"] == "MODEL")
+    })?;
+    if row["type"] == "USER_INPUT" {
+        return None;
     }
-    None
+    row["content"].as_str().filter(|s| !s.trim().is_empty()).map(String::from)
 }
 
 fn cwd(p: &Value) -> Option<&str> {
