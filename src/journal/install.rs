@@ -221,9 +221,10 @@ pub(super) fn bounded(mut cmd: std::process::Command, limit: std::time::Duration
             break s;
         }
         if std::time::Instant::now() >= until {
-            // the group by the system's own kill, by path: PATH may be anything here
+            // the group by the system's own kill: at its usual paths first (PATH may be anything
+            // here), then whichever PATH finds
             #[cfg(unix)]
-            let group = ["/bin/kill", "/usr/bin/kill"].iter().any(|k| {
+            let group = ["/bin/kill", "/usr/bin/kill", "kill"].iter().any(|k| {
                 let r = std::process::Command::new(k).args(["-s", "KILL", "--", &format!("-{}", child.id())]).status();
                 r.is_ok_and(|s| s.success())
             });

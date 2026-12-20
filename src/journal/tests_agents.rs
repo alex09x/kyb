@@ -263,7 +263,7 @@ fn a_client_that_hangs_is_stopped_with_what_it_started() {
     let t = setup();
     let pidfile = t.tmp.path().join("bg.pid");
     let mut cmd = std::process::Command::new("sh");
-    cmd.args(["-c", &format!("sleep 30 & echo $! > '{}'; sleep 30", pidfile.display())]);
+    cmd.args(["-c", "sleep 30 & echo $! > \"$1\"; sleep 30", "sh"]).arg(&pidfile);
     let began = std::time::Instant::now();
     let e = install::bounded(cmd, std::time::Duration::from_secs(1)).unwrap_err();
     assert_eq!(e.to_string(), "no answer in 1s");
