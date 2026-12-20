@@ -181,7 +181,8 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
   `search` is hybrid BM25 + vectors with matches weighed softly by age, `why PATH:LINE` names the
   session and request behind a line, `show`, `recent` and `digest` read sessions. Secrets are
   masked before anything is written. Text in any language is kept as written and found by its
-  words; the vectors cover English only. On Apple Silicon the
+  words where words are separated by spaces (in Chinese or Japanese only by how a run of text
+  begins); the vectors cover English only. On Apple Silicon the
   release archive bundles the BGE model, served to hooks and searches by one local process that
   exits when idle; elsewhere, or without it, text search still works. The journal needs
   `kyb-server` on the machine (the macOS archive or `cargo install knowyourbusiness`).

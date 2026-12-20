@@ -172,6 +172,9 @@ pub(super) fn prepare(q: &str) -> Option<QueryVector> {
     let query = super::query::parse_query(q, 0);
     query.fts()?;
     let words = query.words.join(" ").replace('"', "");
+    // the model reads English: a query in another script is answered by its words alone, and
+    // a mixed one is embedded without the foreign words, like the passages
+    let words = super::language::for_vectors(&words).filter(|w| !w.trim().is_empty())?;
     let dir = model_dir()?;
     let until = Instant::now() + SEARCH_BUDGET;
     let Response { stamp, answer } = request(&dir, Request::Query(words), until).ok()?;
