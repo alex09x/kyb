@@ -63,8 +63,10 @@ pub(super) fn background(repo: &Repo, exe: &str, command: &str) -> Result<PathBu
 /// `import`, one run at a time per repository: a second one finds the first still running.
 pub fn import_once(repo: &Repo) -> Result<String> {
     let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(repo.kyb_dir()?.join("history.lock"))?;
-    if lock.try_lock().is_err() {
-        return Ok("history: an import is running already".into());
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok("history: an import is running already".into()),
+        Err(std::fs::TryLockError::Error(e)) => return Err(anyhow::Error::new(e).context("history.lock")),
     }
     import(repo)
 }
@@ -415,7 +417,7 @@ fn codex_session(path: &Path, tops: &[String]) -> Option<Session> {
                 "PostToolUse"
             }
             Some("FileChange") => {
-                let text = patch(&item["changes"], tops);
+                let text = patch(&item["changes"], &cwd, tops);
                 tool(&mut p, "apply_patch".into(), json!({"command": text}), item["stdout"].clone(), item["status"] != "completed");
                 "PostToolUse"
             }
@@ -439,11 +441,15 @@ fn codex_session(path: &Path, tops: &[String]) -> Option<Session> {
 }
 
 /// A Codex file change as the apply_patch text its hook sends: a header per file with its
-/// path from the checkout's root, then the diff (an added file's content as added lines).
-fn patch(changes: &Value, tops: &[String]) -> String {
+/// path from the session's cwd (as the hook's paths are; absolute when outside it), then the
+/// diff (an added file's content as added lines).
+fn patch(changes: &Value, cwd: &str, tops: &[String]) -> String {
+    // the cwd under each spelling of the checkout's root (`/tmp` and `/private/tmp`)
+    let sub = tops.iter().find_map(|t| cwd.strip_prefix(t.as_str())).unwrap_or("");
+    let bases: Vec<String> = tops.iter().map(|t| format!("{t}{sub}/")).chain([format!("{cwd}/")]).collect();
     let mut out = String::from("*** Begin Patch\n");
     for (file, ch) in changes.as_object().into_iter().flatten() {
-        let file = tops.iter().find_map(|t| file.strip_prefix(&format!("{t}/"))).unwrap_or(file);
+        let file = bases.iter().find_map(|b| file.strip_prefix(b.as_str())).unwrap_or(file);
         let head = match ch["type"].as_str() {
             Some("add") => "*** Add File: ",
             Some("delete") => "*** Delete File: ",

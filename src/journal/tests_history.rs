@@ -139,3 +139,31 @@ fn a_call_the_journal_holds_by_its_id_leaves_a_neighbour_of_its_kind_to_import()
     let stray = vec![json!({"at": 100, "type": "tool", "data": {"tool_use_id": "tu-z"}})];
     assert_eq!(history::fresh(events, stray, true).len(), 3);
 }
+
+#[test]
+fn a_codex_session_started_in_a_subdirectory_names_its_files_from_the_root() {
+    let t = setup();
+    let top = t.dir.to_string_lossy().to_string();
+    let home = t.tmp.path().join("home");
+    let t0 = chrono::Utc::now().timestamp() - 3600;
+    fs::create_dir_all(t.dir.join("docs")).unwrap();
+    let day = home.join(".codex/sessions/2026/12/02");
+    fs::create_dir_all(&day).unwrap();
+    let item = |at: i64, it: Value| json!({"timestamp": iso(at), "type": "event_msg", "payload": {"type": "item_completed", "item": it}});
+    let rollout = [
+        json!({"timestamp": iso(t0), "type": "session_meta", "payload": {"id": "cx-sub", "cwd": format!("{top}/docs"), "git": {"branch": "main"}}}),
+        item(t0, json!({"type": "UserMessage", "content": [{"type": "text", "text": "Describe the Orvane export in the docs"}]})),
+        item(
+            t0 + 4,
+            json!({"type": "FileChange", "status": "completed", "stdout": "Success",
+            "changes": {format!("{top}/docs/export.md"): {"type": "add", "content": "Orvane exports run nightly.\n"}}}),
+        ),
+    ];
+    fs::write(day.join("rollout-cx-sub.jsonl"), lines(&rollout)).unwrap();
+    fs::write(t.dir.join("docs/export.md"), "Orvane exports run nightly.\n").unwrap();
+    super::tests::git(&t.dir, &["add", "docs/export.md"]);
+    commit_at(&t.dir, "export docs", t0 + 60);
+    let line = history::import_from(&t.repo, &home.join(".claude/projects"), &home.join(".codex/sessions")).unwrap();
+    assert!(line.contains("1 commit(s) linked"), "{line}");
+    assert_eq!(commands::why(&t.repo, "docs/export.md", 1)["session"], "cx-sub");
+}

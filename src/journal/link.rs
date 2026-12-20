@@ -244,7 +244,9 @@ pub(super) fn link_at(repo: &Repo, db: &Connection, head: &str, branch: &str, no
     let worktree = repo.worktree_id();
     let parent = repo.git(&["rev-parse", "--verify", "-q", &format!("{head}^")]).trim().to_string();
     let born: Option<i64> = super::scope::born(repo).map(|(at, _)| at);
-    const OURS: &str = "worktree = ?1 AND type != 'commit' AND ((COALESCE(branch, '') = ?2 AND ?2 != '') OR (?3 != '' AND head = ?3))";
+    // ("?": imported work whose branch its transcript does not say, which claims nothing)
+    const OURS: &str = "worktree = ?1 AND type != 'commit' AND COALESCE(branch, '') != '?' \
+                        AND ((COALESCE(branch, '') = ?2 AND ?2 != '') OR (?3 != '' AND head = ?3))";
     let candidates: Vec<String> = {
         let mut st = db.prepare(&format!(
             "SELECT session FROM events WHERE {OURS} AND at >= ?4 AND at <= ?5 GROUP BY session ORDER BY MAX(at) DESC"
