@@ -387,9 +387,10 @@ kyb confident outcome <id> --result reverted --ref "PR #61"   # later, by anyone
 ## The agent skill
 
 `bash skills/install.sh` installs the CLI and hook helpers on PATH. It copies
-[the manual](skills/kyb/SKILL.md) and adds a managed section to the global
-instructions of each detected client in this table. The manual maps both sets
-of MCP tools to their commands and explains which actions change data.
+[the skill](skills/kyb/SKILL.md) and its [reference guides](skills/kyb/references)
+to each detected client in this table. A short section in the global instructions
+points agents to the skill. The skill lists the tools and their required arguments.
+Agents can open individual guides offline for examples and troubleshooting.
 The [journal hooks](#journal-hooks-and-history) are a separate, per-project setup.
 
 | Agent | Skill path | Pointer |

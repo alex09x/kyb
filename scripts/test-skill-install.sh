@@ -45,6 +45,10 @@ for installed in \
   "$valid_home/.gemini/config/skills/kyb/SKILL.md" \
   "$valid_home/.qwen/skills/kyb/SKILL.md"; do
   cmp "$REPO/skills/kyb/SKILL.md" "$installed"
+  for guide in "$REPO"/skills/kyb/references/*.md; do
+    cmp "$guide" "${installed%/*}/references/${guide##*/}"
+    grep -qF "(references/${guide##*/})" "$installed"
+  done
   python3 "$REPO/skills/validate-frontmatter.py" --require-yaml-parser "$installed" >/dev/null
   for tool in journal_recent journal_search journal_show journal_why journal_digest; do
     grep -qF "$tool" "$installed" || { echo "missing $tool in $installed" >&2; exit 1; }
@@ -109,7 +113,7 @@ h = mine[0]["hooks"][0]
 assert h["command"].endswith("/.local/bin/kyb-hook") and h["type"] == "command" and h["timeout"] == 5, h
 PY
 [ "$(grep -c '<!-- kyb:begin -->' "$valid_home/.qwen/QWEN.md")" = 1 ] || { echo "QWEN.md: want one kyb section" >&2; exit 1; }
-grep -q 'Full manual .*: ~/.qwen/skills/kyb/SKILL.md' "$valid_home/.qwen/QWEN.md" \
+grep -qF 'Tool arguments and detailed workflows are in ~/.qwen/skills/kyb/SKILL.md' "$valid_home/.qwen/QWEN.md" \
   || { echo "QWEN.md: the section does not point at Qwen's skill" >&2; exit 1; }
 # the hook itself: a kyb tool call gets its context, any other tool is left alone
 out="$(printf '%s' '{"session_id":"s1","cwd":"/","tool_name":"mcp__kyb__kyb_add","tool_input":{"key":"k"}}' | python3 "$valid_home/.local/bin/kyb-hook")"
@@ -168,7 +172,7 @@ mkdir -p "$moved_home" "$moved_qwen"
 for _ in 1 2; do HOME="$moved_home" QWEN_HOME="$moved_qwen" KYB_INSTALL_BINARY="$stub" bash "$REPO/skills/install.sh" >/dev/null; done
 cmp "$REPO/skills/kyb/SKILL.md" "$moved_qwen/skills/kyb/SKILL.md"
 [ "$(grep -c '<!-- kyb:begin -->' "$moved_qwen/QWEN.md")" = 1 ] || { echo "QWEN_HOME: want one kyb section" >&2; exit 1; }
-grep -qF "Full manual — data model, response fields, naming conventions: $moved_qwen/skills/kyb/SKILL.md" "$moved_qwen/QWEN.md" \
+grep -qF "Tool arguments and detailed workflows are in $moved_qwen/skills/kyb/SKILL.md" "$moved_qwen/QWEN.md" \
   || { echo "QWEN_HOME: the section does not point at the moved skill" >&2; exit 1; }
 python3 - "$moved_qwen/settings.json" <<'PY'
 import json, sys
@@ -178,6 +182,14 @@ PY
 [ ! -e "$moved_home/.qwen" ] || { echo "QWEN_HOME set, but ~/.qwen was created" >&2; exit 1; }
 
 cp -R "$REPO/skills" "$TEST_ROOT/invalid-skills"
+mv "$TEST_ROOT/invalid-skills/kyb/references/search.md" "$TEST_ROOT/search.md"
+if HOME="$TEST_ROOT/incomplete-home" KYB_INSTALL_BINARY="$stub" \
+    bash "$TEST_ROOT/invalid-skills/install.sh" >/dev/null 2>&1; then
+  echo "skill with a missing reference unexpectedly installed" >&2
+  exit 1
+fi
+[ ! -e "$TEST_ROOT/incomplete-home" ] || { echo "incomplete skill touched HOME" >&2; exit 1; }
+mv "$TEST_ROOT/search.md" "$TEST_ROOT/invalid-skills/kyb/references/search.md"
 python3 - "$TEST_ROOT/invalid-skills/kyb/SKILL.md" <<'PY'
 from pathlib import Path
 import sys
