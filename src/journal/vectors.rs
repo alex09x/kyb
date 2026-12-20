@@ -220,16 +220,25 @@ pub(super) fn query(db: &Connection, q: QueryVector, filter: &Query) -> Result<(
         })?;
     }
     let switched = before.as_ref().is_some_and(|previous| previous != &q.stamp);
-    let more = repair(db, &q.dir, Some(&q.stamp), filter, q.until);
+    let more = repair(db, &q.dir, Repair::Pinned(Some(&q.stamp)), filter, q.until);
     if switched || !matches!(more, Ok(false)) {
         super::backfill::schedule(db, &q.dir, &q.stamp);
     }
     Ok((q.stamp, q.values))
 }
 
-pub(super) fn repair(db: &Connection, dir: &Path, stamp: Option<&str>, filter: &Query, until: Instant) -> Result<bool> {
+pub(super) enum Repair<'a> {
+    /// A foreground import may switch the index to the configured model.
+    Import,
+    /// A worker without a stamp may initialize or continue its own model only.
+    Pinned(Option<&'a str>),
+}
+
+pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Query, until: Instant) -> Result<bool> {
     let before = current(db)?;
-    ensure!(stamp.is_none() || before.as_deref() == stamp, "model changed during repair");
+    if matches!(policy, Repair::Pinned(Some(stamp)) if Some(stamp) != before.as_deref()) {
+        return Ok(false);
+    }
     let (filters, mut args) = filter.filters();
     let pending = {
         let mut st = db.prepare(&format!(
@@ -251,7 +260,11 @@ pub(super) fn repair(db: &Connection, dir: &Path, stamp: Option<&str>, filter: &
     }
     let texts: Vec<String> = pending.iter().take(BATCH).map(|x| x.1.clone()).collect();
     let (got, vectors) = passages(dir, texts, until)?;
-    ensure!(stamp.is_none_or(|s| got == s), "model changed during repair");
+    if let Repair::Pinned(expected) = policy {
+        if expected.or(before.as_deref()).is_some_and(|stamp| stamp != got) {
+            return Ok(false);
+        }
+    }
     bounded(db, until, || {
         let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
         activate(&tx, before.as_deref(), &got)?;

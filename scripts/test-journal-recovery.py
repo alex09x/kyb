@@ -153,6 +153,14 @@ def check(archive, root):
         assert sql(stamp) != previous and counts()[:2] == (6, 6)
         complete(5)
     assert not lookup("RAM session:private")
+    # An import that started without a model stamp must not overwrite one
+    # published before its worker ran, even if there is work left to do.
+    sql("UPDATE meta SET value='newer-profile' WHERE key='embedding'")
+    sql("DELETE FROM vectors WHERE chunk=(SELECT min(chunk) FROM vectors)")
+    before = sql(snapshot)
+    subprocess.run([server, "journal", "embed-pending"], cwd=repo, check=True, timeout=12,
+                   env=dict(env, KYB_PENDING_DB=str(index), KYB_PENDING_STAMP=""))
+    assert sql(stamp) == [("newer-profile",)] and sql(snapshot) == before
     print("Git recovery, rollback, hook link, vector scope, GC and model change passed")
 
 
