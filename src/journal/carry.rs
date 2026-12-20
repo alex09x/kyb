@@ -148,8 +148,10 @@ fn same_file(repo: &Repo, named: &str, rel: &str) -> bool {
         return p == std::path::Path::new(rel);
     }
     let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
-    // through a symlink too, the way capture resolved it
-    let real = std::fs::canonicalize(&p).ok();
+    // through a symlink too, the way capture resolved it: the path as named (a `..` after a
+    // link goes up from where the link points), else its folder when the file is gone
+    let named = std::path::Path::new(named);
+    let real = std::fs::canonicalize(named).ok().or_else(|| Some(std::fs::canonicalize(named.parent()?).ok()?.join(named.file_name()?)));
     p == normal(&repo.top.join(rel).to_string_lossy()) || p == top.join(rel) || real.is_some_and(|r| r == top.join(rel))
 }
 
@@ -205,8 +207,13 @@ fn targets<'a>(repo: &Repo, p: &Piece, own: &BTreeSet<String>, changed: &'a BTre
     if !exact.is_empty() || std::path::Path::new(n).is_absolute() {
         return exact;
     }
-    let n = normal(n).to_string_lossy().to_string();
-    mine.into_iter().filter(|f| f.ends_with(&format!("/{n}"))).collect()
+    // relative to a subdirectory: below it (`foo.rs` from `sub` is `sub/foo.rs`), or above it
+    // (`../foo.rs` from `sub` is `foo.rs`, or any `x/foo.rs` from deeper down)
+    let n = normal(n);
+    let up = n.starts_with("..");
+    let rest: std::path::PathBuf = n.components().skip_while(|c| matches!(c, std::path::Component::ParentDir)).collect();
+    let rest = rest.to_string_lossy().to_string();
+    mine.into_iter().filter(|f| f.ends_with(&format!("/{rest}")) || (up && **f == rest)).collect()
 }
 
 /// What one piece says about `head` in file `f`: Some(true) carried, Some(false)
@@ -225,8 +232,10 @@ fn piece_verdict(repo: &Repo, head: &str, p: &Piece, f: &str, diffs: &mut HashMa
         let wrote: Vec<&str> = w.lines().filter(|l| telling(l)).collect();
         if wrote.is_empty() {
             // an empty file written on purpose can be checked; masked or bare-symbol content not
+            // (and only when the commit makes it so: creates it or takes its lines away)
             if w.lines().all(|l| l.trim().is_empty()) {
-                return Some(at_head.is_ok_and(|t| t.trim().is_empty()));
+                let made = !minus.is_empty() || repo.git_checked(&["cat-file", "-e", &format!("{head}^:{f}")]).is_err();
+                return Some(made && at_head.is_ok_and(|t| t.trim_end_matches('\n') == w.trim_end_matches('\n')));
             }
             return None;
         }
