@@ -295,3 +295,9 @@ fn an_equals_sign_glued_to_kybs_token_is_part_of_it() {
     let (out, _) = redact(&format!("password=kyb_{}=private-suffix", "d".repeat(64)));
     assert!(!out.contains("private-suffix"), "{out}");
 }
+
+#[test]
+fn an_assignment_right_after_kybs_token_and_an_equals_sign() {
+    let (out, _) = redact(&format!(r#"kyb_{}=password="hunter2-synthetic""#, "e".repeat(64)));
+    assert!(!out.contains("hunter2-synthetic"), "{out}");
+}

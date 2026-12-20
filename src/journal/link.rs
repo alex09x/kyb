@@ -201,7 +201,11 @@ fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>) -> bool {
     let wrote = super::why::written(&input.to_string());
     let replaced = input["old_string"].as_str().unwrap_or("");
     let usable = |text: &str| -> BTreeSet<String> {
-        text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !l.contains(redact::MASK)).map(String::from).collect()
+        text.lines()
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .filter(|l| !l.trim().is_empty() && !l.contains(redact::MASK))
+            .map(String::from)
+            .collect()
     };
     let (added, removed) = (usable(&wrote), usable(replaced));
     files.iter().any(|f| {
@@ -219,9 +223,11 @@ fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>) -> bool {
         ]);
         // hunk lines only: a header ("+++ b/x") comes before the first "@@"
         let hunks: Vec<&str> = diff.lines().skip_while(|l| !l.starts_with("@@")).collect();
-        let has =
-            |sign: char, want: &BTreeSet<String>| hunks.iter().filter_map(|l| l.strip_prefix(sign)).any(|l| want.contains(l.trim_end()));
-        if added.is_empty() {
+        let has = |sign: char, want: &BTreeSet<String>| {
+            hunks.iter().filter_map(|l| l.strip_prefix(sign)).any(|l| want.contains(l.strip_suffix('\r').unwrap_or(l)))
+        };
+        // removed lines are evidence only for an edit that wrote nothing at all
+        if wrote.trim().is_empty() {
             !removed.is_empty() && has('-', &removed)
         } else {
             has('+', &added)
