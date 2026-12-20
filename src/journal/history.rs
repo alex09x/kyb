@@ -121,6 +121,9 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
         n += 1;
     }
     let mut linked = 0;
+    // newest first: a commit goes to the branch worked on last before it (a merge lands where
+    // the session that made it was working, not on a branch that only holds it by now)
+    work.sort_by_key(|w| std::cmp::Reverse(w.0));
     if !work.is_empty() {
         index::catch_up(repo, &db)?;
         // commits linked already, read once: `git notes list` prints "<note> <commit>"
