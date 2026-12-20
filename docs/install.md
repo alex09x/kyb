@@ -1,9 +1,48 @@
 # Install KYB on this machine (instructions for an AI coding agent)
 
-You are an AI coding agent (Claude Code, Codex, Antigravity, Qwen Code or similar) and the user
-asked you to install KYB (Know Your Business): a self-hosted, git-backed knowledge base
-that AI agents share. Follow these steps in order. Run every command yourself, and show
-the user what each one printed. Stop and ask the user whenever a step says so.
+Follow the path the user requested. For local session history in a single Git repository,
+use [Local journal only](#local-journal-only). For a shared service or a client connected
+to one, skip to [the server installer](#1-find-out-what-the-installer-will-do).
+
+## Local journal only
+
+Work in the intended Git checkout. This path needs no KYB HTTP service, access token
+or database server. The journal keeps a private Git store and a SQLite search index
+inside the repository's common Git directory.
+
+On Apple Silicon with Homebrew, install the CLI, host binary and Granite model together.
+Skip the installation if the current package is already present.
+
+```bash
+brew install alex09x/apps/kyb
+kyb journal help
+```
+
+There is no need to start a Homebrew service. Alternatively, extract the [Apple Silicon archive](https://github.com/alex09x/kyb/releases/latest)
+and put its `bin` directory on PATH. Keep the adjacent `share` directory in place.
+
+On Linux with a Rust toolchain and Mitts, install the host binary with
+`mitts install knowyourbusiness --locked`. Use `kyb-server journal` in place of
+`kyb journal` throughout this section. The binary alone supports word and prefix
+search. For multilingual search, follow the [model setup instructions](https://github.com/alex09x/kyb#journal-model).
+A server inside Docker cannot serve as the host executable for repository hooks.
+
+Before enabling capture, tell the user that this writes Git hooks and client settings
+and starts a background import of earlier Claude Code and Codex transcripts for this
+checkout. Enable it only in a trusted project where capture is wanted. Preserve existing
+hooks. If the installer reports a conflict, stop and report the affected path.
+
+```bash
+kyb journal install
+kyb journal recent
+```
+
+Follow the client's trust prompts and reload the agent. After a session, search for a
+phrase from it with `kyb journal search "retry delay"`, replacing the example phrase.
+A new project can have no sessions yet. Journal commands do not write to the shared
+knowledge base. Treat results as sensitive when passing them to a model.
+
+**Stop here for local use.** The rest of this guide installs or connects to a shared service.
 
 ## 1. Find out what the installer will do
 
@@ -18,7 +57,8 @@ It prints one `plan:` line and changes nothing. Tell the user what it means:
   and runs as a launchd agent; the data lives in `~/kyb/data`.
 - `server=docker`: the `ghcr.io/alex09x/kyb` image via Docker Compose in `~/kyb`, data in `~/kyb/data`.
 - `server=existing`: a KYB server already answers on port 9310; it is left alone.
-- `server=client`: only the CLI and the skill, for a server on another machine.
+- `server=client` connects the CLI and skill to an existing server. On Apple Silicon
+  it also installs the journal helper and model under `~/.local/libexec/kyb-journal`.
 
 If it printed an error instead (for example "Docker is installed but not usable here"), relay
 it, say what the user has to do, and stop.
@@ -36,9 +76,10 @@ curl -fsSL https://kybmemory.com/install.sh | bash
 curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client KYB_SERVER=<host> bash
 ```
 
-The installer writes to these places, and nothing else:
+Depending on the selected mode, the installer can update the following locations.
 
 - `~/.local/bin/kyb` and `~/.local/bin/kyb-hook`;
+- the client helper and model under `~/.local/libexec/kyb-journal` on Apple Silicon;
 - `~/.config/kyb/host`;
 - the skill in `~/.claude/skills/kyb`, `~/.codex/skills/kyb`, `~/.gemini/config/skills/kyb` and
   `~/.qwen/skills/kyb`, for each agent present;

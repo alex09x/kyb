@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-3LG1NMQXB9"></script>
 <script src="/assets/ga.js"></script>
-<title>KYB — Git-Backed Memory &amp; Incident Tracker for AI Agent Fleets</title>
-<meta name="description" content="KYB is a git-backed, searchable knowledge base and incident tracker for fleets of AI agents: every write is a commit, so you can ask what was true on a date. Hybrid BM25 + CPU vector search, no database. Open source, Rust, MIT.">
+<title>KYB — Local Agent Journal and Shared Knowledge Base</title>
+<meta name="description" content="Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.">
 <link rel="canonical" href="https://kybmemory.com/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#131720">
@@ -15,16 +15,16 @@
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="KYB — Know Your Business">
-<meta property="og:title" content="KYB — the shared memory your AI agent fleet keeps forgetting it needs">
-<meta property="og:description" content="KYB is a git-backed, searchable knowledge base and incident tracker for fleets of AI agents: every write is a commit, so you can ask what was true on a date. Hybrid BM25 + CPU vector search, no database. Open source, Rust, MIT.">
+<meta property="og:title" content="KYB — Local Agent Journal and Shared Knowledge Base">
+<meta property="og:description" content="Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.">
 <meta property="og:url" content="https://kybmemory.com/">
 <meta property="og:image" content="https://kybmemory.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="KYB — git-backed shared memory and incident tracker for AI agent fleets">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="KYB — shared memory for AI agent fleets">
-<meta name="twitter:description" content="KYB is a git-backed, searchable knowledge base and incident tracker for fleets of AI agents: every write is a commit, so you can ask what was true on a date. Hybrid BM25 + CPU vector search, no database. Open source, Rust, MIT.">
+<meta name="twitter:title" content="KYB — Local Agent Journal and Shared Knowledge Base">
+<meta name="twitter:description" content="Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.">
 <meta name="twitter:image" content="https://kybmemory.com/og.png">
 
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -36,22 +36,23 @@
 
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
-{"@type":"SoftwareApplication","name":"KYB — Know Your Business","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Docker","description":"KYB is a git-backed, searchable knowledge base and incident tracker for fleets of AI agents: every write is a commit, so you can ask what was true on a date. Hybrid BM25 + CPU vector search, no database. Open source, Rust, MIT.","url":"https://kybmemory.com/","softwareVersion":"0.10.3","license":"https://opensource.org/licenses/MIT","programmingLanguage":"Rust","author":{"@type":"Person","@id":"https://prod.codes/about/#person","name":"Alexander Panasenko","url":"https://prod.codes/about/","sameAs":["https://github.com/alex09x"]},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"codeRepository":"https://github.com/alex09x/kyb","@id":"https://kybmemory.com/#app","isBasedOn":{"@id":"https://github.com/alex09x/kyb#code"}},
+{"@type":"SoftwareApplication","name":"KYB — Know Your Business","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Docker","description":"Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.","url":"https://kybmemory.com/","softwareVersion":"0.10.3","license":"https://opensource.org/licenses/MIT","programmingLanguage":"Rust","author":{"@type":"Person","@id":"https://prod.codes/about/#person","name":"Alexander Panasenko","url":"https://prod.codes/about/","sameAs":["https://github.com/alex09x"]},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"codeRepository":"https://github.com/alex09x/kyb","@id":"https://kybmemory.com/#app","isBasedOn":{"@id":"https://github.com/alex09x/kyb#code"}},
 {"@type":"SoftwareSourceCode","@id":"https://github.com/alex09x/kyb#code","name":"KYB — Know Your Business","codeRepository":"https://github.com/alex09x/kyb","programmingLanguage":"Rust","license":"https://opensource.org/licenses/MIT","author":{"@id":"https://prod.codes/about/#person"}},
-{"@type":"WebSite","name":"KYB","url":"https://kybmemory.com/","description":"KYB is a git-backed, searchable knowledge base and incident tracker for fleets of AI agents: every write is a commit, so you can ask what was true on a date. Hybrid BM25 + CPU vector search, no database. Open source, Rust, MIT.","author":{"@id":"https://prod.codes/about/#person"}},
+{"@type":"WebSite","name":"KYB","url":"https://kybmemory.com/","description":"Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.","author":{"@id":"https://prod.codes/about/#person"}},
 {"@type":"FAQPage","mainEntity":[
-{"@type":"Question","name":"What is KYB?","acceptedAnswer":{"@type":"Answer","text":"KYB is a git-backed, searchable knowledge base and incident tracker for fleets of AI agents. It stores which servers exist, how services are wired, what broke and how it ended, and what work is still in flight — so the operational truth survives between agent sessions and across machines."}},
-{"@type":"Question","name":"Does KYB need a database?","acceptedAnswer":{"@type":"Answer","text":"No. Git is the canon: one markdown file per entry, one commit per change, and a commit sha is a version id. The Tantivy search index is a disposable cache rebuilt from git on every start."}},
-{"@type":"Question","name":"How does KYB search work?","acceptedAnswer":{"@type":"Answer","text":"Hybrid search: BM25 lexical scoring fused by reciprocal rank with vector search over every entry, using a bge-base-en-v1.5 int8 ONNX model on CPU. In a 2026-09-22 benchmark against a 643-entry base, round-trip LAN queries completed in ~7–9 ms. Without the model on disk the service degrades to lexical-only."}},
-{"@type":"Question","name":"Which AI agents does KYB support?","acceptedAnswer":{"@type":"Answer","text":"The installer wires the KYB skill into every agent it finds on a machine: Claude Code, Codex, Antigravity and Qwen Code. It writes a pointer into each agent's always-loaded global instructions, so the skill is discovered without being asked for. In addition, KYB serves native Model Context Protocol (MCP) over HTTP at POST /mcp."}},
-{"@type":"Question","name":"How do I install KYB?","acceptedAnswer":{"@type":"Answer","text":"One command: curl -fsSL https://kybmemory.com/install.sh | bash. It uses Homebrew on Apple Silicon macOS and Docker (ghcr.io/alex09x/kyb, linux/amd64 and arm64) elsewhere, then installs the kyb CLI and the agent skill. KYB_MODE=client KYB_SERVER=host installs only the CLI and skill. By hand: brew install alex09x/apps/kyb and brew services start kyb; or docker compose up -d with https://kybmemory.com/docker-compose.yml; or mitts install knowyourbusiness --locked for the server binary alone."}}]}]}
+{"@type":"Question","name":"What is KYB?","acceptedAnswer":{"@type":"Answer","text":"KYB provides a local journal for coding agent sessions and a shared knowledge base for operational decisions, tasks and incident reports. You can use them independently."}},
+{"@type":"Question","name":"Does KYB need a database?","acceptedAnswer":{"@type":"Answer","text":"The local journal uses Git and an embedded SQLite index. The shared service stores Markdown in Git and rebuilds its Tantivy index from that history. Neither requires a separate database server."}},
+{"@type":"Question","name":"How does KYB search work?","acceptedAnswer":{"@type":"Answer","text":"The local journal combines word search with on-device multilingual embeddings from Granite on Apple Silicon. The shared server uses BM25 and BGE to search English entries. Both support text search without a model."}},
+{"@type":"Question","name":"Which AI agents does KYB support?","acceptedAnswer":{"@type":"Answer","text":"The local journal supports hooks for Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot. It offers MCP tools over stdio. The shared service exposes its own MCP tools over HTTP."}},
+{"@type":"Question","name":"How do I install KYB?","acceptedAnswer":{"@type":"Answer","text":"For local use on an Apple Silicon Mac, run brew install alex09x/apps/kyb and then kyb journal install inside a trusted Git repository. To set up the shared service, follow the server installation instructions on this page."}}]}]}
 </script>
 
 <style>
 
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
-  html { scroll-behavior: smooth; }
+  html { scroll-behavior: smooth; scroll-padding-top: 82px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
   body {
     --bg: oklch(0.148 0.012 260);
     --bg2: oklch(0.185 0.014 260);
@@ -80,12 +81,30 @@
   [data-hover="1"]:hover, [data-hover="4"]:hover { filter: brightness(1.08); }
   [data-hover="3"]:hover, [data-hover="6"]:hover { color: var(--text) !important; }
   a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
-  @media (max-width: 900px) {
+  .journal-example { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; margin-bottom: 20px; }
+  .journal-example > div { background: var(--bg2); padding: 22px 24px; }
+  .journal-example > div + div { border-left: 1px solid var(--border); }
+  .journal-example h3 { margin: 0 0 10px; font: 600 16px 'Space Grotesk', sans-serif; }
+  .journal-example p { margin: 0; color: var(--muted); font-size: 15px; }
+  .journal-example pre { margin: 18px 0 0; color: var(--text); font: 14px/1.8 'IBM Plex Mono', monospace; overflow-x: auto; }
+  .journal-example code { font: inherit; }
+  .journal-example span { color: var(--violet); }
+  @media (max-width: 1010px) {
     nav div div:nth-child(3) { display: none !important; }
+  }
+  @media (max-width: 900px) {
+    .journal-example { grid-template-columns: minmax(0,1fr); }
+    .journal-example > div + div { border-left: 0; border-top: 1px solid var(--border); }
     section > div[style*="grid-template-columns: 1.1fr"],
     section > div[style*="grid-template-columns: 1fr 1fr"] { grid-template-columns: 1fr !important; }
   }
   @media (max-width: 600px) {
+    header { display: flex; flex-direction: column; padding-top: 46px !important; }
+    header > div:first-child { align-self: flex-start; }
+    header .release-facts { order: 1; }
+    #journal { padding-inline: 16px !important; }
+    .journal-example > div { padding: 18px 16px; }
+    .journal-example pre { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
     #citation { padding-left: 16px !important; padding-right: 16px !important; }
     #citation > div { padding: 24px 16px !important; }
   }
@@ -109,7 +128,8 @@
       </a>
       <div style="flex: 1;"></div>
       <div style="display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 500;">
-        <a href="#how" style="color: var(--muted);">How it works</a>
+        <a href="#journal" style="color: var(--violet);">Local journal</a>
+        <a href="#how" style="color: var(--muted);">Shared base</a>
         <a href="#incidents" style="color: var(--muted);">Incidents</a>
         <a href="#tasks" style="color: var(--muted);">Tasks</a>
         <a href="#skill" style="color: var(--muted);">Skill</a>
@@ -137,29 +157,29 @@
     </div>
 
     <h1 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(38px, 6vw, 68px); line-height: 1.03; letter-spacing: -0.025em; margin: 0 0 24px; max-width: 16ch; text-wrap: balance;">
-      The shared memory your <span style="color: var(--accent);">AI agent fleet</span> keeps forgetting it needs.
+      Find the session behind a <span style="color: var(--accent);">code change.</span>
     </h1>
 
     <p style="font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 62ch; margin: 0 0 20px; text-wrap: pretty;">
-      <strong style="color: var(--text); font-weight: 600;">KYB — Know Your Business</strong> is a git-backed, searchable knowledge base for fleets of AI agents. Which servers exist, how services are wired, what broke and how it ended, what is still open — the operational truth that survives between sessions and across machines. Every write keeps the attribution its client supplied: which agent, and when known, which session and workspace.
+      <strong style="color: var(--text); font-weight: 600;">KYB</strong> keeps a searchable journal of agent sessions in your Git repository. It works without a KYB server. For decisions, tasks and incidents across machines, use the shared knowledge base. You can use either mode on its own or both together.
     </p>
 
-    <div style="display: flex; flex-wrap: wrap; gap: 9px; margin: 26px 0 32px;">
+    <div class="release-facts" style="display: flex; flex-wrap: wrap; gap: 9px; margin: 26px 0 32px;">
       <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">license</span><span style="padding: 4px 9px; background: var(--accent-dim); color: var(--text);">MIT</span></span>
-      <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">tests</span><span style="padding: 4px 9px; background: oklch(0.40 0.09 150); color: var(--text);">547 test cases</span></span>
-      <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">search</span><span style="padding: 4px 9px; background: var(--panel2); color: var(--text);">hybrid · ~7–9ms LAN</span></span>
+      <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">tests</span><span style="padding: 4px 9px; background: oklch(0.40 0.09 150); color: var(--text);">704 passed · v0.10.3</span></span>
+      <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">search</span><span style="padding: 4px 9px; background: var(--panel2); color: var(--text);">server · ~7–9ms LAN</span></span>
       <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">rust</span><span style="padding: 4px 9px; background: var(--panel2); color: var(--text);">edition 2021</span></span>
       <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">release</span><span style="padding: 4px 9px; background: oklch(0.40 0.09 300); color: var(--text);">v0.10.3 · brew · docker · mitts</span></span>
     </div>
 
     <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
-      <a href="https://github.com/alex09x/kyb" style="display: inline-flex; align-items: center; gap: 9px; padding: 13px 22px; border-radius: 11px; background: var(--accent); color: oklch(0.15 0.01 260); font-weight: 700; font-size: 15px;" data-hover="1">
-        <span style="color: oklch(0.15 0.01 260);">★</span> Star on GitHub
+      <a href="#journal" style="display: inline-flex; align-items: center; gap: 9px; padding: 13px 22px; border-radius: 11px; background: var(--accent); color: oklch(0.15 0.01 260); font-weight: 700; font-size: 15px;" data-hover="1">
+        Start a local journal →
       </a>
       <a href="#install" style="display: inline-flex; align-items: center; gap: 9px; padding: 13px 22px; border-radius: 11px; background: var(--panel); border: 1px solid var(--border); color: var(--text); font-weight: 600; font-size: 15px;" data-hover="2">
-        Install →
+        Set up a shared server →
       </a>
-      <a href="#api" style="display: inline-flex; align-items: center; gap: 9px; padding: 13px 20px; border-radius: 11px; color: var(--muted); font-weight: 600; font-size: 15px;" data-hover="3">
+      <a href="https://github.com/alex09x/kyb#readme" style="display: inline-flex; align-items: center; gap: 9px; padding: 13px 20px; border-radius: 11px; color: var(--muted); font-weight: 600; font-size: 15px;" data-hover="3">
         Read the docs
       </a>
     </div>
@@ -172,7 +192,7 @@
         <span style="width: 12px; height: 12px; border-radius: 50%; background: oklch(0.68 0.16 25);"></span>
         <span style="width: 12px; height: 12px; border-radius: 50%; background: oklch(0.82 0.14 85);"></span>
         <span style="width: 12px; height: 12px; border-radius: 50%; background: oklch(0.78 0.15 150);"></span>
-        <span style="flex: 1; text-align: center; font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--faint);">agent@fleet — kyb — 96×26</span>
+        <span style="flex: 1; text-align: center; font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--faint);">shared server · kyb</span>
       </div>
       <pre role="region" tabindex="0" aria-label="KYB terminal example" style="margin: 0; padding: 24px 26px; font-family: 'IBM Plex Mono'; font-size: 14px; line-height: 1.85; color: var(--text); overflow-x: auto;"><span style="display:block;"><span style="color: var(--good);">$</span> kyb query <span style="color: var(--incident);">"which servers run clickhouse?"</span></span><span style="display:block;"><span style="color: var(--accent);">orders-api-architecture</span><span style="color: var(--muted);">  ·  score 0.867  ·  #infra #clickhouse</span></span><span style="display:block;"><span style="color: var(--muted);">  "orders_api on host-a is the single write path into ClickHouse (gRPC :9000)"</span></span><span style="display:block;">&nbsp;</span><span style="display:block;"><span style="color: var(--good);">$</span> kyb incident --key inc-2026-08-06-orders-api-oom --severity <span style="color: var(--incident);">critical</span></span><span style="display:block;"><span style="color: var(--muted);">created · status </span><span style="color: var(--incident);">open</span><span style="color: var(--muted);"> · hints: add a `detection` check, link `knowledge`</span></span><span style="display:block;">&nbsp;</span><span style="display:block;"><span style="color: var(--good);">$</span> kyb task-status task-raise-log-retention --status <span style="color: var(--violet);">in_progress</span> --assignee agent-a</span><span style="display:block;"><span style="color: var(--muted);">moved · assignee=agent-a · title, body, tags and priority untouched</span></span><span style="display:block;">&nbsp;</span><span style="display:block;"><span style="color: var(--good);">$</span> kyb query <span style="color: var(--incident);">"why did the order service keep restarting"</span>   <span style="color: var(--faint);"># no keyword overlap</span></span><span style="display:block;"><span style="color: var(--accent);">inc-2026-08-06-orders-api-oom</span><span style="color: var(--muted);">  ·  resolved  ·  semantic hit ✓</span></span><span style="display:block;"><span style="color: var(--good);">$</span> <span style="display: inline-block; width: 9px; height: 17px; background: var(--accent); vertical-align: -3px; animation: kybBlink 1.1s steps(1) infinite;"></span></span></pre>
     </div>
@@ -198,7 +218,7 @@
         </div>
 
         <div style="background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px;">
-          <div style="font-family: 'IBM Plex Mono'; font-size: 12px; color: var(--good); margin-bottom: 6px;">Fast setup in 3 steps</div>
+          <div style="font-family: 'IBM Plex Mono'; font-size: 12px; color: var(--good); margin-bottom: 6px;">Shared server setup</div>
           <div style="font-size: 14.5px; color: var(--muted); line-height: 1.6;">
             <strong style="color: var(--text);">1. Launch the server:</strong> <code style="font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--good);">brew install alex09x/apps/kyb &amp;&amp; brew services start kyb</code> (or anywhere: <code style="font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--good);">curl -fsSL https://kybmemory.com/install.sh | bash</code>, which picks Homebrew or Docker).<br><br>
             <strong style="color: var(--text);">2. Wire your fleet:</strong> On every other machine: <code style="font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--good);">curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client KYB_SERVER=&lt;host&gt; bash</code> installs the CLI and the skill, or connect directly over native HTTP MCP via <code style="font-family: 'IBM Plex Mono'; font-size: 12.5px; color: var(--good);">POST /mcp</code>.<br><br>
@@ -212,14 +232,14 @@
   <!-- ===================== FEATURES ===================== -->
   <section id="how" style="max-width: 1120px; margin: 88px auto 0; padding: 0 28px;">
     <div style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--accent); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;">// How it works</div>
-    <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 12px;">Seven ideas, one operational truth.</h2>
-    <p style="font-size: 18px; color: var(--muted); max-width: 60ch; margin: 0 0 38px;">No database, no namespaces, no ceremony. Just git, a disposable index, and a search that actually finds things.</p>
+    <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 12px;">How the shared knowledge base works</h2>
+    <p style="font-size: 18px; color: var(--muted); max-width: 60ch; margin: 0 0 38px;">Keep verified decisions and incident reports in Git. Agents on other machines can read them through the KYB server.</p>
 
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px;">
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 24px;">
         <div style="width: 40px; height: 40px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); display: grid; place-items: center; font-family: 'IBM Plex Mono'; color: var(--accent); font-size: 18px; margin-bottom: 16px;">⎇</div>
         <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 19px; margin: 0 0 8px;">Git is the canon</h3>
-        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">One markdown file per entry, one commit per change. <strong style="color: var(--text); font-weight: 600;">A commit sha is a version id.</strong> There is no database — history, diff and rollback come for free, and any text editor can read the canon.</p>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">One markdown file per entry, one commit per change. <strong style="color: var(--text); font-weight: 600;">A commit sha is a version id.</strong> Git keeps the history, so you can compare revisions and roll back a change.</p>
       </div>
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 24px;">
         <div style="width: 40px; height: 40px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); display: grid; place-items: center; font-family: 'IBM Plex Mono'; color: var(--accent); font-size: 18px; margin-bottom: 16px;">⌕</div>
@@ -243,7 +263,7 @@
       </div>
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 24px;">
         <div style="width: 40px; height: 40px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); display: grid; place-items: center; font-family: 'IBM Plex Mono'; color: var(--good); font-size: 18px; margin-bottom: 16px;">⌂</div>
-        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 19px; margin: 0 0 8px;">Local, private, no secrets</h3>
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 19px; margin: 0 0 8px;">Server access</h3>
         <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">Binds to <span style="font-family: 'IBM Plex Mono'; font-size: 13px;">127.0.0.1</span> by default. To serve a trusted LAN, opt into one exact private interface and set <span style="font-family: 'IBM Plex Mono'; font-size: 13px;">KYB_AUTH</span>: the server will not start on a reachable address while it is unset. Out of the box tokens are <strong style="color: var(--text); font-weight: 600;">off</strong> and the service speaks plain HTTP, so never publish port 9310 to the internet as it is: turn tokens on and put TLS in front first. Writes that look like a token, key or password are rejected: store pointers, never credentials.</p>
       </div>
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 24px;">
@@ -473,25 +493,40 @@
 
   <!-- ===================== LOCAL SESSION JOURNAL ===================== -->
   <section id="journal" style="max-width: 1120px; margin: 90px auto 0; padding: 0 28px;">
-    <div style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--violet); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;">// Journal</div>
-    <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 12px;">What happened in this project, kept in this project.</h2>
-    <p style="font-size: 18px; color: var(--muted); max-width: 64ch; margin: 0 0 34px;">The base holds what a fleet verified and decided. <span style="font-family: 'IBM Plex Mono'; font-size: 15px;">kyb journal</span> holds what happened in one repository: each prompt, reply, tool call and edit, recorded by the agents' own hooks into a private git store under <span style="font-family: 'IBM Plex Mono'; font-size: 15px;">.git</span>. It never leaves the machine: a pre-push hook refuses it.</p>
+    <div style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--violet); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;">// Local journal</div>
+    <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 12px;">One repository. No KYB server required.</h2>
+    <p style="font-size: 18px; color: var(--muted); max-width: 66ch; margin: 0 0 28px;">An agent changed the retry delay yesterday. Open the project today and search for the reason, even if you’ve switched agents. The journal keeps prompts, replies, tool calls and edits reported by your project hooks.</p>
+    <div class="journal-example">
+      <div>
+        <h3><span>01</span> &nbsp; Set up a trusted Git project</h3>
+        <p>On an Apple Silicon Mac with Homebrew, run these commands inside the repository. The second installs hooks and starts importing earlier Claude Code and Codex sessions for this checkout.</p>
+        <pre tabindex="0" aria-label="Local journal setup"><code>brew install alex09x/apps/kyb
+kyb journal install</code></pre>
+      </div>
+      <div>
+        <h3><span>02</span> &nbsp; Find a conversation</h3>
+        <p>Reload your agent and follow its trust prompts. After a session, list recent work or look up a phrase you used. A new journal can be empty while earlier sessions import.</p>
+        <pre tabindex="0" aria-label="Local journal search"><code>kyb journal recent
+kyb journal search "retry delay"</code></pre>
+      </div>
+    </div>
+    <p style="color: var(--muted); font-size: 15px; margin: 0 0 30px;">Already have the CLI and host binary? Start with <code>kyb journal install</code>. <a href="https://github.com/alex09x/kyb/blob/main/docs/install.md#local-journal-only">Other installation options</a> · <a href="https://github.com/alex09x/kyb#journal-model">Model setup</a></p>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start;">
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
-        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">One install, nine clients</h3>
-        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;"><span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">kyb journal install</span> sets up hooks for Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot, and git hooks that tie each commit to the turns that made it. The links follow amend and rebase, and a squash merge on the server is mapped after the pull. The same command approves its hooks in Codex, registers the search tools in Claude Code, and imports the sessions both agents ran in the project before, with the commits they made (<span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">kyb journal history</span>). One plugin file works in both OpenCode 1 and OpenCode 2. Qwen Code and Pi ask once, in an interactive session in the project, before they load the hooks; the install tells you.</p>
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Nine supported clients</h3>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">KYB detects Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot. For local MCP tools, run <code>kyb journal mcp</code> over stdio in the checkout. The shared server has a separate <a href="#mcp">HTTP endpoint</a>.</p>
       </div>
-      <div style="border-radius: 14px; border: 1px solid var(--border); background: oklch(0.185 0.014 260 / 0.5); padding: 22px 24px;">
-        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Memory that branches with the code</h3>
-        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">A branch sees its own work, main up to where it forked, and other sessions once their commits are merged. Work on a branch that was never merged stays out of view; <span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">scope:all</span> shows everything.</p>
-      </div>
-      <div style="border-radius: 14px; border: 1px solid var(--border); background: oklch(0.185 0.014 260 / 0.5); padding: 22px 24px;">
-        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Why is this line here?</h3>
-        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;"><span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">kyb journal why src/app.rs:42</span> follows the line to its commit and the commit to the request that led to it. <span style="font-family: 'IBM Plex Mono'; font-size: 13.5px; color: var(--violet);">search</span> combines BM25 and vectors and weighs matches by age, so the newer of two close facts comes first. Agents get the same reads over MCP.</p>
+      <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Follow a change across branches</h3>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">Use <code>kyb journal why PATH:LINE</code> to trace a committed line to a session. Search follows the current branch, earlier main history and work linked to merged commits. Add <code>scope:all</code> to search across branches.</p>
       </div>
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
         <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Search across languages</h3>
-        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">Ask in Russian about a change described in English. The journal masks secrets and keeps the original language. On Apple Silicon, IBM Granite Embedding 97M Multilingual R2 runs locally and exits after five idle minutes. Without the model you can still search by word or prefix.</p>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">Ask in Russian about a change described in English. Apple Silicon packages include IBM Granite Embedding 97M Multilingual R2. One local process handles embeddings and exits after five idle minutes. Without the model you can still search by word or prefix.</p>
+      </div>
+      <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
+        <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">What stays on your machine</h3>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">History and its SQLite index live under the repository’s Git directory. The journal masks known secrets and does not publish sessions to the shared base. Treat results as sensitive. Your agent may pass them to its model provider.</p>
       </div>
     </div>
   </section>
@@ -712,7 +747,8 @@
   <!-- ===================== INSTALL ===================== -->
   <section id="install" style="max-width: 1120px; margin: 90px auto 0; padding: 0 28px;">
     <div style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--accent); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;">// Install</div>
-    <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 14px;">Up in one command.</h2>
+    <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 0 0 14px;">Set up the shared server</h2>
+    <p style="font-size: 16px; color: var(--muted); margin: 0 0 16px;">Only need session history in one repository? <a href="#journal">Use the local journal instead.</a></p>
     <p style="font-size: 17px; color: var(--muted); max-width: 64ch; margin: 0 0 22px; text-wrap: pretty;">The installer looks at the machine and picks the way to run the server: Homebrew on Apple Silicon, or the checked release archive under launchd where there is no Homebrew; Docker on Linux. Then it installs the <span style="font-family: 'IBM Plex Mono'; font-size: 14px; color: var(--accent);">kyb</span> CLI and wires the skill into Claude Code, Codex, Antigravity and Qwen Code. Run it again to upgrade.</p>
     <div style="border-radius: 14px; border: 1px solid var(--border); overflow: hidden; margin-bottom: 16px;">
       <div style="padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); font-family: 'Space Grotesk'; font-weight: 600; font-size: 15px;">Or paste this into your agent</div>
