@@ -198,18 +198,22 @@ pub(super) fn claude_mcp(bin: &str, top: &Path, exe: &str) -> String {
     // registered before: kept when it runs this binary, otherwise registered again for it (an
     // install from another place would leave the search tools on a binary that may be gone)
     let exists = added.as_ref().is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("already exists"));
+    // the command it runs now, when `claude mcp get` says so
     let current = || {
-        let shown = claude(&["mcp", "get", "kyb-journal"]).map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-        shown.lines().find_map(|l| l.trim().strip_prefix("Command:").map(|c| c.trim().to_string()))
+        let shown = claude(&["mcp", "get", "kyb-journal"]).ok().filter(|o| o.status.success())?;
+        String::from_utf8_lossy(&shown.stdout).lines().find_map(|l| l.trim().strip_prefix("Command:").map(|c| c.trim().to_string()))
     };
     let again = || {
         let _ = claude(&["mcp", "remove", "--scope", "local", "kyb-journal"]);
         claude(&add)
     };
-    match (exists, added) {
-        (true, _) if current().as_deref() == Some(exe) => "claude: MCP kyb-journal already registered".into(),
-        (true, _) if again().is_ok_and(|o| o.status.success()) => "claude: MCP kyb-journal registered again, for this binary".into(),
-        (false, Ok(o)) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
+    let registered = if exists { Some(current()) } else { None };
+    match (registered, added) {
+        (Some(Some(c)), _) if c == exe => "claude: MCP kyb-journal already registered".into(),
+        // a registration whose command is not known is left as it is
+        (Some(None), _) => "claude: MCP kyb-journal already registered (check its command: claude mcp get kyb-journal)".into(),
+        (Some(Some(_)), _) if again().is_ok_and(|o| o.status.success()) => "claude: MCP kyb-journal registered again, for this binary".into(),
+        (None, Ok(o)) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
         _ => format!("claude: register the search tools by hand: claude mcp add --scope local kyb-journal -- {} journal mcp", quote(exe)),
     }
 }
