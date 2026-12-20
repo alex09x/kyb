@@ -152,9 +152,16 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
                     continue;
                 }
                 // a commit noted already goes through once more: a run cut short between its
-                // note and its commit events finishes them there
+                // note and its commit events finishes them there, on the branch the note names
                 let was_noted = noted.contains(sha);
-                if link::link_at(repo, &db, sha, &redact::ident(branch), at)?.is_some() && !was_noted {
+                let on = if was_noted {
+                    let note = repo.read_note(sha);
+                    let named = link::note_entries(&note).into_iter().flat_map(|(_, s)| s).find_map(|s| s.branch);
+                    named.unwrap_or_else(|| redact::ident(branch))
+                } else {
+                    redact::ident(branch)
+                };
+                if link::link_at(repo, &db, sha, &on, at)?.is_some() && !was_noted {
                     linked += 1;
                 }
                 if was_noted || !repo.read_note(sha).is_empty() {

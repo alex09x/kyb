@@ -350,7 +350,7 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
             // made here, tied already, or a note git copied onto a rebased or amended commit:
             // each of its sessions gets the commit event the copy lacks, so the commit is seen
             // where it landed (a tie cut short is finished the same way)
-            link::recover(repo, &db, c, branch, &changed, &existing)?;
+            link::recover(repo, &db, c, branch, &changed, &existing, chrono::Utc::now().timestamp())?;
             continue;
         }
         // one entry per session, its spans joined per worktree

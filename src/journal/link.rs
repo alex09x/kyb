@@ -159,6 +159,7 @@ pub(super) fn recover(
     branch: &str,
     changed: &BTreeSet<String>,
     note: &str,
+    at: i64,
 ) -> Result<Option<String>> {
     let entries = note_entries(note);
     if entries.is_empty() {
@@ -175,7 +176,9 @@ pub(super) fn recover(
         if spans.iter().all(inside) {
             continue;
         }
-        last = Some(write(repo, db, session, commit_event(repo, session, head, branch, changed, spans))?);
+        let mut ev = commit_event(repo, session, head, branch, changed, spans);
+        ev["at"] = Value::from(at);
+        last = Some(write(repo, db, session, ev)?);
     }
     Ok(last)
 }
@@ -231,7 +234,7 @@ pub(super) fn link_at(repo: &Repo, db: &Connection, head: &str, branch: &str, no
     let existing = repo.read_note(&head);
     if !existing.is_empty() {
         // already attributed: never overwrite, but finish a link whose commit event is missing
-        return recover(repo, db, &head, &branch, &changed, &existing);
+        return recover(repo, db, &head, &branch, &changed, &existing, now);
     }
     let since_at = now - LINK_WINDOW_S;
     // evidence from this line of work only: this worktree, on this branch or made at the
