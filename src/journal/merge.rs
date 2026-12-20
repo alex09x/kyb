@@ -174,7 +174,13 @@ fn line_counts(repo: &Repo, c: &str) -> LineCounts {
 
 /// Whether commit `c` carries the change of `source` (see carried).
 pub(super) fn carries(repo: &Repo, c: &str, source: &str) -> bool {
-    tree_entries(repo, c).is_some_and(|tree| carried(repo, &tree, &line_counts(repo, c), source))
+    !made_after(repo, c, source) && tree_entries(repo, c).is_some_and(|tree| carried(repo, &tree, &line_counts(repo, c), source))
+}
+
+/// Whether `source` was made on top of `c` (c is its ancestor): a commit after `c`, even
+/// one that puts an old line back, cannot be where `c`'s content came from.
+fn made_after(repo: &Repo, c: &str, source: &str) -> bool {
+    repo.git_checked(&["merge-base", "--is-ancestor", c, source]).is_ok()
 }
 
 /// Whether the squash `c` carries the change of `source`, file by file: the file ends as
@@ -266,7 +272,7 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
         // found here is a local, unmerged commit with the same subject and file
         let state = c_state.get_or_insert_with(|| tree_entries(repo, c).map(|t| (t, line_counts(repo, c))));
         if let Some((tree, lines)) = state {
-            out.extend(heads.into_iter().filter(|h| carried(repo, tree, lines, h)));
+            out.extend(heads.into_iter().filter(|h| !made_after(repo, c, h) && carried(repo, tree, lines, h)));
         }
     }
     out.remove(c);

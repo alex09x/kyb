@@ -13,11 +13,13 @@
 //! KYB holds what a fleet verified and decided; the journal holds what happened, here.
 
 pub mod capture;
+mod carry;
 pub mod commands;
 mod fast;
 pub mod git;
 pub mod index;
 pub mod install;
+pub mod language;
 pub mod link;
 pub mod maintain;
 pub mod mcp;
@@ -38,6 +40,8 @@ mod tests_edges;
 mod tests_links;
 #[cfg(test)]
 mod tests_review;
+#[cfg(test)]
+mod tests_round2;
 #[cfg(test)]
 mod tests_scope;
 

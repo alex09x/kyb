@@ -171,6 +171,8 @@ fn carried_link(
             &format!(":(literal){path}"),
         ]);
         let holds = repo.git(&["cat-file", "-p", &format!("{head}:{path}")]).lines().any(|l| l.trim() == text);
+        // `carries` refuses a linked commit made on top of the blamed one (a branch that put
+        // an old line back)
         (!touched.trim().is_empty() && holds && super::merge::carries(repo, commit, &head)).then_some(spans)
     })
 }

@@ -301,3 +301,16 @@ fn an_assignment_right_after_kybs_token_and_an_equals_sign() {
     let (out, _) = redact(&format!(r#"kyb_{}=password="hunter2-synthetic""#, "e".repeat(64)));
     assert!(!out.contains("hunter2-synthetic"), "{out}");
 }
+
+#[test]
+fn a_quoted_kyb_token_does_not_swallow_the_next_options_key() {
+    let t = format!("kyb_{}", "0".repeat(64));
+    for text in [
+        format!(r#"tool "{t}" --password "syntheticdemo""#),
+        format!(r#"tool '{t}' --password 'syntheticdemo'"#),
+        format!(r#"tool "{t}" password="syntheticdemo""#),
+    ] {
+        let (out, _) = redact(&text);
+        assert!(!out.contains("syntheticdemo") && !out.contains(&t), "{out}");
+    }
+}

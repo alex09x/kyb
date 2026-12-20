@@ -52,12 +52,6 @@ fn patterns() -> &'static [Pat] {
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", Kind::Plain),
             // a key cut off before its end marker (`head id_rsa`): mask through the end of the text
             p(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*", Kind::Plain),
-            // KYB's own access token (`kyb_` and 64 hex digits, as auth prints it), before any
-            // pattern that would mask only a part of it, wherever it sits inside a word, with
-            // whatever is glued to its end up to a separator, so an assignment never sees
-            // "[redacted]-rest"; a quoted value the tail runs into is masked with it, so
-            // `kyb_…=password="x"` never leaves `"x"` behind a mask
-            p(r#"(?i)kyb_[0-9a-f]{64}[^\s"'`,;&]*(?:"(?:\\.|[^"\\\n])*"?|'[^'\n]*'?)?"#, Kind::Plain),
             // an HTTP Authorization header: the whole value whatever the scheme, Digest's
             // quoted parameters included; quoted (JSON) or to the end of the line, which may
             // be the next one
@@ -100,6 +94,11 @@ fn patterns() -> &'static [Pat] {
             p(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<s>[^\s/@]+)@", Kind::Plain),
             // key = value without quotes, any length; a scheme word goes with its credential
             p(&format!(r#"{k}(?P<s>(?i:(?:basic|bearer|token|digest|negotiate)[ \t]+)?[^\s"'`,;}}\]]+)"#), Kind::Assignment),
+            // KYB's own access token (`kyb_` and 64 hex digits, as auth prints it), wherever it
+            // sits, a word around it included. Last: a key before it (`--password kyb_…-rest`)
+            // has masked its whole value already, glued tail and all, and no quote, `=` or key
+            // after it can be taken for a part of it
+            p(r"(?i)kyb_[0-9a-f]{64}", Kind::Plain),
         ]
     })
 }
