@@ -140,13 +140,114 @@ fn agents_file(repo: &Repo) -> Result<PathBuf> {
 pub fn worktree(repo: &Repo, exe: &str) -> Result<Vec<String>> {
     let Ok(list) = std::fs::read_to_string(agents_file(repo)?) else { return Ok(vec![]) };
     let mut done = vec![];
-    for agent in list.split_whitespace() {
+    let agents: Vec<String> = list.split_whitespace().map(String::from).collect();
+    for agent in &agents {
         match agent_hooks::install(repo, exe, agent) {
             Ok(note) => done.push(note),
             Err(e) => done.push(format!("skipped {agent}: {e}")),
         }
     }
+    // Codex and Claude Code can take seconds to answer, or hang: git waits for this hook, so
+    // they are set up in the background
+    if agents.iter().any(|a| a == "codex" || a == "claude") {
+        done.push(match super::history::background(repo, exe, "clients") {
+            Ok(log) => format!("codex/claude setup for this checkout runs in the background (result in {})", log.display()),
+            Err(e) => format!("codex/claude setup not started ({e:#}); run `kyb journal clients` here"),
+        });
+    }
     Ok(done)
+}
+
+/// `journal clients`: what `clients` sets up, for the agents the project was installed with.
+pub fn clients_here(repo: &Repo, exe: &str) -> Result<Vec<String>> {
+    let Ok(list) = std::fs::read_to_string(agents_file(repo)?) else { return Ok(vec![]) };
+    let agents: Vec<String> = list.split_whitespace().map(String::from).collect();
+    Ok(clients(repo, exe, &agents))
+}
+
+/// What a client keeps outside the project's files, for this checkout: Codex's trust in the
+/// project and our hooks, and the journal's search tools in Claude Code. Neither stops the
+/// install; a failure says what to do by hand.
+fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
+    let mut done = vec![];
+    if agents.iter().any(|a| a == "codex") {
+        done.push(match super::codex_trust::trust(&repo.top, exe) {
+            Ok(note) => note,
+            Err(e) => format!(
+                "codex: could not approve the journal hooks ({e:#}); start codex here, trust the project and answer \
+                 'Trust all and continue' when it asks to review hooks: until then codex records nothing"
+            ),
+        });
+    }
+    if agents.iter().any(|a| a == "claude") {
+        let bin = std::env::var("KYB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(["mcp", "add", "--scope", "local", "kyb-journal", "--", exe, "journal", "mcp"]).current_dir(&repo.top);
+        let added = bounded(cmd, std::time::Duration::from_secs(30));
+        done.push(match added {
+            Ok(o) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
+            Ok(o) if String::from_utf8_lossy(&o.stderr).contains("already exists") => "claude: MCP kyb-journal already registered".into(),
+            _ => {
+                format!("claude: register the search tools by hand: claude mcp add --scope local kyb-journal -- {} journal mcp", quote(exe))
+            }
+        });
+    }
+    done
+}
+
+/// A client command's output, or an error when it has not finished within `limit` (then it is
+/// killed: a client that hangs must not hold the install).
+pub(super) fn bounded(mut cmd: std::process::Command, limit: std::time::Duration) -> Result<std::process::Output> {
+    use std::process::Stdio;
+    // a group of its own: on a timeout everything it started goes too, and with it the pipes
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // read as it comes: a full pipe would stop the client before it exits
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = vec![];
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let until = std::time::Instant::now() + limit;
+    let pid = child.id();
+    // past the limit: the whole group goes (what the client started may hold the pipes open
+    // after the client itself is gone)
+    let stop = |child: &mut std::process::Child| -> anyhow::Error {
+        // SAFETY: killpg only sends a signal; the group is the child's own (process_group(0)
+        // above), so its id is the child's pid and nothing outside it is signalled
+        #[cfg(unix)]
+        let group = unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) } == 0;
+        #[cfg(not(unix))]
+        let group = false;
+        let _ = child.kill();
+        let _ = child.wait();
+        let left = if group { "" } else { "; what it started may still run" };
+        anyhow::anyhow!("no answer in {}s{left}", limit.as_secs())
+    };
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if std::time::Instant::now() >= until {
+            return Err(stop(&mut child));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut read = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).map_err(|_| stop(&mut child))
+    };
+    let stdout = read(out)?;
+    let stderr = read(err)?;
+    Ok(std::process::Output { status, stdout, stderr })
 }
 
 pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>> {
@@ -239,10 +340,7 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
             done.push(write_hook(&hooks, name, &tie(guard, start))?);
         }
     }
-    done.push(format!(
-        "search tools for the agents (MCP over stdio): {} journal mcp - e.g. `claude mcp add --scope local kyb-journal -- {} journal mcp`",
-        quote(exe),
-        quote(exe)
-    ));
+    done.extend(clients(repo, exe, agents));
+    done.push(format!("search tools for other agents (MCP over stdio): {} journal mcp", quote(exe)));
     Ok(done)
 }

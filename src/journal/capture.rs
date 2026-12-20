@@ -146,6 +146,37 @@ fn reply_of(payload: &Value) -> String {
 pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>> {
     let cwd = payload["cwd"].as_str().unwrap_or(".");
     let repo = Repo::find(Path::new(cwd))?;
+    let Some((session, kind, data, masked)) = event_of(&repo, hook, payload) else { return Ok(None) };
+    write(&repo, &Place::of(&repo), &session, agent, kind, data, chrono::Utc::now().timestamp(), masked).map(Some)
+}
+
+/// One event of a past session, rebuilt from its transcript: time, hook, the payload the
+/// hook would have got, and the branch it was made on when the transcript says.
+pub(super) type Past = (i64, &'static str, Value, Option<String>);
+
+/// Events of a past session written as its hooks would have written them: at their own time
+/// and branch, and at `head`, the commit HEAD was on when the session began.
+pub(super) fn replay(repo: &Repo, agent: &str, head: &str, events: &[Past]) -> Result<usize> {
+    let mut place = Place::of(repo);
+    place.bulk = true;
+    place.head = head.to_string();
+    let mut n = 0;
+    for (at, hook, payload, branch) in events {
+        // stored and compared as `Repo::head` gives it. A branch the transcript does not name is
+        // stored as "?", which git allows in no ref name (not as the branch checked out today,
+        // nor "", a detached HEAD), so its work claims no commit
+        place.branch = branch.as_deref().map_or_else(|| "?".to_string(), redact::ident);
+        if let Some((session, kind, data, masked)) = event_of(repo, hook, payload) {
+            write(repo, &place, &session, agent, kind, data, *at, masked)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// The session, event type, data and the count masked already, for one hook payload.
+fn event_of(repo: &Repo, hook: &str, payload: &Value) -> Option<(String, &'static str, Value, usize)> {
+    let cwd = payload["cwd"].as_str().unwrap_or(".");
     let session = match &payload["session_id"] {
         Value::String(s) if !s.is_empty() => s.clone(),
         Value::Null => "unknown".into(),
@@ -187,7 +218,7 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
                 || (tool == "str_replace_editor"
                     && matches!(input["command"].as_str(), Some("create" | "str_replace" | "insert" | "undo_edit")));
             let kind = if changes_file && payload["is_error"] != true { "edit" } else { "tool" };
-            let files = files_of_call(&repo, Path::new(cwd), &input);
+            let files = files_of_call(repo, Path::new(cwd), &input);
             (
                 kind,
                 json!({"tool": tool, "tool_use_id": payload["tool_use_id"], "files": files,
@@ -195,9 +226,9 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
             )
         }
         "Stop" => ("reply", json!({"reply": reply_of(payload)})),
-        _ => return Ok(None),
+        _ => return None,
     };
-    write(&repo, &Place::of(&repo), &session, agent, kind, data, chrono::Utc::now().timestamp(), args_masked).map(Some)
+    Some((session, kind, data, args_masked))
 }
 
 /// Where events are written from, looked up once per process: HEAD, its branch and the index.

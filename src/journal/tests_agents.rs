@@ -132,6 +132,124 @@ fn muse_existing_hooks_remain_and_an_upgrade_replaces_just_ours() {
     assert_eq!(cfg["hooks"]["Stop"][1]["hooks"][0]["command"], "'/new/kyb-server' journal hook muse Stop");
 }
 
+/// A stand-in for `codex app-server`: canned hooks/list answers before and after a write,
+/// every config/batchWrite request kept in `writes`.
+#[cfg(unix)]
+fn fake_codex(dir: &std::path::Path, untrusted: &Value, trusted: &Value) -> String {
+    fs::write(dir.join("untrusted.json"), untrusted.to_string()).unwrap();
+    fs::write(dir.join("trusted.json"), trusted.to_string()).unwrap();
+    let script = dir.join("codex");
+    let body = r#"#!/bin/sh
+d=$(dirname "$0")
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *'"hooks/list"'*) f=untrusted; [ -f "$d/writes" ] && f=trusted
+      [ -f "$d/approved.json" ] && [ -f "$d/writes" ] && [ "$(wc -l < "$d/writes")" -ge 2 ] && f=approved
+      printf '{"method":"note"}\n{"id":%s,"result":%s}\n' "$id" "$(cat "$d/$f.json")" ;;
+    *'"config/batchWrite"'*) printf '%s\n' "$line" >> "$d/writes"; printf '{"id":%s,"result":{"status":"ok"}}\n' "$id" ;;
+    *) printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+    fs::write(&script, body).unwrap();
+    let mut perm = fs::metadata(&script).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    fs::set_permissions(&script, perm).unwrap();
+    script.to_string_lossy().to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
+    let t = setup();
+    let top = t.dir.canonicalize().unwrap();
+    let source = top.join(".codex/hooks.json").to_string_lossy().to_string();
+    let hook = |key: &str, command: &str, status: &str| {
+        json!({"key": format!("{source}:{key}:0:0"), "command": command, "sourcePath": source,
+               "currentHash": format!("sha256:{key}"), "trustStatus": status})
+    };
+    let mine = |status: &str| {
+        let mut list = vec![hook("stop", "'/opt/kyb/kyb-server' journal hook codex Stop", status)];
+        list.push(hook("post_tool_use", "'/opt/kyb/kyb-server' journal hook codex PostToolUse", status));
+        list.push(hook("user_prompt_submit", "'/opt/kyb/kyb-server' journal hook codex UserPromptSubmit", status));
+        list.push(hook("pre_tool_use", "someone-elses-guard", "untrusted"));
+        // our command under an event install never writes it to
+        list.push(hook("pre_tool_use", "'/opt/kyb/kyb-server' journal hook codex Stop", "untrusted"));
+        // starts like ours, is not ours
+        list.push(hook("session_start", "'/opt/kyb/kyb-server' journal hook codex Stop; other-command", "untrusted"));
+        json!({"data": [{"cwd": top, "hooks": list}]})
+    };
+    let bin = fake_codex(t.tmp.path(), &mine("untrusted"), &mine("trusted"));
+    let note = super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap();
+    assert_eq!(note, "codex: approved the journal hooks");
+    let writes = fs::read_to_string(t.tmp.path().join("writes")).unwrap();
+    let sent: Value = serde_json::from_str(writes.lines().next().unwrap()).unwrap();
+    let state = &sent["params"]["edits"][0];
+    assert_eq!(state["keyPath"], "hooks.state");
+    assert_eq!(state["value"][format!("{source}:stop:0:0")]["trusted_hash"], "sha256:stop");
+    assert_eq!(state["value"].as_object().unwrap().len(), 3, "someone else's hook stays for its owner to review: {state}");
+    // once trusted, nothing more is written
+    assert_eq!(
+        super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap(),
+        "codex: the journal hooks were already trusted"
+    );
+    assert_eq!(fs::read_to_string(t.tmp.path().join("writes")).unwrap().lines().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_trusts_the_project_only_when_its_codex_config_is_the_journal_hooks_alone() {
+    let t = setup();
+    install::install(&t.repo, "/opt/kyb/kyb-server", &["codex".into()]).unwrap();
+    let top = t.dir.canonicalize().unwrap();
+    let source = top.join(".codex/hooks.json").to_string_lossy().to_string();
+    let listed = |status: &str| {
+        let hooks: Vec<Value> = [("PostToolUse", "post_tool_use"), ("UserPromptSubmit", "user_prompt_submit"), ("Stop", "stop")]
+            .iter()
+            .map(|(e, k)| {
+                json!({"key": format!("{source}:{k}:0:0"), "command": format!("'/opt/kyb/kyb-server' journal hook codex {e}"),
+                       "sourcePath": source, "currentHash": format!("sha256:{e}"), "trustStatus": status})
+            })
+            .collect();
+        json!({"data": [{"cwd": top, "hooks": hooks}]})
+    };
+    // an untrusted project's hooks are not listed at all
+    let bin = fake_codex(t.tmp.path(), &json!({"data": [{"cwd": top, "hooks": []}]}), &listed("untrusted"));
+    fs::write(t.tmp.path().join("approved.json"), listed("trusted").to_string()).unwrap();
+
+    // config of the project's own next to ours: nothing is trusted, nothing written
+    fs::write(t.dir.join(".codex/config.toml"), "model = \"x\"\n").unwrap();
+    let e = super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap_err();
+    assert!(format!("{e:#}").contains("config.toml"), "{e:#}");
+    assert!(!t.tmp.path().join("writes").exists());
+
+    fs::remove_file(t.dir.join(".codex/config.toml")).unwrap();
+    // our command once more, under an event install never writes
+    let path = t.dir.join(".codex/hooks.json");
+    let written = fs::read_to_string(&path).unwrap();
+    let mut extra: Value = serde_json::from_str(&written).unwrap();
+    extra["hooks"]["PreToolUse"] = extra["hooks"]["Stop"].clone();
+    fs::write(&path, extra.to_string()).unwrap();
+    assert!(super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").is_err());
+    assert!(!t.tmp.path().join("writes").exists());
+    fs::write(&path, written).unwrap();
+    let note = super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap();
+    assert_eq!(note, "codex: trusted the project, approved the journal hooks");
+    let writes = fs::read_to_string(t.tmp.path().join("writes")).unwrap();
+    let first: Value = serde_json::from_str(writes.lines().next().unwrap()).unwrap();
+    assert_eq!(first["params"]["edits"][0]["value"][top.to_string_lossy().as_ref()]["trust_level"], "trusted");
+}
+
+#[test]
+fn a_missing_codex_leaves_the_install_done_and_says_what_to_do() {
+    let t = setup();
+    let done = install::install(&t.repo, "/opt/kyb/kyb-server", &["codex".into()]).unwrap();
+    assert!(t.dir.join(".codex/hooks.json").exists());
+    assert!(done.iter().any(|l| l.starts_with("codex: could not approve") && l.contains("Trust all and continue")), "{done:?}");
+}
+
 #[test]
 fn locked_git_config_leaves_agent_and_git_hooks_alone() {
     let t = setup();
@@ -140,4 +258,39 @@ fn locked_git_config_leaves_agent_and_git_hooks_alone() {
     assert!(!t.dir.join(".git/hooks/pre-push").exists());
     assert!(!t.dir.join(".git/hooks/post-commit").exists());
     assert!(!t.dir.join(".muse/hooks.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_client_that_hangs_is_stopped_with_what_it_started() {
+    let t = setup();
+    let pidfile = t.tmp.path().join("bg.pid");
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "sleep 30 & echo $! > \"$1\"; sleep 30", "sh"]).arg(&pidfile);
+    let began = std::time::Instant::now();
+    let e = install::bounded(cmd, std::time::Duration::from_secs(1)).unwrap_err();
+    assert_eq!(e.to_string(), "no answer in 1s");
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    // the sleep it left in the background is gone too (a zombie waiting for its reaper counts)
+    let pid = fs::read_to_string(&pidfile).unwrap().trim().to_string();
+    let alive = || {
+        let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        let stat = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        !stat.is_empty() && !stat.starts_with('Z')
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while alive() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!alive(), "the background sleep {pid} still runs");
+    // the client is gone at once, what it left holds its output open
+    let mut gone = std::process::Command::new("sh");
+    gone.args(["-c", "sleep 30 & echo hi"]);
+    let began = std::time::Instant::now();
+    assert!(install::bounded(gone, std::time::Duration::from_secs(1)).is_err());
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    let mut ok = std::process::Command::new("sh");
+    ok.args(["-c", "echo done; echo note >&2"]);
+    let out = install::bounded(ok, std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"done\n"[..], &b"note\n"[..]));
 }

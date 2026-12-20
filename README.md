@@ -173,7 +173,10 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
   refuses it). `kyb journal install` sets up hooks for Claude Code, Codex, Qwen Code,
   Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot, plus git hooks that tie each
   commit to the turns that made it (notes follow amend and rebase; squash and rebase merges on the
-  server are mapped after a pull). Reads follow git history: a branch sees its own work, main up
+  server are mapped after a pull). The install also approves its hooks in Codex (which otherwise
+  skips project hooks without a word), registers the search tools in Claude Code, and imports in
+  the background the sessions Claude Code and Codex ran in the project before, from their own
+  transcripts, linking the commits they made (`kyb journal history` runs it again). Reads follow git history: a branch sees its own work, main up
   to where it forked, and sessions once their commits are merged; `scope:all` shows everything.
   `search` is hybrid BM25 + vectors with matches weighed softly by age, `why PATH:LINE` names the
   session and request behind a line, `show`, `recent` and `digest` read sessions. Secrets are

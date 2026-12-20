@@ -130,7 +130,7 @@ fn extension(template: &str, exe: &str) -> String {
     format!("// kyb-journal generated sha256={:x}\n{body}", Sha256::digest(body.as_bytes()))
 }
 
-fn render(agent: &str, rel: &str, exe: &str, text: Option<&str>) -> Result<String> {
+pub(super) fn render(agent: &str, rel: &str, exe: &str, text: Option<&str>) -> Result<String> {
     if matches!(agent, "pi" | "opencode") {
         if let Some(old) = text {
             let generated = old
@@ -210,20 +210,7 @@ pub(super) fn install(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
         }
         result?;
     }
-    Ok(format!("{agent} integration in {rel}{}", next_step(agent)))
-}
-
-/// What the client still needs before it runs project hooks. Codex skips them silently until
-/// the project is trusted and each hook approved.
-fn next_step(agent: &str) -> &'static str {
-    match agent {
-        "codex" => {
-            "\n  codex runs project hooks only in a trusted project, each hook approved once: start codex here, \
-             trust the project and answer 'Trust all and continue' when it asks to review hooks; \
-             until then nothing is recorded"
-        }
-        _ => "",
-    }
+    Ok(format!("{agent} integration in {rel}"))
 }
 
 fn merge(cfg: &mut Value, agent: &str, exe: &str) {
