@@ -181,18 +181,46 @@ fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
     }
     if agents.iter().any(|a| a == "claude") {
         let bin = std::env::var("KYB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
-        let mut cmd = std::process::Command::new(&bin);
-        cmd.args(["mcp", "add", "--scope", "local", "kyb-journal", "--", exe, "journal", "mcp"]).current_dir(&repo.top);
-        let added = bounded(cmd, std::time::Duration::from_secs(30));
-        done.push(match added {
-            Ok(o) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
-            Ok(o) if String::from_utf8_lossy(&o.stderr).contains("already exists") => "claude: MCP kyb-journal already registered".into(),
-            _ => {
-                format!("claude: register the search tools by hand: claude mcp add --scope local kyb-journal -- {} journal mcp", quote(exe))
-            }
-        });
+        done.push(claude_mcp(&bin, &repo.top, exe));
     }
     done
+}
+
+/// Register the journal's search tools in Claude Code for this checkout, with `bin` as `claude`.
+pub(super) fn claude_mcp(bin: &str, top: &Path, exe: &str) -> String {
+    let claude = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(args).current_dir(top);
+        bounded(cmd, std::time::Duration::from_secs(30))
+    };
+    let add = ["mcp", "add", "--scope", "local", "kyb-journal", "--", exe, "journal", "mcp"];
+    let added = claude(&add);
+    // registered before: kept when it runs this binary, otherwise registered again for it (an
+    // install from another place would leave the search tools on a binary that may be gone)
+    let exists = added.as_ref().is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("already exists"));
+    // the command it runs now, when `claude mcp get` says so
+    let current = || {
+        let shown = claude(&["mcp", "get", "kyb-journal"]).ok().filter(|o| o.status.success())?;
+        String::from_utf8_lossy(&shown.stdout)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Command:").map(|c| c.trim().to_string()))
+            .filter(|c| !c.is_empty())
+    };
+    let again = || {
+        let _ = claude(&["mcp", "remove", "--scope", "local", "kyb-journal"]);
+        claude(&add)
+    };
+    let registered = if exists { Some(current()) } else { None };
+    match (registered, added) {
+        (Some(Some(c)), _) if c == exe => "claude: MCP kyb-journal already registered".into(),
+        // a registration whose command is not known is left as it is
+        (Some(None), _) => "claude: MCP kyb-journal already registered (check its command: claude mcp get kyb-journal)".into(),
+        (Some(Some(_)), _) if again().is_ok_and(|o| o.status.success()) => {
+            "claude: MCP kyb-journal registered again, for this binary".into()
+        }
+        (None, Ok(o)) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
+        _ => format!("claude: register the search tools by hand: claude mcp add --scope local kyb-journal -- {} journal mcp", quote(exe)),
+    }
 }
 
 /// A client command's output, or an error when it has not finished within `limit` (then it is
