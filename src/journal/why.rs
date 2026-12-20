@@ -28,6 +28,57 @@ fn read_event(repo: &Repo, sha: &str) -> Value {
     serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default()
 }
 
+/// The start of a JSON string value cut off anywhere, decoded up to its closing quote or the cut.
+fn string_prefix(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => break,
+            '\\' => match it.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('u') => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    out.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                }
+                Some(x) => out.push(x),
+                None => break,
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `wrote_line` for an input cut at the limit (no JSON any more): only the new text it still
+/// holds counts, decoded: a Write's content, an edit's new string, or a patch's added lines
+/// under this file's header. Replaced text never does.
+fn cut_wrote_line(input: &str, line: &str, about: &dyn Fn(&Option<String>) -> bool) -> bool {
+    let field = |name: &str| input.find(&format!("\"{name}\":\"")).map(|i| string_prefix(&input[i + name.len() + 4..]));
+    let names_this = input.find("\"file_path\":\"").or(input.find("\"path\":\"")).is_none_or(|i| {
+        let rest = &input[i..];
+        let named = string_prefix(&rest[rest.find(":\"").map_or(0, |j| j + 2)..]);
+        about(&Some(named))
+    });
+    for name in ["content", "new_string", "new_str"] {
+        if let Some(text) = field(name) {
+            return names_this && text.lines().any(|l| l.trim() == line);
+        }
+    }
+    let Some(patch) = field("input").or(field("patch")) else { return false };
+    let mut here = false;
+    for l in patch.lines() {
+        if let Some(f) = l.strip_prefix("*** Update File: ").or(l.strip_prefix("*** Add File: ")).or(l.strip_prefix("+++ b/")) {
+            here = about(&Some(f.trim().to_string()));
+        } else if here && l.strip_prefix('+').is_some_and(|a| a.trim() == line) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether an edit's input wrote `line` into `path`: a whole line it added there (not a part
 /// of a longer one, `// return x()` is no `return x()`), and in that file's piece of a patch
 /// that spans several. An input whose pieces name no file is about the edit's one file.
@@ -38,11 +89,8 @@ fn wrote_line(input: &str, path: &str, line: &str) -> bool {
             f == path || f.ends_with(&format!("/{path}")) || path.ends_with(&format!("/{f}"))
         })
     };
-    if serde_json::from_str::<Value>(input).is_err() && !input.trim_start().starts_with("*** Begin Patch") {
-        // an input cut at the limit is no JSON any more: its lines, still escaped, stand in
-        let Ok(escaped) = serde_json::to_string(line) else { return false };
-        let escaped = &escaped[1..escaped.len() - 1];
-        return input.split("\\n").flat_map(|s| s.split('"')).any(|l| l.trim() == escaped);
+    if input.trim_start().starts_with('{') && serde_json::from_str::<Value>(input).is_err() {
+        return cut_wrote_line(input, line, &about);
     }
     super::carry::pieces(input).iter().filter(|p| about(&p.file)).any(|p| {
         p.added.iter().map(String::as_str).chain(p.whole.as_deref().map(str::lines).into_iter().flatten()).any(|l| l.trim() == line)
@@ -272,5 +320,12 @@ mod tests {
             "*** Begin Patch\n*** Update File: b.rs\n@@\n+return compute_value()\n*** Update File: a.rs\n@@\n+other()\n*** End Patch";
         assert!(!wrote_line(patch, "a.rs", "return compute_value()"), "the line went to b.rs");
         assert!(wrote_line(patch, "b.rs", "return compute_value()"));
+        // cut at the limit: the new text still there counts, decoded; the replaced text never
+        let cut = r#"{"file_path":"/w/a.rs","old_string":"return compute_value()","new_string":"\tprintln!(\"hello world\");\nmore… [900 more chars]"#;
+        assert!(wrote_line(cut, "a.rs", r#"println!("hello world");"#));
+        assert!(!wrote_line(cut, "a.rs", "return compute_value()"));
+        let cut = r#"{"input":"*** Begin Patch\n*** Update File: b.rs\n@@\n+return compute_value()\n*** Update File: a.rs\n@@\n+other_line_here()… [900 more chars]"#;
+        assert!(!wrote_line(cut, "a.rs", "return compute_value()"));
+        assert!(wrote_line(cut, "b.rs", "return compute_value()"));
     }
 }
