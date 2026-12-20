@@ -59,12 +59,22 @@ done
 # explain both ways of reading session history on all four providers.
 for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.md" \
                     "$valid_home/.gemini/GEMINI.md" "$valid_home/.qwen/QWEN.md"; do
-  printf '\nKeep the project instructions.\n' >> "$instructions"
+  cat > "$instructions" <<'OLD'
+Keep the project instructions.
+<!-- kyb:begin -->
+Obsolete KYB guidance.
+<!-- kyb:end -->
+Keep the closing note.
+OLD
 done
 HOME="$valid_home" KYB_INSTALL_BINARY="$stub" bash "$REPO/skills/install.sh" >/dev/null
 for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.md" \
                     "$valid_home/.gemini/GEMINI.md" "$valid_home/.qwen/QWEN.md"; do
-  for marker in 'kyb:begin' 'kyb:end' 'Keep the project instructions.'; do
+  if grep -qF 'Obsolete KYB guidance.' "$instructions"; then
+    echo "stale KYB section in $instructions" >&2
+    exit 1
+  fi
+  for marker in 'kyb:begin' 'kyb:end' 'Keep the project instructions.' 'Keep the closing note.'; do
     [ "$(grep -cF "$marker" "$instructions")" = 1 ] || { echo "bad marker in $instructions" >&2; exit 1; }
   done
   for tool in 'kyb journal search' journal_recent journal_search journal_show journal_why journal_digest kyb_brief \
