@@ -88,13 +88,14 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
     // before it. Work whose branch the transcript does not say links nothing.
     let mut work: Vec<(i64, String)> = vec![];
     for s in &mut sessions {
-        work.extend(s.events.iter().filter(|e| e.1 == "PostToolUse").filter_map(|e| Some((e.0, redact::ident(e.3.as_deref()?)))));
+        work.extend(s.events.iter().filter(|e| e.1 == "PostToolUse").filter_map(|e| Some((e.0, e.3.clone()?))));
         oldest = oldest.min(s.events.first().map_or(i64::MAX, |e| e.0));
         // what the journal holds of it already (its hooks, an earlier import) stays as it is:
         // each event there stands for one transcript event of its kind within two seconds (a
-        // hook runs a moment after the transcript line is written)
+        // hook runs a moment after the transcript line is written), matched in time order:
+        // the earliest one still free
         let mut known: Vec<(i64, String)> = {
-            let mut st = db.prepare("SELECT at, type FROM events WHERE session = ?1")?;
+            let mut st = db.prepare("SELECT at, type FROM events WHERE session = ?1 ORDER BY at, seq")?;
             let rows = st.query_map([redact::ident(&s.id)], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
@@ -106,7 +107,7 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
         let same = |k: &str, t: &str| k == t || (k == "tool" && t == "edit");
         s.events.retain(|e| match known.iter().position(|(at, t)| (at - e.0).abs() <= 2 && same(kind(e.1), t)) {
             Some(i) => {
-                known.swap_remove(i);
+                known.remove(i);
                 false
             }
             None => true,
@@ -132,15 +133,31 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
         // every local branch: work on a branch not checked out has its commits there
         let since = format!("--since={}", oldest - link::LINK_WINDOW_S);
         let log = repo.git(&["log", "--reverse", "--format=%H %ct", &since, "--branches", "HEAD"]);
+        // a commit is tried on a branch only when that branch holds it; a branch deleted since
+        // (merged and gone) cannot be checked, and its work is tried on any commit
+        let mut holds: HashMap<String, Option<HashSet<String>>> = HashMap::new();
         for (sha, at) in log.lines().filter_map(|l| l.split_once(' ')) {
             let at: i64 = at.trim().parse().unwrap_or(0);
-            if noted.contains(sha) {
-                continue;
-            }
             let mut tried: BTreeSet<&str> = BTreeSet::new();
             for (_, branch) in work.iter().filter(|(t, _)| *t <= at && *t >= at - link::LINK_WINDOW_S) {
-                if tried.insert(branch.as_str()) && link::link_at(repo, &db, sha, branch, at)?.is_some() {
+                if !tried.insert(branch.as_str()) {
+                    continue;
+                }
+                let held = holds.entry(branch.clone()).or_insert_with(|| {
+                    let r = format!("refs/heads/{branch}");
+                    let exists = !repo.git(&["rev-parse", "-q", "--verify", &r]).trim().is_empty();
+                    exists.then(|| repo.git(&["rev-list", &since, &r]).lines().map(String::from).collect())
+                });
+                if held.as_ref().is_some_and(|h| !h.contains(sha)) {
+                    continue;
+                }
+                // a commit noted already goes through once more: a run cut short between its
+                // note and its commit events finishes them there
+                let was_noted = noted.contains(sha);
+                if link::link_at(repo, &db, sha, &redact::ident(branch), at)?.is_some() && !was_noted {
                     linked += 1;
+                }
+                if was_noted || !repo.read_note(sha).is_empty() {
                     break;
                 }
             }
