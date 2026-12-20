@@ -233,6 +233,12 @@ fn a_structured_credential_key_in_another_language_is_masked() {
     capture::record("claude", "PostToolUse", &p).unwrap();
     let ev = t.repo.events(&Repo::ref_for("loc2")).pop().unwrap().1.to_string();
     assert!(!ev.contains("orbit-seven"), "{ev}");
+    // and the CJK labels, in text: test data for Chinese and Korean
+    let p = json!({"session_id": "loc3", "cwd": t.dir.to_string_lossy(), "tool_name": "Bash",
+                   "tool_input": {"command": "echo hi"}, "tool_response": "密码: orbit-eight\n비밀번호=orbit-nine"});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    let ev = t.repo.events(&Repo::ref_for("loc3")).pop().unwrap().1.to_string();
+    assert!(!ev.contains("orbit-"), "{ev}");
 }
 
 #[test]
