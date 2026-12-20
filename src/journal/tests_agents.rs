@@ -171,6 +171,8 @@ fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
         let mut list = vec![hook("stop", "'/opt/kyb/kyb-server' journal hook codex Stop", status)];
         list.push(hook("post_tool_use", "'/opt/kyb/kyb-server' journal hook codex PostToolUse", status));
         list.push(hook("pre_tool_use", "someone-elses-guard", "untrusted"));
+        // starts like ours, is not ours
+        list.push(hook("session_start", "'/opt/kyb/kyb-server' journal hook codex Stop; other-command", "untrusted"));
         json!({"data": [{"cwd": top, "hooks": list}]})
     };
     let bin = fake_codex(t.tmp.path(), &mine("untrusted"), &mine("trusted"));

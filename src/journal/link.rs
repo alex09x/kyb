@@ -258,7 +258,7 @@ pub(super) fn link_at(repo: &Repo, db: &Connection, head: &str, branch: &str, no
         let rows: Vec<Ev> = {
             let mut st = db.prepare(&format!(
                 "SELECT seq, type, files, at, COALESCE(branch, ''), COALESCE(head, ''), commit_sha FROM events
-                 WHERE session = ?4 AND {OURS} AND at <= ?5 ORDER BY seq"
+                 WHERE session = ?4 AND {OURS} AND at <= ?5 ORDER BY at, seq"
             ))?;
             let r = st.query_map(params![worktree, branch, parent, session, now], |r| {
                 Ok(Ev {

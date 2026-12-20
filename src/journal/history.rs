@@ -37,7 +37,8 @@ struct Session {
 pub fn start(repo: &Repo, exe: &str) -> String {
     let started = (|| -> Result<PathBuf> {
         let log = repo.kyb_dir()?.join("history.log");
-        let out = std::fs::File::create(&log)?;
+        // appended: a run still going keeps its own lines
+        let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
         let mut cmd = std::process::Command::new(exe);
         cmd.args(["journal", "history"]).current_dir(&repo.top).stdin(std::process::Stdio::null()).stdout(out.try_clone()?).stderr(out);
         #[cfg(unix)]
@@ -75,21 +76,24 @@ pub fn import(repo: &Repo) -> Result<String> {
 pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<String> {
     let tops = tops(repo);
     let mut sessions: Vec<Session> = vec![];
-    for top in &tops {
-        sessions.extend(jsonl(&claude.join(dir_name(top)), false).iter().filter_map(|f| claude_session(f, &tops)));
+    for dir in claude_dirs(claude, &tops) {
+        sessions.extend(jsonl(&dir, false).iter().filter_map(|f| claude_session(f, &tops)));
     }
     sessions.extend(jsonl(codex, true).iter().filter_map(|f| codex_session(f, &tops)));
     let db = index::connect(repo)?;
     index::catch_up(repo, &db)?;
     let (mut n, mut events, mut oldest) = (0, 0, i64::MAX);
-    // when and on which branch the imported work was done: a commit is tried only on the
-    // branches with work in the window before it
+    // when and on which branch the work was done, imported now or before (a run cut short
+    // links on the next): a commit is tried only on the branches with work in the window
+    // before it. Work whose branch the transcript does not say links nothing.
     let mut work: Vec<(i64, String)> = vec![];
     for s in &mut sessions {
+        work.extend(s.events.iter().filter(|e| e.1 == "PostToolUse").filter_map(|e| Some((e.0, redact::ident(e.3.as_deref()?)))));
+        oldest = oldest.min(s.events.first().map_or(i64::MAX, |e| e.0));
         // what the journal holds of it already (its hooks, an earlier import) stays as it is:
-        // an event of the same kind within two seconds is that one (a hook runs a moment
-        // after the transcript line is written)
-        let known: Vec<(i64, String)> = {
+        // each event there stands for one transcript event of its kind within two seconds (a
+        // hook runs a moment after the transcript line is written)
+        let mut known: Vec<(i64, String)> = {
             let mut st = db.prepare("SELECT at, type FROM events WHERE session = ?1")?;
             let rows = st.query_map([redact::ident(&s.id)], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -100,22 +104,23 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
             _ => "tool",
         };
         let same = |k: &str, t: &str| k == t || (k == "tool" && t == "edit");
-        s.events.retain(|e| !known.iter().any(|(at, t)| (at - e.0).abs() <= 2 && same(kind(e.1), t)));
+        s.events.retain(|e| match known.iter().position(|(at, t)| (at - e.0).abs() <= 2 && same(kind(e.1), t)) {
+            Some(i) => {
+                known.swap_remove(i);
+                false
+            }
+            None => true,
+        });
         let Some(first) = s.events.first() else { continue };
         let at = first.0;
         let head = s.head.clone().filter(|h| !repo.git(&["rev-parse", "-q", "--verify", &format!("{h}^{{commit}}")]).trim().is_empty());
         let since = |r: &str| repo.git(&["rev-list", "-1", &format!("--before={at}"), r]).trim().to_string();
         let head = head.unwrap_or_else(|| first.3.as_deref().map(since).filter(|h| !h.is_empty()).unwrap_or_else(|| since("HEAD")));
         events += capture::replay(repo, s.agent, &head, &s.events)?;
-        let today = repo.head().1;
-        work.extend(
-            s.events.iter().filter(|e| e.1 == "PostToolUse").map(|e| (e.0, e.3.as_deref().map_or_else(|| today.clone(), redact::ident))),
-        );
-        oldest = oldest.min(at);
         n += 1;
     }
     let mut linked = 0;
-    if n > 0 {
+    if !work.is_empty() {
         index::catch_up(repo, &db)?;
         // commits linked already, read once: `git notes list` prints "<note> <commit>"
         let noted: HashSet<String> = repo
@@ -124,7 +129,9 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
             .filter_map(|l| l.split_whitespace().nth(1))
             .map(String::from)
             .collect();
-        let log = repo.git(&["log", "--reverse", "--format=%H %ct", &format!("--since={}", oldest - link::LINK_WINDOW_S), "HEAD"]);
+        // every local branch: work on a branch not checked out has its commits there
+        let since = format!("--since={}", oldest - link::LINK_WINDOW_S);
+        let log = repo.git(&["log", "--reverse", "--format=%H %ct", &since, "--branches", "HEAD"]);
         for (sha, at) in log.lines().filter_map(|l| l.split_once(' ')) {
             let at: i64 = at.trim().parse().unwrap_or(0);
             if noted.contains(sha) {
@@ -157,7 +164,24 @@ fn inside(cwd: &str, tops: &[String]) -> bool {
     tops.iter().any(|t| cwd == t || cwd.starts_with(&format!("{t}/")))
 }
 
-/// Claude Code's folder for a project: its path with every other character a dash.
+/// Claude Code's folders for the checkout and its subdirectories: a project folder is its path
+/// with every other character a dash. A sibling with a longer name matches too; its lines are
+/// left out by their cwd.
+fn claude_dirs(claude: &Path, tops: &[String]) -> Vec<PathBuf> {
+    let names: Vec<String> = tops.iter().map(|t| dir_name(t)).collect();
+    let Ok(entries) = std::fs::read_dir(claude) else { return vec![] };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            names.iter().any(|m| n == *m || n.starts_with(&format!("{m}-")))
+        })
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}
+
 fn dir_name(top: &str) -> String {
     top.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
