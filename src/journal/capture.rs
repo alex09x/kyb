@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! Turn agent hook payloads into journal events. Claude Code, Codex and Qwen Code send the
+//! Turn agent hook payloads into journal events. Claude Code, Codex, Muse and Qwen Code send the
 //! same three hooks with the same fields: UserPromptSubmit (`prompt`), PostToolUse
 //! (`tool_name`, `tool_input`, `tool_response`) and Stop (`last_assistant_message`, or the
 //! transcript at `transcript_path`). Every string is redacted before it is written, and only
@@ -20,8 +20,25 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// File-changing tools of the three agents.
-const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "ApplyPatch", "edit", "write_file", "replace"];
+/// File-changing tools of the supported agents.
+const EDIT_TOOLS: &[&str] = &[
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "apply_patch",
+    "ApplyPatch",
+    "edit",
+    "write_file",
+    "replace",
+    "write",
+    "edit_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "multiedit",
+    "patch",
+];
 const INPUT_LIMIT: usize = 2000;
 
 /// Tool output kept per event. Search cuts a window around the match, so a long output no
@@ -156,7 +173,7 @@ pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>
                 // as one line, so `--password` and its value are redacted together
                 input["command"] = command.clone();
             }
-            let kind = if EDIT_TOOLS.contains(&tool.as_str()) { "edit" } else { "tool" };
+            let kind = if EDIT_TOOLS.contains(&tool.as_str()) && payload["is_error"] != true { "edit" } else { "tool" };
             let files = files_of_call(&repo, Path::new(cwd), &input);
             (
                 kind,

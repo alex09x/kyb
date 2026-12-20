@@ -10,7 +10,9 @@
 
 //! Install into one project only:
 //! - agent hooks: Claude Code in `.claude/settings.local.json`, Codex in `.codex/hooks.json`,
-//!   Qwen Code in `.qwen/settings.json` (merged, never replaced; kept out of git through
+//!   Qwen Code in `.qwen/settings.json`, Antigravity in `.agents/hooks.json`, Pi in
+//!   `.pi/extensions/kyb-journal.ts`, Muse Code in `.muse/hooks.json` and OpenCode in
+//!   `.opencode/plugin/kyb-journal.ts` (project-local, kept out of git through
 //!   `.git/info/exclude`; a file git already tracks is left alone and that agent skipped);
 //! - git hooks post-commit (link the commit), pre-push (refuse journal refs) and
 //!   post-checkout (a new worktree gets the same agent hooks; git hooks, the journal and its
@@ -22,13 +24,11 @@
 //! An existing git hook is never overwritten: install is refused with a message instead, and
 //! the push guard goes in before any capture is enabled.
 
-use super::git::Repo;
+use super::{agent_hooks, git::Repo};
 use anyhow::{bail, Result};
-use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const MARK: &str = "# kyb-journal hook";
-const EVENTS: &[&str] = &["UserPromptSubmit", "PostToolUse", "Stop"];
 
 const PRE_PUSH: &str = r#"#!/bin/sh
 # kyb-journal hook: refuse to push the local session journal or its notes, by name and by content
@@ -78,87 +78,8 @@ fn write_hook(dir: &Path, name: &str, body: &str) -> Result<String> {
     Ok(format!("installed {}", p.display()))
 }
 
-/// The agents whose home configuration exists on this machine.
 pub fn default_agents() -> Vec<String> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    [("claude", ".claude"), ("codex", ".codex"), ("qwen", ".qwen")]
-        .iter()
-        .filter(|(_, d)| home.join(d).is_dir())
-        .map(|(a, _)| a.to_string())
-        .collect()
-}
-
-fn agent_file(agent: &str) -> Option<&'static str> {
-    match agent {
-        "claude" => Some(".claude/settings.local.json"),
-        "codex" => Some(".codex/hooks.json"),
-        "qwen" => Some(".qwen/settings.json"),
-        _ => None,
-    }
-}
-
-/// Merge the three journal hooks into one agent's project file (Claude's hook format, which
-/// Codex and Qwen Code share).
-fn agent_hooks(repo: &Repo, exe: &str, agent: &str) -> Result<String> {
-    let Some(rel) = agent_file(agent) else { bail!("unknown agent {agent} (claude, codex, qwen)") };
-    if repo.git(&["ls-files", "--", rel]).trim() == rel {
-        return Ok(format!("skipped {agent}: {rel} is tracked by git and the journal's local hooks would be committed with it"));
-    }
-    let mut notes = vec![];
-    // check-ignore prints the path when it is ignored, nothing when it is not
-    if repo.git(&["check-ignore", "--", rel]).trim().is_empty() && !excluded(repo, rel) {
-        let exclude = repo.common.join("info").join("exclude");
-        std::fs::create_dir_all(exclude.parent().expect("info dir"))?;
-        let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
-        text.push_str(&format!("\n# kyb-journal: local {agent} hooks for this checkout\n/{rel}\n"));
-        std::fs::write(&exclude, text)?;
-        notes.push(format!("added /{rel} to {}", exclude.display()));
-    }
-    let path = repo.top.join(rel);
-    std::fs::create_dir_all(path.parent().expect("agent dir"))?;
-    let mut cfg: Value = match std::fs::read_to_string(&path) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| anyhow::anyhow!("{rel} is not valid JSON: {e}"))?,
-        Err(_) => json!({}),
-    };
-    if !cfg.is_object() {
-        bail!("{rel} is not a JSON object");
-    }
-    let before = cfg.clone();
-    for ev in EVENTS {
-        let cmd = format!("{} journal hook {agent} {ev}", quote(exe));
-        // our handler from an earlier install (another binary path) is replaced; nothing else
-        // in its entry is touched, and an entry is dropped only when nothing else is left
-        let ours_tail = format!("kyb-server' journal hook {agent} {ev}");
-        let stale = |x: &Value| x["command"].as_str().is_some_and(|c| c.starts_with('\'') && c.ends_with(&ours_tail) && c != cmd);
-        let mut list: Vec<Value> = cfg["hooks"][*ev].as_array().cloned().unwrap_or_default();
-        let had = list.clone();
-        for e in list.iter_mut() {
-            if let Some(h) = e["hooks"].as_array_mut() {
-                h.retain(|x| !stale(x));
-            }
-        }
-        list.retain(|e| e["hooks"].as_array().is_none_or(|h| !h.is_empty()));
-        if list != had {
-            cfg["hooks"][*ev] = Value::Array(list.clone());
-        }
-        let present =
-            list.iter().any(|e| e["hooks"].as_array().is_some_and(|h| h.iter().any(|x| x["command"].as_str() == Some(cmd.as_str()))));
-        if !present {
-            let mut entry = json!({"hooks": [{"type": "command", "command": cmd, "timeout": 10}]});
-            if *ev == "PostToolUse" {
-                entry["matcher"] = Value::from(".*");
-            }
-            let mut list = list;
-            list.push(entry);
-            cfg["hooks"][*ev] = Value::Array(list);
-        }
-    }
-    if cfg != before {
-        // untouched when the hooks are already there: post-checkout calls this on every checkout
-        std::fs::write(&path, serde_json::to_string_pretty(&cfg)? + "\n")?;
-    }
-    notes.push(format!("{agent} hooks in {}", path.display()));
-    Ok(notes.join("\n"))
+    agent_hooks::defaults()
 }
 
 /// The executable to name in hooks: the `kyb-server` on PATH when it is this same file. A
@@ -187,29 +108,12 @@ pub fn worktree(repo: &Repo, exe: &str) -> Result<Vec<String>> {
     let Ok(list) = std::fs::read_to_string(agents_file(repo)?) else { return Ok(vec![]) };
     let mut done = vec![];
     for agent in list.split_whitespace() {
-        if check_agent(repo, agent).is_ok() {
-            done.push(agent_hooks(repo, exe, agent)?);
+        match agent_hooks::install(repo, exe, agent) {
+            Ok(note) => done.push(note),
+            Err(e) => done.push(format!("skipped {agent}: {e}")),
         }
     }
     Ok(done)
-}
-
-/// An agent install would succeed: a known agent, and its file absent or a JSON object.
-fn check_agent(repo: &Repo, agent: &str) -> Result<()> {
-    let Some(rel) = agent_file(agent) else { bail!("unknown agent {agent} (claude, codex, qwen)") };
-    if let Ok(t) = std::fs::read_to_string(repo.top.join(rel)) {
-        let v: Value = serde_json::from_str(&t).map_err(|e| anyhow::anyhow!("{rel} is not valid JSON: {e}"))?;
-        if !v.is_object() {
-            bail!("{rel} is not a JSON object");
-        }
-    }
-    Ok(())
-}
-
-fn excluded(repo: &Repo, rel: &str) -> bool {
-    std::fs::read_to_string(repo.common.join("info").join("exclude"))
-        .map(|t| t.lines().any(|l| l.trim() == format!("/{rel}")))
-        .unwrap_or(false)
 }
 
 pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>> {
@@ -223,19 +127,20 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
     }
     // and when an agent's file cannot take the hooks, so no agent is half set up
     for agent in agents {
-        check_agent(repo, agent)?;
+        agent_hooks::check(repo, agent, exe)?;
     }
-    let mut done = vec![write_hook(&hooks, "pre-push", PRE_PUSH)?];
+    let mut done = vec![];
+    // rebase and amend carry the links over to the rewritten commits (a squash merge cannot)
+    if !repo.git(&["config", "--get-all", "notes.rewriteRef"]).lines().any(|l| l.trim() == super::git::NOTES_REF) {
+        repo.git_checked(&["config", "--add", "notes.rewriteRef", super::git::NOTES_REF])?;
+        done.push(format!("notes.rewriteRef {} (links follow rebase and amend)", super::git::NOTES_REF));
+    }
+    done.push(write_hook(&hooks, "pre-push", PRE_PUSH)?);
     let post =
         format!("#!/bin/sh\n{MARK}: link the commit to the session that made it\n{} journal link >/dev/null 2>&1 || true\n", quote(exe));
     done.push(write_hook(&hooks, "post-commit", &post)?);
-    // rebase and amend carry the links over to the rewritten commits (a squash merge cannot)
-    if !repo.git(&["config", "--get-all", "notes.rewriteRef"]).lines().any(|l| l.trim() == super::git::NOTES_REF) {
-        repo.git(&["config", "--add", "notes.rewriteRef", super::git::NOTES_REF]);
-        done.push(format!("notes.rewriteRef {} (links follow rebase and amend)", super::git::NOTES_REF));
-    }
     for agent in agents {
-        done.push(agent_hooks(repo, exe, agent)?);
+        done.push(agent_hooks::install(repo, exe, agent)?);
     }
     // new worktrees get the same agent hooks from post-checkout; a project's own
     // post-checkout is left alone, and then `install` is run in each new worktree by hand

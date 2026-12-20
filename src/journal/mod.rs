@@ -12,6 +12,8 @@
 //! recorded by their own hooks into a private git store next to the project and never pushed.
 //! KYB holds what a fleet verified and decided; the journal holds what happened, here.
 
+mod agent_hooks;
+mod antigravity;
 mod backfill;
 pub mod capture;
 mod carry;
@@ -39,6 +41,8 @@ pub mod scope;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_agents;
+#[cfg(test)]
 mod tests_edges;
 #[cfg(test)]
 mod tests_links;
@@ -55,7 +59,9 @@ use serde_json::Value;
 use std::io::{BufRead, Read};
 
 pub const USAGE: &str = "kyb-server journal <command>
-  install [--agent claude|codex|qwen]...   hooks for this project (default: the agents set up on this machine)
+  install [--agent NAME]...                project hooks for claude, codex, qwen, antigravity (agy), pi, muse, opencode
+                                           default: detect agents by their config directories
+                                           trust the project and reload extensions in each client
   hook AGENT EVENT                         record one hook payload from stdin (used by the hooks)
   link                                     tie HEAD to the session that made it (git post-commit)
   checkout                                 agent hooks for a new worktree (git post-checkout)
@@ -101,7 +107,16 @@ fn hook(rest: &[String]) {
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
         let payload: Value = serde_json::from_str(&input)?;
-        capture::record(agent, event, &payload)?;
+        let (agent, event, payload) = if matches!(agent, "antigravity" | "agy") {
+            let Some((name, normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
+            ("antigravity", name, normalized)
+        } else {
+            (agent, event, payload)
+        };
+        // A cancelled turn or missing transcript still ends a turn for GC.
+        if event != "Stop" || !matches!(agent, "pi" | "antigravity" | "opencode") || payload["last_assistant_message"].is_string() {
+            capture::record(agent, event, &payload)?;
+        }
         if event == "Stop" {
             let cwd = payload["cwd"].as_str().unwrap_or(".");
             maintain::maybe_gc(&Repo::find(std::path::Path::new(cwd))?)?;
@@ -132,6 +147,14 @@ pub fn cli(args: &[String]) -> Result<i32> {
     }
     if cmd == "hook" {
         hook(rest); // never breaks the agent
+        if rest.first().is_some_and(|a| matches!(a.as_str(), "antigravity" | "agy")) {
+            // No input edits, permission decisions, or continuation requests.
+            if rest.get(1).is_some_and(|e| e == "Stop") {
+                println!("{}", serde_json::json!({"decision":"stop"}));
+            } else {
+                println!("{{}}");
+            }
+        }
         return Ok(0);
     }
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
@@ -213,8 +236,13 @@ pub fn cli(args: &[String]) -> Result<i32> {
             let mut agents = vec![];
             let mut it = rest.iter();
             while let Some(a) = it.next() {
-                if a == "--agent" {
-                    agents.extend(it.next().cloned());
+                if a != "--agent" {
+                    bail!("unexpected install argument: {a}");
+                }
+                let agent = it.next().filter(|s| !s.is_empty() && !s.starts_with('-')).ok_or_else(|| anyhow!("--agent needs a name"))?;
+                let name = if agent == "agy" { "antigravity" } else { agent };
+                if !agents.iter().any(|a| a == name) {
+                    agents.push(name.to_owned());
                 }
             }
             if agents.is_empty() {

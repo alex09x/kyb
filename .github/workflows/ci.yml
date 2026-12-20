@@ -201,6 +201,7 @@ jobs:
           bash scripts/journal-model.sh model --fetch
           scripts/package-macos-arm64.sh v0.0.0 "$RUNNER_TEMP/kyb-test"
           python3 scripts/test-journal-model.py "$RUNNER_TEMP/kyb-test/kyb-v0.0.0-aarch64-apple-darwin.tar.gz"
+          python3 scripts/test-journal-agents.py "$RUNNER_TEMP/kyb-test/kyb-v0.0.0-aarch64-apple-darwin.tar.gz"
       - name: Verify Homebrew formula
         run: |
           if [ -f Formula/kyb.rb ]; then
