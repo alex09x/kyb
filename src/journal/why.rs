@@ -284,6 +284,12 @@ pub fn why_in(repo: &Repo, db: &Connection, path: &str, line: u32, all: bool) ->
         .filter(|e| e["type"] == "edit" && e["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path)))
         .map(|e| json!({"seq": e["seq"], "tool": e["data"]["tool"], "files": e["data"]["files"]}))
         .collect();
+    // a commit tied to a session can carry a file that session never edited (a hand-made
+    // change committed with it): the session made the commit's other work, not this line
+    if !note.is_empty() && out["edits"].as_array().is_some_and(|e| e.is_empty()) {
+        out["commit_session"] = out["session"].take();
+        out["note"] = Value::from("the commit is linked to this session, which did not edit this file");
+    }
     out
 }
 

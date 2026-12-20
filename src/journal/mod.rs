@@ -288,7 +288,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
             let branch = rest.get(2).cloned().unwrap_or_else(|| repo.head().1);
             // the hook runs this in the background: a failure goes to the log with the range to rerun
             let lines = merge::map_merged(&repo, &from, &to, &branch).map_err(|e| {
-                let e = e.context(format!("journal merged {from} {to} {branch}"));
+                let e = e.context(format!("journal merged {from} {to} {}", redact::ident(&branch)));
                 log_failure(&e);
                 e
             })?;

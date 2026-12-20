@@ -82,9 +82,12 @@ fn patterns() -> &'static [Pat] {
             // (a double-quoted value with its escaped quotes, `"first\"rest"`, or cut off before
             // its closing quote through the end of the line)
             p(
-                &format!(r#"(?im)(?:^|\s)--?{KEY_NAME}\s+(?P<s>(?:{SHELL_START})(?:{SHELL_PART})*(?:{SHELL_CUT})?|{SHELL_CUT})"#),
+                &format!(r#"(?im)(?:^|\s)['"]?--?{KEY_NAME}['"]?\s+(?P<s>(?:{SHELL_START})(?:{SHELL_PART})*(?:{SHELL_CUT})?|{SHELL_CUT})"#),
                 Kind::Assignment,
             ),
+            // HTTP basic auth given as an option (`curl -u name:secret`, `--user`, a proxy's):
+            // the part after the colon
+            p(r#"(?im)(?:^|\s)['"]?(?:-u|--user|--proxy-user|-U)['"]?(?:\s+|=)['"]?[^\s:'"]*:(?P<s>[^\s'"]+)"#, Kind::Assignment),
             // key = "value" masked whole, spaces and punctuation included, a string prefix
             // (`f"…"`, `b'…'`, `r"…"`) too
             p(&format!(r#"{k}(?:[rbfu]{{1,2}})?"(?P<s>(?:\\.|[^"\\\n])+)""#), Kind::Quoted),
@@ -101,7 +104,10 @@ fn patterns() -> &'static [Pat] {
             p(r"(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/\-]{16,}=*)", Kind::Plain),
             p(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:(?P<s>[^\s/@]+)@", Kind::Plain),
             // key = value without quotes, any length; a scheme word goes with its credential
-            p(&format!(r#"{k}(?P<s>(?i:(?:basic|bearer|token|digest|negotiate)[ \t]+)?[^\s"'`,;}}\]]+)"#), Kind::Assignment),
+            p(
+                &format!(r#"{k}(?P<s>(?i:(?:basic|bearer|token|digest|negotiate)[ \t]+)?(?:\[redacted\][^\s"'`,;}}\]]+|[^\s"'`,;}}\]]+))"#),
+                Kind::Assignment,
+            ),
             // KYB's own access token (`kyb_` and 64 hex digits, as auth prints it), wherever it
             // sits, a word around it included. Last: a key before it (`--password kyb_…-rest`)
             // has masked its whole value already, glued tail and all, and no quote, `=` or key
@@ -121,9 +127,12 @@ pub fn enabled() -> bool {
     std::env::var("KYB_JOURNAL_REDACT").map(|v| v != "0").unwrap_or(true)
 }
 
-/// A value that already is the mask is left as it is.
-fn skip_assignment(text: &str, s_start: usize) -> bool {
-    text[s_start..].starts_with(MASK)
+/// A value that already is the mask is left as it is: the mask alone, not one with more glued
+/// to it (`[redacted]secret`). The bare-value class stops before `]`, so there the value is the
+/// mask without its last character.
+fn skip_assignment(text: &str, s: &str, s_end: usize) -> bool {
+    let glued = |rest: &str| rest.starts_with(|c: char| !c.is_whitespace() && !"\"'`,;}]".contains(c));
+    s == MASK || (s == &MASK[..MASK.len() - 1] && text[s_end..].starts_with(']') && !glued(&text[s_end + 1..]))
 }
 
 /// YAML block scalars under a credential key (`password: |` and the lines under it, blank
@@ -173,7 +182,30 @@ pub fn argv(args: &[String]) -> (Vec<String>, usize) {
     // a whole credential option, alone or with `=value`; `--tokenizer-x` is none
     let is_option = |a: &str| opt.captures(a).is_some_and(|c| c.name("eq").is_some() || c.get(0).is_some_and(|m| m.end() == a.len()));
     let mut after_option = false;
+    // basic auth (`-u name:secret`, `--user=name:secret`): the part after the colon
+    let user_opt = |a: &str| matches!(a, "-u" | "-U" | "--user" | "--proxy-user");
+    let mut after_user = false;
+    let user_value = |v: &str| v.split_once(':').filter(|(_, p)| !p.is_empty() && *p != MASK).map(|(u, _)| format!("{u}:{MASK}"));
     for a in args {
+        if std::mem::take(&mut after_user) {
+            if let Some(m) = user_value(a) {
+                out.push(m);
+                count += 1;
+                continue;
+            }
+        }
+        if user_opt(a) {
+            after_user = true;
+            out.push(a.clone());
+            continue;
+        }
+        if let Some((o, v)) = a.split_once('=').filter(|(o, _)| user_opt(o)) {
+            if let Some(m) = user_value(v) {
+                out.push(format!("{o}={m}"));
+                count += 1;
+                continue;
+            }
+        }
         // a credential option right after another (`--no-token --password x`) is an option,
         // not a value: it is kept and gets its own value masked
         if std::mem::take(&mut after_option) && !a.is_empty() && a != MASK && !is_option(a) {
@@ -212,7 +244,7 @@ pub fn redact(text: &str) -> (String, usize) {
             if let Some(s) = s {
                 let keep = match pat.kind {
                     Kind::Quoted => s.as_str() == MASK,
-                    Kind::Assignment => skip_assignment(&current, s.start()),
+                    Kind::Assignment => skip_assignment(&current, s.as_str(), s.end()),
                     Kind::Plain => false,
                 };
                 if keep {

@@ -31,7 +31,7 @@ const AGE_HALF_LIFE_DAYS: f32 = 30.0;
 
 /// How much a match of an event made at `at` keeps of its score at `now`.
 fn fresh(at: i64, now: i64) -> f32 {
-    let days = (now - at).max(0) as f32 / 86_400.0;
+    let days = now.saturating_sub(at).max(0) as f32 / 86_400.0;
     AGE_FLOOR + (1.0 - AGE_FLOOR) * (-days / AGE_HALF_LIFE_DAYS).exp2()
 }
 

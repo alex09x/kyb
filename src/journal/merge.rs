@@ -76,7 +76,9 @@ fn pr_commits(repo: &Repo, n: &str) -> Option<Vec<String>> {
 
 fn patch_id(repo: &Repo, commit: &str) -> String {
     let diff = repo.git(&["diff-tree", "-p", "--root", commit]);
-    repo.git_input(&["patch-id", "--stable"], &diff).split_whitespace().next().unwrap_or("").to_string()
+    // --verbatim keeps whitespace: indentation can be the whole change (Python). A git without
+    // it (before 2.39) gives no id, and only the line-by-line key can match
+    repo.git_input(&["patch-id", "--verbatim"], &diff).split_whitespace().next().unwrap_or("").to_string()
 }
 
 fn changed_files(repo: &Repo, c: &str) -> BTreeSet<String> {

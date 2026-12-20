@@ -78,6 +78,11 @@ fn age_secs(v: &str) -> Option<i64> {
     })
 }
 
+/// `2026-01-01` as the second it starts, UTC.
+fn date_secs(v: &str) -> Option<i64> {
+    Some(chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?.and_utc().timestamp())
+}
+
 pub fn parse_query(q: &str, now: i64) -> Query {
     let mut out = Query::default();
     for tok in tokens(q) {
@@ -88,6 +93,8 @@ pub fn parse_query(q: &str, now: i64) -> Query {
             ("session", false) => out.session = Some(val.to_string()),
             ("type", false) => out.kind = Some(val.to_string()),
             ("after", false) if age_secs(val).is_some() => out.after = age_secs(val).map(|s| now.saturating_sub(s)),
+            // or a date, from its start (UTC)
+            ("after", false) if date_secs(val).is_some() => out.after = date_secs(val),
             ("scope", false) if val == "all" => out.all = true,
             _ => out.words.push(tok),
         }

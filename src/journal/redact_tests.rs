@@ -350,3 +350,22 @@ fn names_with_a_secret_in_them_stay_apart_and_hide_it() {
     assert!(!a.contains("planted"));
     assert_eq!(ident("feature/login"), "feature/login");
 }
+
+#[test]
+fn basic_auth_options_quoted_option_names_and_a_mask_with_a_tail() {
+    for text in [
+        "curl -u someone:plantedK1 https://example.org",
+        "curl --user=someone:plantedK2 x",
+        "curl '--password' 'plantedK3' https://example.org",
+        "password=[redacted]plantedK4",
+        "tool --password [redacted]plantedK5",
+    ] {
+        let (out, _) = redact(text);
+        assert!(!out.contains("planted"), "{text} -> {out}");
+    }
+    assert_eq!(redact("curl -u someone:[redacted] x").0, "curl -u someone:[redacted] x");
+    assert_eq!(redact("password=[redacted] next").0, "password=[redacted] next");
+    let list: Vec<String> = ["curl", "-u", "someone:plantedK6", "--user=x:plantedK7"].map(String::from).to_vec();
+    let (out, n) = argv(&list);
+    assert!(n == 2 && !out.join(" ").contains("planted") && out[2] == "someone:[redacted]", "{out:?}");
+}

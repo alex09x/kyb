@@ -71,24 +71,44 @@ fn ours(p: &Path) -> bool {
     std::fs::read_to_string(p).map(|t| t.contains(MARK)).unwrap_or(false)
 }
 
+const SIGNED: &str = "# kyb-journal sha256 ";
+
+/// A hook body with a last line that fingerprints it, so a later install can tell the hook
+/// as written from one someone added lines to.
+fn signed(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(body.as_bytes());
+    format!("{body}{SIGNED}{}\n", h.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// Our hook with lines changed since it was written (a project check added to pre-push): a
+/// reinstall must not drop them. A hook from before fingerprints is taken as written.
+fn customized(p: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(p) else { return false };
+    if !text.contains(MARK) {
+        return false;
+    }
+    let Some(at) = text.rfind(SIGNED) else { return false };
+    signed(&text[..at]) != text
+}
+
 fn write_hook(dir: &Path, name: &str, body: &str) -> Result<String> {
     std::fs::create_dir_all(dir)?;
     let p = dir.join(name);
-    let before = std::fs::read_to_string(&p).ok();
-    if before.as_deref() == Some(body) {
-        return Ok(format!("up to date {}", p.display()));
+    if customized(&p) {
+        bail!(
+            "{} has lines added to the journal hook; move them to a hook of the project's own or remove the file, then install again",
+            p.display()
+        );
     }
-    // our hook with lines someone added (a project check in pre-push): kept beside it, never
-    // lost to a reinstall
-    let mut kept = String::new();
-    if let Some(old) = before.filter(|t| t.contains(MARK)) {
-        let backup = dir.join(format!("{name}.kyb-previous"));
-        std::fs::write(&backup, old)?;
-        kept = format!(" (the previous one, with any lines added to it, is {})", backup.display());
+    let body = signed(body);
+    let same = std::fs::read_to_string(&p).ok().as_deref() == Some(body.as_str());
+    if !same {
+        std::fs::write(&p, &body)?;
     }
-    std::fs::write(&p, body)?;
+    // the mode too: git ignores a hook that is not executable, and pre-push is the guard
     super::git::set_mode(&p, 0o755)?;
-    Ok(format!("installed {}{kept}", p.display()))
+    Ok(format!("{} {}", if same { "up to date" } else { "installed" }, p.display()))
 }
 
 pub fn default_agents() -> Vec<String> {
@@ -138,6 +158,15 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
             bail!("{} is the project's own hook; journal capture is not enabled", p.display());
         }
     }
+    for name in ["pre-push", "post-commit", "post-checkout", "post-merge", "post-rewrite"] {
+        let p = hooks.join(name);
+        if customized(&p) {
+            bail!(
+                "{} has lines added to the journal hook; move them to a hook of the project's own or remove the file, then install again",
+                p.display()
+            );
+        }
+    }
     // and when an agent's file cannot take the hooks, so no agent is half set up
     for agent in agents {
         agent_hooks::check(repo, agent, exe)?;
@@ -167,7 +196,12 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
     if checkout.exists() && !ours(&checkout) {
         done.push(format!("{} is the project's own hook: run install in each new worktree", checkout.display()));
     } else {
-        let body = format!("#!/bin/sh\n{MARK}: agent hooks for a new worktree\n{} journal checkout >/dev/null 2>&1 || true\n", quote(exe));
+        // only a new worktree (no previous HEAD: all zeros): an ordinary checkout never puts
+        // back an agent hook someone removed to stop capture
+        let body = format!(
+            "#!/bin/sh\n{MARK}: agent hooks for a new worktree\ncase \"$1\" in *[!0]*) exit 0 ;; esac\n{} journal checkout >/dev/null 2>&1 || true\n",
+            quote(exe)
+        );
         done.push(write_hook(&hooks, "post-checkout", &body)?);
     }
     // a pull brings what the server merged; tying it to its sessions may ask `gh`, so it runs

@@ -186,3 +186,17 @@ fn the_rest_of_a_turn_staged_later_links_its_own_commit() {
     let head = out(&t.dir, &["rev-parse", "HEAD"]);
     assert_eq!(commit_events(&t.repo, &head), vec!["p".to_string()]);
 }
+
+#[test]
+fn why_does_not_give_a_hand_made_file_to_the_commits_session() {
+    let t = setup();
+    prompt(&t.dir, "agent", "agent writes the first file");
+    write(&t.dir, "agent", "made.txt", "made by the agent session\n");
+    std::fs::write(t.dir.join("hand.txt"), "typed by a person by hand\n").unwrap();
+    git(&t.dir, &["add", "made.txt", "hand.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "both files"]);
+    link::link_commit(&t.repo).unwrap();
+    assert_eq!(commands::why(&t.repo, "made.txt", 1)["session"], "agent");
+    let w = commands::why(&t.repo, "hand.txt", 1);
+    assert!(w["session"].is_null() && w["commit_session"] == "agent", "{w}");
+}

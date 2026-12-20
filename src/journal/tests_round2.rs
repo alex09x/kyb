@@ -132,8 +132,9 @@ fn a_close_match_goes_to_the_newer_fact_and_a_clearly_better_old_one_still_wins(
     let first = |q: &str| search::search(&db, q, 5, None).unwrap()[0].session.clone();
     assert_eq!(first("staging gateway port"), "new", "two equal matches: the newer one");
     assert_eq!(first("quokka zephyr marmalade rotation"), "exact", "an old exact match beats a loose new one");
-    // an explicit date filter still decides by itself
-    let since = chrono::DateTime::from_timestamp(now - 400 * day, 0).unwrap().format("%Y-%m-%d").to_string();
+    // an explicit date filter still decides by itself, a date or an age
+    let since = chrono::DateTime::from_timestamp(now - 100 * day, 0).unwrap().format("%Y-%m-%d").to_string();
     let hits = search::search(&db, &format!("staging gateway after:{since}"), 5, None).unwrap();
-    assert_eq!(hits.len(), 2);
+    assert_eq!(hits.iter().map(|h| h.session.as_str()).collect::<Vec<_>>(), vec!["new"]);
+    assert_eq!(search::search(&db, "staging gateway after:400d", 5, None).unwrap().len(), 2);
 }
