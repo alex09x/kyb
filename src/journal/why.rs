@@ -67,7 +67,8 @@ fn cut_wrote_line(input: &str, line: &str, about: &dyn Fn(&Option<String>) -> bo
             return names_this && text.lines().any(|l| l.trim() == line);
         }
     }
-    let Some(patch) = field("input").or(field("patch")) else { return false };
+    let patch = field("command").filter(|c| c.trim_start().starts_with("*** Begin Patch"));
+    let Some(patch) = field("input").or(field("patch")).or(patch) else { return false };
     let mut here = false;
     for l in patch.lines() {
         if let Some(f) = l.strip_prefix("*** Update File: ").or(l.strip_prefix("*** Add File: ")).or(l.strip_prefix("+++ b/")) {

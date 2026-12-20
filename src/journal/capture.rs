@@ -121,7 +121,7 @@ fn files_of_call(repo: &Repo, cwd: &Path, input: &Value) -> Vec<String> {
         .flat_map(|edit| ["file_path", "notebook_path", "path"].into_iter().filter_map(move |k| edit[k].as_str()))
         .map(rel)
         .collect();
-    let patch = input["patch"].as_str().or(input["input"].as_str()).or(input.as_str()).unwrap_or("");
+    let patch = super::carry::patch_of(input).unwrap_or("");
     for line in patch.lines() {
         for head in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
             if let Some(f) = line.strip_prefix(head) {
