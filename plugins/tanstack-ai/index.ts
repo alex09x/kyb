@@ -44,7 +44,7 @@ function scopeTag(application: string, scope: MemoryScope): string {
 
 function safeFact(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 8000 &&
-    !/-----BEGIN .*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{12,}|kyb_[a-zA-Z0-9_-]+|AKIA[A-Z0-9]{16})\b|(?:password|api[_ -]?key|access[_ -]?token|secret)\s*[:=]\s*\S+|Bearer\s+\S+|https?:\/\/[^\s/]+:[^\s/]+@/i.test(value);
+    !/-----BEGIN .*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{12,}|kyb_[a-zA-Z0-9_-]+|AKIA[A-Z0-9]{16})\b|\b(?:password|api[_ -]?key|access[_ -]?token|secret)["']?\s*[:=]\s*\S+|Bearer\s+\S+|https?:\/\/[^\s/]+:[^\s/]+@/i.test(value);
 }
 
 type Hit = { key?: unknown; body?: unknown; tags?: unknown };
@@ -136,7 +136,9 @@ export function kybMemory(options: KybOptions): MemoryAdapter {
         throw new Error('Invalid KYB search response');
       }
       const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-      const fragments = (data.hits as Hit[]).filter((hit) =>
+      const fragments = (data.hits as unknown[]).filter((hit): hit is Hit =>
+        hit !== null && typeof hit === 'object' && !Array.isArray(hit),
+      ).filter((hit) =>
         typeof hit.key === 'string' && hit.key.startsWith(`${tag}-`) &&
         Array.isArray(hit.tags) && hit.tags.includes(tag) && safeFact(hit.body),
       ).map((hit) => ({ text: hit.body as string, source: hit.key as string,

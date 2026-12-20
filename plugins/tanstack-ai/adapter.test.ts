@@ -32,6 +32,38 @@ function fixture(contractRenderer = false) {
   return { adapter, rows, transport };
 }
 
+describe('quoted credentials and malformed search hits', () => {
+  const scope = { threadId: 'synthetic-thread' };
+  const fields = ['password', 'secret', 'apiKey', 'api_key', 'api-key', 'api key',
+    'accessToken', 'access_token', 'access-token', 'access token'];
+  const cases = fields.flatMap((field) => [field, field.toUpperCase()]
+    .flatMap((name) => ['"', "'"]
+      .map((quote) => `{${quote}${name}${quote}: ${quote}synthetic-value${quote}}`)));
+
+  it.each(cases)('rejects a quoted credential on save and recall: %s', async (text) => {
+    const { adapter, rows, transport } = fixture();
+    expect(await adapter.save(scope, { user: text, assistant: '' }))
+      .toEqual([{ ok: false, error: 'Approved facts rejected by content policy' }]);
+    expect(transport).not.toHaveBeenCalled();
+    await adapter.save(scope, { user: 'synthetic-value prefers tea', assistant: '' });
+    rows.push({ ...rows[0], body: text });
+    expect((await adapter.recall(scope, 'synthetic')).fragments)
+      .toEqual([{ text: 'synthetic-value prefers tea', source: rows[0].key }]);
+  });
+
+  it('ignores null and non-object hits while retaining valid neighbors', async () => {
+    const { adapter, rows, transport } = fixture();
+    await adapter.save(scope, { user: 'synthetic neighbor prefers tea', assistant: '' });
+    await adapter.save(scope, { user: 'synthetic neighbor prefers coffee', assistant: '' });
+    transport.mockImplementation(async () => Response.json({
+      hits: [null, rows[0], false, 7, 'synthetic', [], {}, null, rows[1]],
+    }));
+    expect((await adapter.recall(scope, 'synthetic')).fragments).toEqual(rows.map((row) => ({
+      text: row.body, source: row.key,
+    })));
+  });
+});
+
 // Synthetic fixtures explicitly consent to saving their user text for the upstream suite.
 runMemoryAdapterContract('KYB published 1.1.0 contract', () => fixture(true).adapter);
 
