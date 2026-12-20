@@ -113,3 +113,17 @@ fn earlier_sessions_of_both_agents_are_imported_and_their_commits_linked_once() 
     let again = history::import_from(&t.repo, &claude, &codex).unwrap();
     assert!(again.starts_with("history: 0 earlier session(s)"), "{again}");
 }
+
+#[test]
+fn a_call_the_journal_holds_by_its_id_leaves_a_neighbour_of_its_kind_to_import() {
+    let call = |at: i64, id: &str| (at, "PostToolUse", json!({"tool_use_id": id, "tool_name": "Bash"}), Some("main".to_string()));
+    let prompt = (98, "UserPromptSubmit", json!({"prompt": "Velbrook rollout"}), Some("main".to_string()));
+    // the hook caught the prompt and the second call only; both calls ran within two seconds
+    let known = vec![
+        json!({"at": 99, "type": "prompt", "data": {"prompt": "Velbrook rollout"}}),
+        json!({"at": 102, "type": "tool", "data": {"tool_use_id": "tu-b"}}),
+    ];
+    let left = history::fresh(vec![prompt, call(100, "tu-a"), call(101, "tu-b")], known);
+    let ids: Vec<&str> = left.iter().map(|e| e.2["tool_use_id"].as_str().unwrap_or("")).collect();
+    assert_eq!(ids, ["tu-a"], "the call the hook missed is imported, the one it caught is not");
+}

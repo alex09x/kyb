@@ -77,6 +77,8 @@ pub const USAGE: &str = "kyb-server journal <command>
                                            also imports the sessions agents ran here before (history)
   history                                  import earlier Claude Code and Codex sessions of this checkout
                                            from their transcripts, then link the commits they made
+  clients                                  approve the journal hooks in Codex and register the search
+                                           tools in Claude Code for this checkout (a new worktree runs it)
   hook AGENT EVENT                        record one hook payload from stdin (used by the hooks)
   link                                     tie HEAD to the session that made it (git post-commit)
   checkout                                 agent hooks for a new worktree (git post-checkout)
@@ -311,6 +313,12 @@ pub fn cli(args: &[String]) -> Result<i32> {
         "checkout" => {
             let exe = install::stable_exe()?;
             for line in install::worktree(&repo, &exe)? {
+                println!("{line}");
+            }
+        }
+        // started by `checkout`: Codex's trust and Claude Code's search tools for this checkout
+        "clients" => {
+            for line in install::clients_here(&repo, &install::stable_exe()?)? {
                 println!("{line}");
             }
         }

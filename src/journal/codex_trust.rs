@@ -105,6 +105,32 @@ fn ours(server: &mut Server, top: &Path, exe: &str) -> Result<Vec<(String, Strin
         .collect())
 }
 
+/// The project's Codex config is the journal's hooks and nothing else.
+fn only_ours(top: &Path, exe: &str) -> Result<()> {
+    let dir = top.join(".codex");
+    let mut other: Vec<String> =
+        std::fs::read_dir(&dir)?.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n != "hooks.json").collect();
+    other.sort();
+    if !other.is_empty() {
+        bail!("the project has Codex config of its own ({}); trusting it is the project owner's call", other.join(", "));
+    }
+    let hooks: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("hooks.json"))?)?;
+    let mut commands = vec![];
+    for groups in hooks["hooks"].as_object().into_iter().flat_map(|o| o.values()) {
+        for g in groups.as_array().into_iter().flatten() {
+            commands.extend(g["hooks"].as_array().into_iter().flatten().map(|h| h["command"].as_str().unwrap_or_default().to_string()));
+        }
+    }
+    let ours: Vec<String> = ["PostToolUse", "UserPromptSubmit", "Stop"]
+        .iter()
+        .map(|e| format!("{} journal hook codex {e}", super::install::quote(exe)))
+        .collect();
+    if commands.is_empty() || commands.iter().any(|c| !ours.contains(c)) || ours.iter().any(|o| !commands.contains(o)) {
+        bail!("{} holds hooks other than the journal's; trusting the project is its owner's call", dir.join("hooks.json").display());
+    }
+    Ok(())
+}
+
 /// Trust this checkout and approve our three hooks in Codex. Returns what it did.
 pub(super) fn trust(top: &Path, exe: &str) -> Result<String> {
     trust_with(&std::env::var("KYB_CODEX_BIN").unwrap_or_else(|_| "codex".into()), top, exe)
@@ -116,7 +142,10 @@ pub(super) fn trust_with(bin: &str, top: &Path, exe: &str) -> Result<String> {
     let mut hooks = ours(&mut server, &top, exe)?;
     let mut done = vec![];
     if hooks.is_empty() {
-        // project config is off until the project is trusted: its hooks are not even listed
+        // project config is off until the project is trusted: its hooks are not even listed.
+        // Trust turns on all of `.codex/`, so it is given here only when that holds nothing but
+        // the hooks file install wrote; anything more is the project's, for its owner to trust
+        only_ours(&top, exe)?;
         let path = top.to_string_lossy().to_string();
         let edit = json!({"keyPath": "projects", "value": {path: {"trust_level": "trusted"}}, "mergeStrategy": "upsert"});
         server.call("config/batchWrite", json!({"edits": [edit], "reloadUserConfig": true}))?;

@@ -35,20 +35,7 @@ struct Session {
 
 /// Run `journal history` in the background, its output in `.git/kyb/history.log`.
 pub fn start(repo: &Repo, exe: &str) -> String {
-    let started = (|| -> Result<PathBuf> {
-        let log = repo.kyb_dir()?.join("history.log");
-        // appended: a run still going keeps its own lines
-        let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
-        let mut cmd = std::process::Command::new(exe);
-        cmd.args(["journal", "history"]).current_dir(&repo.top).stdin(std::process::Stdio::null()).stdout(out.try_clone()?).stderr(out);
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn()?;
-        // reaped by a thread of its own when this process lives long enough; otherwise init does
-        std::thread::spawn(move || child.wait());
-        Ok(log)
-    })();
-    match started {
+    match background(repo, exe, "history") {
         Ok(log) => format!(
             "history: importing the sessions agents ran here before, in the background (result in {}); \
              `kyb journal recent` lists them as they arrive",
@@ -56,6 +43,21 @@ pub fn start(repo: &Repo, exe: &str) -> String {
         ),
         Err(e) => format!("history: not started ({e:#}); run `kyb journal history` to import earlier sessions"),
     }
+}
+
+/// `exe journal <command>` started in the checkout, detached, its output appended to
+/// `.git/kyb/<command>.log` (a run still going keeps its own lines).
+pub(super) fn background(repo: &Repo, exe: &str, command: &str) -> Result<PathBuf> {
+    let log = repo.kyb_dir()?.join(format!("{command}.log"));
+    let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["journal", command]).current_dir(&repo.top).stdin(std::process::Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    // reaped by a thread of its own when this process lives long enough; otherwise init does
+    std::thread::spawn(move || child.wait());
+    Ok(log)
 }
 
 /// `import`, one run at a time per repository: a second one finds the first still running.
@@ -90,28 +92,9 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
     for s in &mut sessions {
         work.extend(s.events.iter().filter(|e| e.1 == "PostToolUse").filter_map(|e| Some((e.0, e.3.clone()?))));
         oldest = oldest.min(s.events.first().map_or(i64::MAX, |e| e.0));
-        // what the journal holds of it already (its hooks, an earlier import) stays as it is:
-        // each event there stands for one transcript event of its kind within two seconds (a
-        // hook runs a moment after the transcript line is written), matched in time order:
-        // the earliest one still free
-        let mut known: Vec<(i64, String)> = {
-            let mut st = db.prepare("SELECT at, type FROM events WHERE session = ?1 ORDER BY at, seq")?;
-            let rows = st.query_map([redact::ident(&s.id)], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        let kind = |hook: &str| match hook {
-            "UserPromptSubmit" => "prompt",
-            "Stop" => "reply",
-            _ => "tool",
-        };
-        let same = |k: &str, t: &str| k == t || (k == "tool" && t == "edit");
-        s.events.retain(|e| match known.iter().position(|(at, t)| (at - e.0).abs() <= 2 && same(kind(e.1), t)) {
-            Some(i) => {
-                known.remove(i);
-                false
-            }
-            None => true,
-        });
+        // what the journal holds of it already (its hooks, an earlier import) stays as it is
+        let known = repo.events(&Repo::ref_for(&redact::ident(&s.id)));
+        s.events = fresh(std::mem::take(&mut s.events), known.into_iter().map(|(_, ev)| ev).collect());
         let Some(first) = s.events.first() else { continue };
         let at = first.0;
         let head = s.head.clone().filter(|h| !repo.git(&["rev-parse", "-q", "--verify", &format!("{h}^{{commit}}")]).trim().is_empty());
@@ -175,7 +158,46 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
             }
         }
     }
+    if events > 0 {
+        // a bulk write leaves the vectors to this pass, or the imported work is found by words only
+        super::backfill::import(&db);
+    }
     Ok(format!("history: {n} earlier session(s) imported ({events} events), {linked} commit(s) linked to them"))
+}
+
+/// The transcript events the journal does not hold yet. A journal event with the id of a
+/// transcript tool call stands for that call; any other stands for one transcript event of its
+/// kind, without an id the journal holds, within two seconds (a hook runs a moment after the
+/// transcript line is written), matched in time order: the earliest one still free.
+pub(super) fn fresh(events: Events, known: Vec<Value>) -> Events {
+    let id = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
+    let ids: HashSet<String> = events.iter().filter_map(|e| id(&e.2["tool_use_id"])).collect();
+    let mut held: HashSet<String> = HashSet::new();
+    let mut free: Vec<(i64, String)> = vec![];
+    for ev in &known {
+        match id(&ev["data"]["tool_use_id"]).filter(|i| ids.contains(i)) {
+            Some(i) => _ = held.insert(i),
+            None => free.push((ev["at"].as_i64().unwrap_or(0), ev["type"].as_str().unwrap_or("").to_string())),
+        }
+    }
+    free.sort_by_key(|f| f.0);
+    let kind = |hook: &str| match hook {
+        "UserPromptSubmit" => "prompt",
+        "Stop" => "reply",
+        _ => "tool",
+    };
+    let same = |k: &str, t: &str| k == t || (k == "tool" && t == "edit");
+    let mut out = vec![];
+    for e in events {
+        if id(&e.2["tool_use_id"]).is_some_and(|i| held.contains(&i)) {
+            continue;
+        }
+        match free.iter().position(|(at, t)| (at - e.0).abs() <= 2 && same(kind(e.1), t)) {
+            Some(i) => _ = free.remove(i),
+            None => out.push(e),
+        }
+    }
+    out
 }
 
 /// The checkout's path as given and as resolved: agents record either (`/tmp` and `/private/tmp`).
@@ -338,7 +360,7 @@ fn codex_session(path: &Path, tops: &[String]) -> Option<Session> {
     }
     // where the session started, as Codex recorded it
     let git = &meta["payload"]["git"];
-    let branch = git["branch"].as_str().map(String::from);
+    let mut branch = git["branch"].as_str().map(String::from);
     let head = git["commit_hash"].as_str().map(String::from);
     let mut out: Events = vec![];
     for line in lines.map_while(Result::ok) {
@@ -385,6 +407,12 @@ fn codex_session(path: &Path, tops: &[String]) -> Option<Session> {
             _ => continue,
         };
         out.push((at, hook, p, branch.clone()));
+        // the rollout names only the branch it started on: after a command that may have
+        // switched it, the branch is not known (and that work links no commit)
+        let cmd = &out[out.len() - 1].2["tool_input"]["command"];
+        if item["type"] == "CommandExecution" && cmd.as_str().is_some_and(|c| c.contains("git checkout") || c.contains("git switch")) {
+            branch = None;
+        }
     }
     Some(Session { agent: "codex", id: session, head, events: out })
 }

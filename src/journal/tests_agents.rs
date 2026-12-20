@@ -145,6 +145,7 @@ while IFS= read -r line; do
   [ -z "$id" ] && continue
   case "$line" in
     *'"hooks/list"'*) f=untrusted; [ -f "$d/writes" ] && f=trusted
+      [ -f "$d/approved.json" ] && [ -f "$d/writes" ] && [ "$(wc -l < "$d/writes")" -ge 2 ] && f=approved
       printf '{"method":"note"}\n{"id":%s,"result":%s}\n' "$id" "$(cat "$d/$f.json")" ;;
     *'"config/batchWrite"'*) printf '%s\n' "$line" >> "$d/writes"; printf '{"id":%s,"result":{"status":"ok"}}\n' "$id" ;;
     *) printf '{"id":%s,"result":{}}\n' "$id" ;;
@@ -190,6 +191,40 @@ fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
         "codex: the journal hooks were already trusted"
     );
     assert_eq!(fs::read_to_string(t.tmp.path().join("writes")).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn codex_trusts_the_project_only_when_its_codex_config_is_the_journal_hooks_alone() {
+    let t = setup();
+    install::install(&t.repo, "/opt/kyb/kyb-server", &["codex".into()]).unwrap();
+    let top = t.dir.canonicalize().unwrap();
+    let source = top.join(".codex/hooks.json").to_string_lossy().to_string();
+    let listed = |status: &str| {
+        let hooks: Vec<Value> = ["PostToolUse", "UserPromptSubmit", "Stop"]
+            .iter()
+            .map(|e| {
+                json!({"key": format!("{source}:{e}:0:0"), "command": format!("'/opt/kyb/kyb-server' journal hook codex {e}"),
+                       "sourcePath": source, "currentHash": format!("sha256:{e}"), "trustStatus": status})
+            })
+            .collect();
+        json!({"data": [{"cwd": top, "hooks": hooks}]})
+    };
+    // an untrusted project's hooks are not listed at all
+    let bin = fake_codex(t.tmp.path(), &json!({"data": [{"cwd": top, "hooks": []}]}), &listed("untrusted"));
+    fs::write(t.tmp.path().join("approved.json"), listed("trusted").to_string()).unwrap();
+
+    // config of the project's own next to ours: nothing is trusted, nothing written
+    fs::write(t.dir.join(".codex/config.toml"), "model = \"x\"\n").unwrap();
+    let e = super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap_err();
+    assert!(format!("{e:#}").contains("config.toml"), "{e:#}");
+    assert!(!t.tmp.path().join("writes").exists());
+
+    fs::remove_file(t.dir.join(".codex/config.toml")).unwrap();
+    let note = super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap();
+    assert_eq!(note, "codex: trusted the project, approved the journal hooks");
+    let writes = fs::read_to_string(t.tmp.path().join("writes")).unwrap();
+    let first: Value = serde_json::from_str(writes.lines().next().unwrap()).unwrap();
+    assert_eq!(first["params"]["edits"][0]["value"][top.to_string_lossy().as_ref()]["trust_level"], "trusted");
 }
 
 #[test]

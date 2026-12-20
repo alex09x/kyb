@@ -147,8 +147,22 @@ pub fn worktree(repo: &Repo, exe: &str) -> Result<Vec<String>> {
             Err(e) => done.push(format!("skipped {agent}: {e}")),
         }
     }
-    done.extend(clients(repo, exe, &agents));
+    // Codex and Claude Code can take seconds to answer, or hang: git waits for this hook, so
+    // they are set up in the background
+    if agents.iter().any(|a| a == "codex" || a == "claude") {
+        done.push(match super::history::background(repo, exe, "clients") {
+            Ok(log) => format!("codex/claude setup for this checkout runs in the background (result in {})", log.display()),
+            Err(e) => format!("codex/claude setup not started ({e:#}); run `kyb journal clients` here"),
+        });
+    }
     Ok(done)
+}
+
+/// `journal clients`: what `clients` sets up, for the agents the project was installed with.
+pub fn clients_here(repo: &Repo, exe: &str) -> Result<Vec<String>> {
+    let Ok(list) = std::fs::read_to_string(agents_file(repo)?) else { return Ok(vec![]) };
+    let agents: Vec<String> = list.split_whitespace().map(String::from).collect();
+    Ok(clients(repo, exe, &agents))
 }
 
 /// What a client keeps outside the project's files, for this checkout: Codex's trust in the
