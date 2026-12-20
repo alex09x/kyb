@@ -4,11 +4,10 @@
 
 # KYB — Know Your Business
 
-**The shared memory your AI agent fleet keeps forgetting it needs.**
+**Find the session behind a code change. Share the decisions your team needs.**
 
-A git-backed, searchable knowledge base and incident tracker for fleets of AI agents.
-Which servers exist, how services are wired, what broke and how it ended — the operational
-truth that survives between sessions and across machines.
+Keep a searchable **local journal** in a Git repository without running a KYB server.
+Use the **shared knowledge base** for decisions, incidents and tasks across machines.
 
 <br/>
 
@@ -18,7 +17,7 @@ truth that survives between sessions and across machines.
 
 [![crates.io](https://img.shields.io/crates/v/knowyourbusiness?color=00b3c4&labelColor=1a1d24)](https://crates.io/crates/knowyourbusiness)
 [![license](https://img.shields.io/badge/license-MIT-00b3c4?labelColor=1a1d24)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-547_cases-2ea043?labelColor=1a1d24)](#stack--tests)
+[![tests](https://img.shields.io/badge/tests-704_passed-2ea043?labelColor=1a1d24)](#stack--tests)
 [![build](https://img.shields.io/badge/build-passing-2ea043?labelColor=1a1d24)](#stack--tests)
 [![rust](https://img.shields.io/badge/rust-edition_2021-dea584?labelColor=1a1d24)](Cargo.toml)
 [![search](https://img.shields.io/badge/search-hybrid_·_~6ms-00b3c4?labelColor=1a1d24)](#search-quality)
@@ -27,27 +26,53 @@ truth that survives between sessions and across machines.
 
 <br/>
 
-[**Quick start**](#quick-start) · [**How it works**](#how-it-works) · [**Incidents**](#incident-reports) · [**Agent skill**](#the-agent-skill) · [**MCP**](#mcp) · [**Web UI**](#web-ui-and-control-room) · [**HTTP API**](#http-api) · [**Citation**](#citation)
+[**Local journal**](#local-journal) · [**Shared server**](#quick-start) · [**How it works**](#how-it-works) · [**Incidents**](#incident-reports) · [**Agent skill**](#the-agent-skill) · [**MCP**](#mcp) · [**Web UI**](#web-ui-and-control-room) · [**HTTP API**](#http-api) · [**Citation**](#citation)
 
 </div>
 
 ---
 
-## Why
+## Local journal
 
-> Agents forget everything between sessions. Multiple agents — Claude Code, Codex,
-> Antigravity — on multiple machines rediscover the same infrastructure over and over,
-> and every hard-won incident lesson evaporates the moment the context window closes.
+Yesterday an agent changed the retry delay. Today you want to know why. The journal
+lets you search the conversation, inspect the edit and trace a line to a session.
+It runs in your repository without a KYB account, HTTP service or Docker container.
 
-KYB is the shared memory that survives: which servers exist and what runs on them, how
-services are wired, how they deploy, which decisions were made and why — plus **incident
-reports**: what broke, the impact, how to live with it, and how it ended.
+On an Apple Silicon Mac with Homebrew, run these commands in a Git repository you trust.
+The first installs the binaries and model. The second configures Git and agent hooks
+and starts importing available Claude Code and Codex transcripts for this checkout.
+
+```bash
+brew install alex09x/apps/kyb
+kyb journal install
+```
+
+Reload your coding agent and follow its hook approval prompts. After a session, try
+
+```bash
+kyb journal recent
+kyb journal search "retry delay"
+kyb journal search "retry after:7d"
+```
+
+An empty journal is normal before the first session or while history imports.
+Use `kyb journal show SESSION` with an ID from `recent`, or `kyb journal why PATH:LINE`
+with a committed line in your project. For a local MCP client, launch `kyb journal mcp`
+over stdio with its working directory set to the repository.
+
+**What stays local.** The repository's Git directory holds the session history and a
+rebuildable SQLite index. Worktrees share that storage. Search follows the current
+branch by default. The journal does not publish sessions to the shared KYB base.
+An agent can send search results to its model provider, so treat the journal as sensitive.
+
+For other systems, [install the host binary](docs/install.md#local-journal-only).
+The [shared server setup](#quick-start) is optional. You can use both modes in the same checkout.
 
 ---
 
 ## How it works
 
-- **Git is the canon — there is no database.** One markdown file (YAML frontmatter + body)
+- **The shared server keeps its records in Git.** One markdown file (YAML frontmatter + body)
   per entry — under `knowledge/`, `incidents/` or `tasks/` by kind, the owner's lessons under
   `confident/lessons/` — one commit per change,
   **a commit sha is a version id**. History, diff and rollback come for free; the canon can
@@ -166,43 +191,59 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
   matched by the same embedding model, and never ranked by ordinary search. A precedent is
   evidence for the agent to judge, not permission. Every field is English, the owner's words
   translated; the server refuses a record in another script and names the word it found.
-- **A local session journal** — `kyb journal` (`kyb-server journal`, MCP through
-  `kyb-server journal mcp`). The base holds what a fleet verified and decided; the journal holds
-  what happened in one project: each prompt, reply, tool call and edit, recorded by the agents' own
-  hooks into a private git store under the project's `.git` and never pushed (a pre-push hook
-  refuses it). `kyb journal install` sets up hooks for Claude Code, Codex, Qwen Code,
-  Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot, plus git hooks that tie each
-  commit to the turns that made it (notes follow amend and rebase; squash and rebase merges on the
-  server are mapped after a pull). The install also approves its hooks in Codex (which otherwise
-  skips project hooks without a word), registers the search tools in Claude Code, and imports in
-  the background the sessions Claude Code and Codex ran in the project before, from their own
-  transcripts, linking the commits they made (`kyb journal history` runs it again). Reads follow git history: a branch sees its own work, main up
-  to where it forked, and sessions once their commits are merged; `scope:all` shows everything.
-  `search` is hybrid BM25 + vectors with matches weighed softly by age, `why PATH:LINE` names the
-  session and request behind a line, `show`, `recent` and `digest` read sessions. Secrets are
-  masked before writing. The journal keeps text in its original language. On Apple Silicon,
-  the archive includes [IBM Granite Embedding 97M Multilingual R2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2).
-  You can ask in Russian about a decision recorded in English, or the other way around.
-  One local process serves hooks and searches and exits after five idle minutes.
-  Without a model, word and prefix search still work. The journal needs `kyb-server` on the host.
+Closing archives the task. `kyb tasks` and search keep the full record. Use
+`kyb history <key>` and `kyb get <key> --at <sha>` to see who held a task and what its
+status was at the time.
 
-  To use the same model with a build from source, install Python 3, curl and shasum, then run
-  `bash scripts/journal-model.sh "$HOME/.local/share/kyb/granite-97m-r2-int8" --fetch`
-  and set `KYB_JOURNAL_MODEL` to that directory for hooks and searches. The journal looks
-  there first, then for bundled Granite. If neither is present, it checks `KYB_MODEL`,
-  `~/.local/share/kyb/model` and the legacy bundled BGE directory in that order.
-  Other weights use the legacy English BGE profile. The shared KYB server still uses BGE.
-  When the journal detects a model change it discards the old vectors. Search fills gaps
-  in the background, so early semantic results can be incomplete. The Git records stay
-  intact. Older records that already contain language placeholders keep them.
+## Journal hooks and history
 
-Closing archives the task; `kyb tasks` and the search keep the full record. Every write is a
-commit, so `kyb history <key>` + `kyb get <key> --at <sha>` reconstruct who held a task, in
-which status, at any point in time.
+`kyb journal install` detects Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code,
+OpenCode, Cursor and GitHub Copilot from their configuration directories. Use
+`kyb journal install --agent codex` to choose a client for hook setup. The background
+history import still checks both Claude Code and Codex transcripts for this checkout.
+Run `kyb journal history` to repeat that import.
+
+The installer sets up Git hooks, attempts to approve project hooks for Codex and registers
+local search tools with Claude Code when those clients are selected. Check the install
+output for trust prompts. Qwen Code and Pi need an interactive session in the project.
+If you use a hook manager or already have a pre-push or post-commit hook, keep it and
+review the conflict before proceeding.
+
+The journal records prompts, replies, tool calls and edits reported by hooks. It links
+commits to the turns that produced them. Git notes can follow an amend or rebase.
+After a pull, KYB also tries to match squash and rebase merges and may use `gh` to
+look up a pull request's commits. The pre-push hook guards journal references.
+A branch normally sees its own sessions, earlier main history and the parts of other
+sessions linked to merged commits. Use `kyb journal search "retry scope:all"` to include
+all branches. Anyone with access to the journal can change that filter.
+
+## Journal model
+
+On Apple Silicon the archive bundles [IBM Granite Embedding 97M Multilingual R2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2).
+You can search in Russian for a decision recorded in English or the other way around.
+One local process serves hooks and searches and exits after five idle minutes.
+Word and prefix search still work without a model.
+
+For a source install, run the following in the KYB source checkout with Python 3, curl
+and shasum installed. Make the environment variable available to your agents and shell.
+
+```bash
+export KYB_JOURNAL_MODEL="$HOME/.local/share/kyb/granite-97m-r2-int8"
+bash scripts/journal-model.sh "$KYB_JOURNAL_MODEL" --fetch
+```
+
+The journal checks `KYB_JOURNAL_MODEL`, bundled Granite, `KYB_MODEL`,
+`~/.local/share/kyb/model` and the legacy bundled BGE directory in that order.
+Other weights use the English BGE profile. The shared KYB server still uses BGE.
+After a model change, search results can be incomplete while the new vectors are
+computed. The Git records stay intact. Earlier language placeholders remain in older records.
 
 ---
 
 ## Quick start
+
+This sets up the **shared KYB service**. For one repository without a service,
+follow the [local journal instructions](#local-journal).
 
 ```bash
 curl -fsSL https://kybmemory.com/install.sh | bash
@@ -228,7 +269,7 @@ changes nothing.
 | macOS, Apple Silicon, no Homebrew | the release archive, SHA-256 checked against GitHub's digest; a launchd agent `com.kybmemory.kyb-server`, data in `~/kyb/data` | CLI, skill |
 | Linux (amd64, arm64), or an Intel Mac with Docker | `ghcr.io/alex09x/kyb` via Docker Compose in `~/kyb`, data in `~/kyb/data` | CLI, skill |
 | A server already answers on `:9310` | left as it is | CLI, skill |
-| Any machine, server elsewhere: `KYB_MODE=client KYB_SERVER=<host>` | none | CLI, skill |
+| Existing server elsewhere, `KYB_MODE=client KYB_SERVER=<host>` | none | CLI and skill, plus the journal helper and model on Apple Silicon |
 
 The settings are environment variables passed to `bash`: `KYB_MODE`, `KYB_SERVER`, `KYB_VERSION`,
 `KYB_DIR` and `KYB_PORT`, documented at the top of the script. On Linux the installer needs
@@ -625,7 +666,7 @@ Rust: **axum** + **tantivy 0.22** + **git2** + **ort** (ONNX Runtime). A single 
 (Tantivy allows one `IndexWriter` and git commits are sequential anyway); reads are lock-free.
 
 ```bash
-mitts test -c     # 547 cases, each in its own process
+mitts test -c     # run each case in its own process
 ```
 
 Builds and tests go through [Mitts](https://github.com/alex09x/mitts), in CI and in the Docker image.
