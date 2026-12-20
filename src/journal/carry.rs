@@ -203,23 +203,24 @@ fn within(want: &[&String], have: &Lines) -> bool {
 fn targets<'a>(repo: &Repo, p: &Piece, own: &BTreeSet<String>, changed: &'a BTreeSet<String>) -> Vec<&'a String> {
     let mine: Vec<&String> = changed.iter().filter(|f| own.contains(*f)).collect();
     let Some(n) = &p.file else { return mine };
-    let exact: Vec<&String> = mine.iter().copied().filter(|f| same_file(repo, n, f)).collect();
-    if !exact.is_empty() || std::path::Path::new(n).is_absolute() {
-        return exact;
+    if std::path::Path::new(n).is_absolute() {
+        return mine.into_iter().filter(|f| same_file(repo, n, f)).collect();
     }
-    // relative to a subdirectory: below it (`foo.rs` from `sub` is `sub/foo.rs`), or above it
-    // (`../foo.rs` from `sub` is `foo.rs`, or any `x/foo.rs` from deeper down)
-    let n = normal(n);
-    let up = n.starts_with("..");
-    let rest: std::path::PathBuf = n.components().skip_while(|c| matches!(c, std::path::Component::ParentDir)).collect();
+    // a relative name: from the top (exactly), or from a subdirectory, below it (`foo.rs` from
+    // `sub` is `sub/foo.rs`) or above it (`../foo.rs` from `sub` is `foo.rs`, or any `x/foo.rs`
+    // from deeper down)
+    let norm = normal(n);
+    let up = norm.starts_with("..");
+    let rest: std::path::PathBuf = norm.components().skip_while(|c| matches!(c, std::path::Component::ParentDir)).collect();
     let rest = rest.to_string_lossy().to_string();
-    let found: Vec<&String> = mine.into_iter().filter(|f| f.ends_with(&format!("/{rest}")) || (up && **f == rest)).collect();
-    // two files fit such a name (`../foo` and `../x/foo` from `a/b`): which one is unknown, so
-    // the piece checks nothing rather than the wrong one
-    if found.len() > 1 {
+    let fits = |f: &String| same_file(repo, n, f) || f.ends_with(&format!("/{rest}")) || (up && *f == rest);
+    // among every file the edit was recorded for: when two fit (`../foo` and `../x/foo` from
+    // `a/b`, `foo` and `../foo` from `a`), which one is unknown, and the piece checks nothing
+    // rather than the wrong one
+    if own.iter().filter(|f| fits(f)).count() > 1 {
         return vec![];
     }
-    found
+    mine.into_iter().filter(|f| fits(f)).collect()
 }
 
 /// What one piece says about `head` in file `f`: Some(true) carried, Some(false)
@@ -241,9 +242,8 @@ fn piece_verdict(repo: &Repo, head: &str, p: &Piece, f: &str, diffs: &mut HashMa
             // (and only when the commit makes it so: creates it or takes its lines away)
             if w.lines().all(|l| l.trim().is_empty()) {
                 let made = !minus.is_empty() || repo.git_checked(&["cat-file", "-e", &format!("{head}^:{f}")]).is_err();
-                // byte for byte: by its size, as the output of git comes trimmed
-                let size = repo.git(&["cat-file", "-s", &format!("{head}:{f}")]);
-                return Some(made && size.trim() == w.len().to_string() && at_head.is_ok_and(|t| t.trim().is_empty()));
+                // byte for byte
+                return Some(made && at_head.is_ok_and(|t| t == *w));
             }
             return None;
         }
