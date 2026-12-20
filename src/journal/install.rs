@@ -200,16 +200,33 @@ fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
 fn bounded(mut cmd: std::process::Command, limit: std::time::Duration) -> Result<std::process::Output> {
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // read as it comes: a full pipe would stop the client before it exits
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = vec![];
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
     let until = std::time::Instant::now() + limit;
-    while child.try_wait()?.is_none() {
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
         if std::time::Instant::now() >= until {
             let _ = child.kill();
             let _ = child.wait();
             bail!("no answer in {}s", limit.as_secs());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    Ok(child.wait_with_output()?)
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr })
 }
 
 pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>> {

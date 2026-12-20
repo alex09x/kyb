@@ -162,9 +162,10 @@ pub(super) fn replay(repo: &Repo, agent: &str, head: &str, events: &[Past]) -> R
     place.head = head.to_string();
     let mut n = 0;
     for (at, hook, payload, branch) in events {
-        // stored and compared as `Repo::head` gives it; a branch the transcript does not name
-        // is stored as none (not the one checked out today), so it claims no branch's commits
-        place.branch = branch.as_deref().map(redact::ident).unwrap_or_default();
+        // stored and compared as `Repo::head` gives it. A branch the transcript does not name is
+        // stored as "?", which git allows in no ref name (not as the branch checked out today,
+        // nor "", a detached HEAD), so its work claims no commit
+        place.branch = branch.as_deref().map_or_else(|| "?".to_string(), redact::ident);
         if let Some((session, kind, data, masked)) = event_of(repo, hook, payload) {
             write(repo, &place, &session, agent, kind, data, *at, masked)?;
             n += 1;

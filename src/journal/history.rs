@@ -123,7 +123,8 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
         // (merged and gone) cannot be checked: its work is tried only on a commit made off every
         // live branch's own line, as a merged branch's commits are
         let mut holds: HashMap<String, Option<HashSet<String>>> = HashMap::new();
-        let lines: HashSet<String> = repo.git(&["rev-list", "--first-parent", &since, "--branches"]).lines().map(String::from).collect();
+        let lines: HashSet<String> =
+            repo.git(&["rev-list", "--first-parent", &since, "--branches", "HEAD"]).lines().map(String::from).collect();
         for (sha, at) in log.lines().filter_map(|l| l.split_once(' ')) {
             let at: i64 = at.trim().parse().unwrap_or(0);
             let mut tried: BTreeSet<&str> = BTreeSet::new();
