@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# KYB (Know Your Business) — check the installed skill and agent instructions
 # Copyright (c) 2026 Alexander Panasenko
 # Contact: alex@prod.codes
 # Author: https://prod.codes/about/
@@ -45,6 +46,26 @@ for installed in \
   "$valid_home/.qwen/skills/kyb/SKILL.md"; do
   cmp "$REPO/skills/kyb/SKILL.md" "$installed"
   python3 "$REPO/skills/validate-frontmatter.py" --require-yaml-parser "$installed" >/dev/null
+  for tool in journal_recent journal_search journal_show journal_why journal_digest; do
+    grep -qF "$tool" "$installed" || { echo "missing $tool in $installed" >&2; exit 1; }
+  done
+done
+
+# Updating a managed block must replace old advice, keep unrelated text and
+# explain both ways of reading session history on all four providers.
+for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.md" \
+                    "$valid_home/.gemini/GEMINI.md" "$valid_home/.qwen/QWEN.md"; do
+  printf '\nKeep the project instructions.\n' >> "$instructions"
+done
+HOME="$valid_home" KYB_INSTALL_BINARY="$stub" bash "$REPO/skills/install.sh" >/dev/null
+for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.md" \
+                    "$valid_home/.gemini/GEMINI.md" "$valid_home/.qwen/QWEN.md"; do
+  for marker in 'kyb:begin' 'kyb:end' 'Keep the project instructions.'; do
+    [ "$(grep -cF "$marker" "$instructions")" = 1 ] || { echo "bad marker in $instructions" >&2; exit 1; }
+  done
+  for tool in 'kyb journal search' journal_recent journal_search journal_show journal_why journal_digest kyb_brief; do
+    grep -qF "$tool" "$instructions" || { echo "missing $tool in $instructions" >&2; exit 1; }
+  done
 done
 
 # the Claude Code hook: installed, registered once, and other hooks left alone
