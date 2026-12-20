@@ -70,7 +70,13 @@ pub fn for_vectors(text: &str) -> Option<String> {
     if out == TEXT {
         return None;
     }
-    Some(text.split_inclusive(char::is_whitespace).filter(|w| !w.chars().any(foreign)).collect())
+    Some(english_words(text))
+}
+
+/// `text` without its words in another script. A query keeps whatever English it has, even
+/// a single word among others: it is short, and that word is what can be embedded.
+pub fn english_words(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace).filter(|w| !w.chars().any(foreign)).collect()
 }
 
 /// Clean every string in a JSON value (object keys too); returns how many changed. Only
@@ -143,6 +149,9 @@ mod tests {
         // the Greek words below are test data standing for any other script
         assert_eq!(for_vectors("καλημέρα κόσμε σήμερα"), None);
         assert_eq!(for_vectors("fix the bug in deploy.sh παρακαλώ now").as_deref(), Some("fix the bug in deploy.sh now"));
+        // a query keeps its one English word among others; a passage like it gets no vector
+        assert_eq!(english_words("deploy διόρθωση σφάλματος").trim(), "deploy");
+        assert_eq!(for_vectors("deploy διόρθωση σφάλματος"), None);
     }
 
     #[test]
