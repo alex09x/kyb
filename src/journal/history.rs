@@ -154,8 +154,10 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
                 // a commit noted already goes through once more: a run cut short between its
                 // note and its commit events finishes them there, on the branch the note names
                 let was_noted = noted.contains(sha);
-                let on = if was_noted {
-                    let note = repo.read_note(sha);
+                // (a merge note's spans name the branches its sources were made on, not where it
+                // landed: that one stays the transcript's)
+                let note = if was_noted { repo.read_note(sha) } else { String::new() };
+                let on = if was_noted && !link::is_merge_note(&note) {
                     let named = link::note_entries(&note).into_iter().flat_map(|(_, s)| s).find_map(|s| s.branch);
                     named.unwrap_or_else(|| redact::ident(branch))
                 } else {
