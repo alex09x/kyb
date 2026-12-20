@@ -201,7 +201,10 @@ pub(super) fn claude_mcp(bin: &str, top: &Path, exe: &str) -> String {
     // the command it runs now, when `claude mcp get` says so
     let current = || {
         let shown = claude(&["mcp", "get", "kyb-journal"]).ok().filter(|o| o.status.success())?;
-        String::from_utf8_lossy(&shown.stdout).lines().find_map(|l| l.trim().strip_prefix("Command:").map(|c| c.trim().to_string()))
+        String::from_utf8_lossy(&shown.stdout)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Command:").map(|c| c.trim().to_string()))
+            .filter(|c| !c.is_empty())
     };
     let again = || {
         let _ = claude(&["mcp", "remove", "--scope", "local", "kyb-journal"]);
@@ -212,7 +215,9 @@ pub(super) fn claude_mcp(bin: &str, top: &Path, exe: &str) -> String {
         (Some(Some(c)), _) if c == exe => "claude: MCP kyb-journal already registered".into(),
         // a registration whose command is not known is left as it is
         (Some(None), _) => "claude: MCP kyb-journal already registered (check its command: claude mcp get kyb-journal)".into(),
-        (Some(Some(_)), _) if again().is_ok_and(|o| o.status.success()) => "claude: MCP kyb-journal registered again, for this binary".into(),
+        (Some(Some(_)), _) if again().is_ok_and(|o| o.status.success()) => {
+            "claude: MCP kyb-journal registered again, for this binary".into()
+        }
         (None, Ok(o)) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
         _ => format!("claude: register the search tools by hand: claude mcp add --scope local kyb-journal -- {} journal mcp", quote(exe)),
     }
