@@ -266,3 +266,14 @@ fn kybs_own_token_and_an_escaped_quote_in_an_option_value() {
     let (out, _) = redact(r#"tool --password "cut \"off-syntheticdemo"#);
     assert!(!out.contains("syntheticdemo"), "{out}");
 }
+
+#[test]
+fn kybs_token_inside_a_word_or_with_something_glued_to_it() {
+    let hex = "a".repeat(64);
+    let (out, _) = redact(&format!("issued_kyb_{hex} saved to backup_kyb_{hex}.txt"));
+    assert!(!out.contains(&hex), "{out}");
+    let (out, _) = redact(&format!("tool --password kyb_{hex}-private-suffix --verbose"));
+    assert!(!out.contains(&hex) && !out.contains("private-suffix") && out.contains("--verbose"), "{out}");
+    let (out, _) = redact(&format!("password=kyb_{hex}-private-suffix"));
+    assert!(!out.contains("private-suffix"), "{out}");
+}

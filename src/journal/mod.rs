@@ -24,6 +24,7 @@ pub mod mcp;
 pub mod redact;
 pub mod search;
 pub mod turns;
+pub mod why;
 
 pub mod merge;
 pub mod query;
@@ -32,6 +33,8 @@ pub mod scope;
 mod tests;
 #[cfg(test)]
 mod tests_edges;
+#[cfg(test)]
+mod tests_links;
 #[cfg(test)]
 mod tests_review;
 #[cfg(test)]
@@ -146,7 +149,8 @@ pub fn cli(args: &[String]) -> Result<i32> {
                     .collect();
                 print(&Value::from(rows));
             } else {
-                print(&Value::from(turns::search_turns(&db, &q, limit.unwrap_or(5), emb)?));
+                // compact, the form the answer budget is measured in
+                println!("{}", Value::from(turns::search_turns(&db, &q, limit.unwrap_or(5), emb)?));
             }
         }
         "recent" => {

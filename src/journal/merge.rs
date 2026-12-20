@@ -27,8 +27,8 @@ use super::link::Span;
 use super::{index, link};
 use anyhow::{bail, Result};
 use regex::Regex;
-use rusqlite::{params, Connection};
-use serde_json::{json, Value};
+use rusqlite::Connection;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -276,13 +276,9 @@ fn sources_of(repo: &Repo, db: &Connection, c: &str, changed: &BTreeSet<String>)
 /// Each session a linked commit is tied to with its spans: its note (every session of a merge
 /// note), else its commit events' own spans.
 fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, Vec<Span>)> {
-    let n: Value = serde_json::from_str(&repo.read_note(commit)).unwrap_or_default();
-    let range = |v: &Value| Some((v["session"].as_str()?.to_string(), Some(Span::all(v)).filter(|s| !s.is_empty())?));
-    if let Some(all) = n["sessions"].as_array() {
-        return all.iter().filter_map(range).collect();
-    }
-    if let Some(one) = range(&n) {
-        return vec![one];
+    let entries = link::note_entries(&repo.read_note(commit));
+    if !entries.is_empty() {
+        return entries;
     }
     let Ok(mut st) = db.prepare("SELECT session, commit_sha FROM events WHERE type = 'commit' AND head = ?1") else {
         return vec![];
@@ -295,11 +291,6 @@ fn sessions_of(repo: &Repo, db: &Connection, commit: &str) -> Vec<(String, Vec<S
             Some((session, Some(Span::all(&ev["data"])).filter(|s| !s.is_empty())?))
         })
         .collect()
-}
-
-fn has_commit_event(db: &Connection, session: &str, c: &str) -> bool {
-    db.query_row("SELECT 1 FROM events WHERE session = ?1 AND type = 'commit' AND head = ?2", params![session, c], |r| r.get::<_, i64>(0))
-        .is_ok()
 }
 
 /// Tie the new commits in `from..to` to their sessions; returns one line per tied commit.
@@ -324,11 +315,7 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
             // made here, tied already, or a note git copied onto a rebased or amended commit:
             // each of its sessions gets the commit event the copy lacks, so the commit is seen
             // where it landed (a tie cut short is finished the same way)
-            for (s, span) in sessions_of(repo, &db, c) {
-                if !has_commit_event(&db, &s, c) {
-                    link::write(repo, &db, &s, link::commit_event(repo, &s, c, branch, &changed, &span))?;
-                }
-            }
+            link::recover(repo, &db, c, branch, &changed, &existing)?;
             continue;
         }
         // one entry per session, its spans joined per worktree
@@ -341,19 +328,12 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
                 }
             }
         }
-        let Some((first, fs)) = sessions.iter().next().map(|(s, r)| (s.clone(), r.clone())) else { continue };
+        if sessions.is_empty() {
+            continue;
+        }
         // the note first, as in link: a commit event never marks events as linked without it
-        let entry = |s: &str, r: &[Span]| {
-            let mut v = Span::json(r);
-            v["session"] = Value::from(s);
-            v
-        };
-        let list: Vec<Value> = sessions.iter().map(|(s, r)| entry(s, r)).collect();
-        let mut note = entry(&first, &fs);
-        note["kyb_journal"] = json!(1);
-        note["sessions"] = Value::from(list);
-        note["merged"] = json!(true);
-        repo.note(c, &note.to_string(), false)?;
+        let entries: Vec<(String, Vec<Span>)> = sessions.iter().map(|(s, r)| (s.clone(), r.clone())).collect();
+        repo.note(c, &link::note_of(&entries, true).to_string(), false)?;
         for (s, span) in &sessions {
             link::write(repo, &db, s, link::commit_event(repo, s, c, branch, &changed, span))?;
         }

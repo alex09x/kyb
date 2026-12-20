@@ -1,0 +1,90 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Links across a branch switch, an amend whose note git joined with a fresh one, and a
+//! restored commit event that lands after newer edits.
+
+use super::git::{Repo, NOTES_REF};
+use super::tests::{git, out, setup};
+use super::{capture, commands, index, link, merge};
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn prompt(dir: &Path, session: &str, text: &str) {
+    capture::record("claude", "UserPromptSubmit", &json!({"session_id": session, "cwd": dir.to_string_lossy(), "prompt": text})).unwrap();
+}
+
+fn write(dir: &Path, session: &str, file: &str, content: &str) {
+    std::fs::write(dir.join(file), content).unwrap();
+    let p = json!({"session_id": session, "cwd": dir.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": dir.join(file).to_string_lossy(), "content": content}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+}
+
+fn commit_events(repo: &Repo, head: &str) -> Vec<String> {
+    let db = index::open(repo).unwrap();
+    let mut st = db.prepare("SELECT session FROM events WHERE type = 'commit' AND head = ?1 ORDER BY session").unwrap();
+    st.query_map([head], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+}
+
+#[test]
+fn an_edit_taken_along_by_switch_c_links_the_commit_on_the_new_branch() {
+    let t = setup();
+    prompt(&t.dir, "s", "s make it return five");
+    write(&t.dir, "s", "app.py", "def a():\n    return 5  # five for the new branch\n");
+    git(&t.dir, &["switch", "-q", "-c", "feat"]);
+    git(&t.dir, &["commit", "-q", "-am", "five"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some());
+    let w = commands::why(&t.repo, "app.py", 2);
+    assert_eq!(w["session"], "s", "{w}");
+    assert!(w.to_string().contains("return five"), "{w}");
+}
+
+#[test]
+fn an_amend_whose_note_git_joined_keeps_both_sessions() {
+    let t = setup();
+    prompt(&t.dir, "a", "a first change");
+    write(&t.dir, "a", "app.py", "def a():\n    return 6\n");
+    git(&t.dir, &["commit", "-q", "-am", "six"]);
+    link::link_commit(&t.repo).unwrap();
+    let old = out(&t.dir, &["notes", "--ref", NOTES_REF, "show", "HEAD"]);
+    prompt(&t.dir, "b", "b second change");
+    write(&t.dir, "b", "app.py", "def a():\n    return 7\n");
+    git(&t.dir, &["commit", "-q", "-a", "--amend", "-m", "seven"]);
+    // post-commit links the new edits, then git appends the old commit's note to it
+    assert!(link::link_commit(&t.repo).unwrap().is_some());
+    git(&t.dir, &["notes", "--ref", NOTES_REF, "append", "-m", &old, "HEAD"]);
+    // post-rewrite
+    link::link_commit(&t.repo).unwrap();
+    let head = out(&t.dir, &["rev-parse", "HEAD"]);
+    let note: Value = serde_json::from_str(&out(&t.dir, &["notes", "--ref", NOTES_REF, "show", "HEAD"])).expect("one object again");
+    let sessions: Vec<&str> = note["sessions"].as_array().unwrap().iter().filter_map(|s| s["session"].as_str()).collect();
+    assert_eq!(sessions.len(), 2, "{note}");
+    assert_eq!(commit_events(&t.repo, &head), vec!["a".to_string(), "b".to_string()]);
+}
+
+#[test]
+fn a_commit_event_restored_after_newer_edits_does_not_swallow_them() {
+    let t = setup();
+    git(&t.dir, &["config", "notes.rewriteRef", NOTES_REF]);
+    prompt(&t.dir, "s", "s first");
+    write(&t.dir, "s", "app.py", "def a():\n    return 8\n");
+    git(&t.dir, &["commit", "-q", "-am", "eight"]);
+    link::link_commit(&t.repo).unwrap();
+    let base = out(&t.dir, &["rev-parse", "HEAD^"]);
+    git(&t.dir, &["commit", "-q", "--amend", "-m", "eight, renamed"]);
+    // newer work before the background mapping restores the amended commit's event
+    prompt(&t.dir, "s", "s second");
+    write(&t.dir, "s", "other.py", "x = 9\n");
+    merge::map_merged(&t.repo, &base, "HEAD", "main").unwrap();
+    git(&t.dir, &["add", "other.py"]);
+    git(&t.dir, &["commit", "-q", "-m", "nine"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some(), "the newer edit still claims its commit");
+}
