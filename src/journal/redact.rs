@@ -20,7 +20,14 @@ use std::sync::OnceLock;
 
 pub const MASK: &str = "[redacted]";
 
-const KEY_NAME: &str = r"[a-z0-9_\-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie)(?:[_-]?(?:confirmation|confirm|value|hash))?";
+const KEY_NAME: &str = r"[a-z0-9_\-]*(?:password|passwd|pass[_-]?phrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie)(?:[_-]?(?:confirmation|confirm|value|hash))?";
+
+/// One shell word as the value of an option, whole: quoted pieces, escapes and bare
+/// characters joined (`'can'\''t-x'`). It may start with one dash (`-x9`), never two (the
+/// next option); a quote left open runs through the end of the line.
+const SHELL_START: &str = r#"'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\[^\n]|-?[^\s"'\\\-]"#;
+const SHELL_PART: &str = r#"'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\[^\n]|[^\s"'\\]"#;
+const SHELL_CUT: &str = r#"'[^'\n]*$|"(?:\\.|[^"\\\n]|\\$)*$"#;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -75,15 +82,16 @@ fn patterns() -> &'static [Pat] {
             // (a double-quoted value with its escaped quotes, `"first\"rest"`, or cut off before
             // its closing quote through the end of the line)
             p(
-                &format!(r#"(?im)(?:^|\s)--?{KEY_NAME}\s+(?P<s>"(?:\\.|[^"\\\n])*"|"(?:\\.|[^"\\\n]|\\$)*$|'[^'\n]*'|'[^'\n]*$|[^\s"'\-][^\s"']*)"#),
+                &format!(r#"(?im)(?:^|\s)--?{KEY_NAME}\s+(?P<s>(?:{SHELL_START})(?:{SHELL_PART})*(?:{SHELL_CUT})?|{SHELL_CUT})"#),
                 Kind::Assignment,
             ),
-            // key = "value" masked whole, spaces and punctuation included
-            p(&format!(r#"{k}"(?P<s>(?:\\.|[^"\\\n])+)""#), Kind::Quoted),
-            p(&format!(r#"{k}'(?P<s>(?:\\.|[^'\\\n])+)'"#), Kind::Quoted),
+            // key = "value" masked whole, spaces and punctuation included, a string prefix
+            // (`f"…"`, `b'…'`, `r"…"`) too
+            p(&format!(r#"{k}(?:[rbfu]{{1,2}})?"(?P<s>(?:\\.|[^"\\\n])+)""#), Kind::Quoted),
+            p(&format!(r#"{k}(?:[rbfu]{{1,2}})?'(?P<s>(?:\\.|[^'\\\n])+)'"#), Kind::Quoted),
             // an opening quote that never closes on its line: mask through the end of the line
-            p(&format!(r#"(?m){k}"(?P<s>(?:\\.|[^"\\\n]|\\$)+)$"#), Kind::Quoted),
-            p(&format!(r#"(?m){k}'(?P<s>(?:\\.|[^'\\\n]|\\$)+)$"#), Kind::Quoted),
+            p(&format!(r#"(?m){k}(?:[rbfu]{{1,2}})?"(?P<s>(?:\\.|[^"\\\n]|\\$)+)$"#), Kind::Quoted),
+            p(&format!(r#"(?m){k}(?:[rbfu]{{1,2}})?'(?P<s>(?:\\.|[^'\\\n]|\\$)+)$"#), Kind::Quoted),
             p(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b", Kind::Plain),
             p(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}\b", Kind::Plain),
             p(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", Kind::Plain),
@@ -227,6 +235,18 @@ pub fn redact(text: &str) -> (String, usize) {
     (out, count)
 }
 
+/// A name that identifies something (a session, a branch) as the journal keeps it: one with
+/// a secret in it becomes `masked-` and a hash of it, so two such names stay apart and the
+/// secret stays out; any other is `language::id` of it.
+pub fn ident(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if !enabled() || redact(name).1 == 0 {
+        return super::language::id(name);
+    }
+    let h = Sha256::digest(name.as_bytes());
+    format!("masked-{}", h.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
+}
+
 /// Redact every string inside a JSON value; a value under a credential-like key is masked
 /// whole whatever it looks like. Returns the number of masked spans.
 pub fn redact_value(v: &mut Value) -> usize {
@@ -236,7 +256,20 @@ pub fn redact_value(v: &mut Value) -> usize {
             *s = t;
             n
         }
-        Value::Array(a) => a.iter_mut().map(redact_value).sum(),
+        Value::Array(a) => {
+            // an argument list (`["tool", "--password", "x"]`): the value after an option is
+            // masked as such, which the line patterns cannot see across separate strings
+            let mut n = 0;
+            if a.len() > 1 && a.iter().all(Value::is_string) {
+                let args: Vec<String> = a.iter().map(|x| x.as_str().unwrap_or_default().to_string()).collect();
+                let (masked, k) = argv(&args);
+                if k > 0 {
+                    *a = masked.into_iter().map(Value::from).collect();
+                    n += k;
+                }
+            }
+            n + a.iter_mut().map(redact_value).sum::<usize>()
+        }
         Value::Object(m) => {
             let mut n = 0;
             // a key can be a secret too (`{"ghp_...": true}`): mask it, keeping keys distinct

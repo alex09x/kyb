@@ -76,7 +76,12 @@ pub fn clean_value(v: &mut Value) -> usize {
             for k in keys {
                 if let Some(x) = o.remove(&k) {
                     // a key stands for itself: an id, never a marker two keys could share
-                    o.insert(id(&k), x);
+                    let mut new = id(&k);
+                    // a key that already is that id stays apart: the two values both stay
+                    while o.contains_key(&new) {
+                        new.push('#');
+                    }
+                    o.insert(new, x);
                     n += 1;
                 }
             }
@@ -91,7 +96,9 @@ pub fn clean_value(v: &mut Value) -> usize {
 /// same for the same name and apart for different ones.
 pub fn id(name: &str) -> String {
     use sha2::{Digest, Sha256};
-    if !name.chars().any(foreign) {
+    // a name that only looks like such an id (or like a masked one) is hashed as well, so
+    // no literal name can take the id of another
+    if !name.chars().any(foreign) && !name.starts_with("nonlatin-") && !name.starts_with("masked-") {
         return name.to_string();
     }
     let h = Sha256::digest(name.as_bytes());
@@ -123,5 +130,12 @@ mod tests {
         let mut v = serde_json::json!({"α": 1, "β": 2});
         clean_value(&mut v);
         assert_eq!(v.as_object().unwrap().len(), 2, "two keys stay two");
+        // a literal name shaped like an id never takes that id
+        assert_ne!(id(&a), a);
+        assert!(id(&a).starts_with("nonlatin-"));
+        let mut v = serde_json::json!({"α": 1});
+        v[id("α")] = serde_json::json!(2);
+        clean_value(&mut v);
+        assert_eq!(v.as_object().unwrap().len(), 2, "{v}");
     }
 }

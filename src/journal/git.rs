@@ -234,7 +234,7 @@ impl Repo {
     pub fn head(&self) -> (String, String) {
         let sha = self.git(&["rev-parse", "--verify", "-q", "HEAD"]).trim().to_string();
         let branch = self.git(&["symbolic-ref", "-q", "--short", "HEAD"]).trim().to_string();
-        (sha, super::language::id(&branch))
+        (sha, super::redact::ident(&branch))
     }
 
     /// A non-reversible id of this checkout (paths can hold anything, even credentials).
@@ -267,8 +267,9 @@ impl Repo {
         while clean.ends_with('.') || clean.ends_with(".lock") {
             clean = clean.trim_end_matches('.').trim_end_matches(".lock").to_string();
         }
-        if clean != session {
-            // any change could make two sessions share a ref: tell them apart by a hash
+        if clean != session || clean.is_empty() {
+            // any change could make two sessions share a ref: tell them apart by a hash (an
+            // empty id too: `refs/kyb/journal/` is no ref)
             let digest = Sha256::digest(session.as_bytes());
             let tag: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
             // `=` never survives cleaning, so encoded names and ids kept as they are never meet

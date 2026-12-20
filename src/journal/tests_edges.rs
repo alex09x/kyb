@@ -282,3 +282,9 @@ fn writers_starting_together_lose_no_event_and_share_no_number() {
     let indexed: i64 = db.query_row("SELECT COUNT(*) FROM events WHERE session = 'same'", [], |r| r.get(0)).unwrap();
     assert_eq!(indexed, 240, "and in the index, caught up where a write failed");
 }
+
+#[test]
+fn an_empty_session_id_still_names_a_ref() {
+    let r = Repo::ref_for("");
+    assert!(r.len() > "refs/kyb/journal/".len(), "{r}");
+}

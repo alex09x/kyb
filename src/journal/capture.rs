@@ -230,19 +230,15 @@ fn write(
     mut masked: usize,
 ) -> Result<String> {
     let (head, branch) = (&place.head, &place.branch);
-    let mut meta = json!({"session": session, "agent": agent, "branch": branch});
+    // the session and branch identify: stable ids of their own (`redact::ident`), never a
+    // mask or a marker two of them could share; `branch` is one already (`Repo::head`)
+    let mut meta = json!({"session": redact::ident(session), "agent": agent, "branch": branch});
     if redact::enabled() {
         masked += redact::redact_value(&mut data);
         masked += redact::redact_value(&mut meta);
     }
-    // English only, always: a word in another script never reaches git or the index. The
-    // session and branch identify: they become stable ids, never a shared marker
+    // English only, always: a word in another script never reaches git or the index
     language::clean_value(&mut data);
-    for k in ["session", "branch"] {
-        if let Some(s) = meta[k].as_str() {
-            meta[k] = Value::from(language::id(s));
-        }
-    }
     language::clean_value(&mut meta);
     if kind == "tool" || kind == "edit" {
         // an edit's input is the code it wrote: kept like an output, so `why` can find a line

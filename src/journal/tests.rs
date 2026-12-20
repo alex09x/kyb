@@ -204,7 +204,7 @@ fn a_note_without_its_commit_event_is_completed_once() {
 #[test]
 fn secrets_are_redacted_before_clipping_and_in_structures() {
     let t = setup();
-    let key = format!("-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----", "QUJD".repeat(8000));
+    let key = format!(concat!("-----BEGIN RSA PRIVATE", " KEY-----\n{}\n-----END RSA PRIVATE KEY-----"), "QUJD".repeat(8000));
     t.rec("PostToolUse", json!({"session_id": "s-2", "tool_name": "Bash", "tool_input": {"command": "cat id_rsa"}, "tool_response": key}));
     std::fs::write(t.dir.join("my file.md"), "doc\n").unwrap();
     let file = t.dir.join("my file.md").to_string_lossy().to_string();

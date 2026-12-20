@@ -329,7 +329,7 @@ pub fn map_merged(repo: &Repo, from: &str, to: &str, branch: &str) -> Result<Vec
         bail!("no range: give FROM (the commit before the pull, ORIG_HEAD)");
     }
     // the journal keeps a branch by its id, as `Repo::head` gives it
-    let branch = &super::language::id(branch);
+    let branch = &super::redact::ident(branch);
     let range = format!("{from}..{to}");
     // every commit of the range, parents first: the run is in the background, and a part
     // left over would never be tied

@@ -26,15 +26,15 @@ fn planted() -> Vec<(String, String)> {
         (pat.clone(), pat),
         (ant.clone(), ant),
         (oai.clone(), oai),
-        ("AKIAABCDEFGHIJKLMNOP".into(), "AKIAABCDEFGHIJKLMNOP".into()),
-        ("xoxb-123456789012-abcdefABCDEF".into(), "xoxb-123456789012-abcdefABCDEF".into()),
+        (concat!("AKIA", "ABCDEFGHIJKLMNOP").into(), concat!("AKIA", "ABCDEFGHIJKLMNOP").into()),
+        (concat!("xox", "b-123456789012-abcdefABCDEF").into(), concat!("xox", "b-123456789012-abcdefABCDEF").into()),
         (jwt.clone(), jwt),
         ("Bearer abcDEF123456ghiJKL789".into(), "abcDEF123456ghiJKL789".into()),
         ("password=hunter2-correct-horse".into(), "hunter2-correct-horse".into()),
         ("OPENROUTER_API_KEY: or-v1-0123456789abcdef".into(), "or-v1-0123456789abcdef".into()),
-        ("postgres://app:S3cretPassw0rd@db.example.internal/orders".into(), "S3cretPassw0rd".into()),
+        (concat!("postgres://app", ":S3cretPassw0rd@db.example.internal/orders").into(), "S3cretPassw0rd".into()),
         (
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----".into(),
+            concat!("-----BEGIN OPENSSH PRIVATE", " KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----").into(),
             "b3BlbnNzaC1rZXktdjEAAAAA".into(),
         ),
     ]
@@ -125,12 +125,12 @@ fn a_secret_matched_by_two_patterns_is_masked_once() {
 #[test]
 fn nested_values_are_redacted() {
     let mut v = json!({
-        "input": {"command": "curl -H 'Authorization: Bearer abcDEF123456ghiJKL789' x"},
-        "list": ["AKIAABCDEFGHIJKLMNOP"]
+        "input": {"command": concat!("curl -H 'Authorization: Bearer abcDEF", "123456ghiJKL789' x")},
+        "list": [concat!("AKIA", "ABCDEFGHIJKLMNOP")]
     });
     assert_eq!(redact_value(&mut v), 2);
     let s = v.to_string();
-    assert!(!s.contains("abcDEF123456ghiJKL789") && !s.contains("AKIAABCDEFGHIJKLMNOP"), "{s}");
+    assert!(!s.contains("abcDEF123456ghiJKL789") && !s.contains(concat!("AKIA", "ABCDEFGHIJKLMNOP")), "{s}");
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn values_under_credential_keys_go_whole() {
 #[test]
 fn cut_keys_yaml_blocks_cli_options_suffixed_keys_and_secret_keys_are_masked() {
     let cases = [
-        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0123456789\nabcdefghij", "MIIEowIBAAKCAQEA0123456789"),
+        (concat!("-----BEGIN RSA PRIVATE", " KEY-----\nMIIEowIBAAKCAQEA0123456789\nabcdefghij"), "MIIEowIBAAKCAQEA0123456789"),
         ("db:\n  password: |\n    hunter2-block\n    second-line\nport: 5432", "hunter2-block"),
         ("db:\n  password: |\n    hunter2-block\n    second-line\nport: 5432", "second-line"),
         ("curl --password hunter2-flag https://x", "hunter2-flag"),
@@ -313,4 +313,40 @@ fn a_quoted_kyb_token_does_not_swallow_the_next_options_key() {
         let (out, _) = redact(&text);
         assert!(!out.contains("syntheticdemo") && !out.contains(&t), "{out}");
     }
+}
+
+#[test]
+fn a_dash_led_or_shell_joined_option_value_is_masked_whole() {
+    for (text, gone) in [
+        ("tool --password -plantedA1 --next", "plantedA1"),
+        ("tool --password 'can'\\''t-plantedB2' --next", "t-plantedB2"),
+        ("tool --password \"one\"'two-plantedC3' x", "two-plantedC3"),
+        ("tool --passphrase plantedD4", "plantedD4"),
+    ] {
+        let (out, n) = redact(text);
+        assert!(n > 0 && !out.contains(gone), "{text} -> {out}");
+        assert!(!out.contains("planted"), "{text} -> {out}");
+    }
+    // the next option stays an option
+    assert_eq!(redact("tool --password --verbose").0, "tool --password --verbose");
+}
+
+#[test]
+fn a_prefixed_string_a_passphrase_key_and_an_argument_list() {
+    for text in [r#"password = f"plantedE5""#, "password = b'plantedF6'", r#"secret=r"plantedG7""#] {
+        let (out, _) = redact(text);
+        assert!(!out.contains("planted"), "{text} -> {out}");
+    }
+    let mut v = json!({"passphrase": "correct planted horse", "args": ["tool", "--password", "plantedH8"]});
+    assert!(redact_value(&mut v) >= 2);
+    assert!(!v.to_string().contains("planted"), "{v}");
+    assert_eq!(v["args"][0], "tool");
+}
+
+#[test]
+fn names_with_a_secret_in_them_stay_apart_and_hide_it() {
+    let (a, b) = (ident("token=plantedJ1"), ident("token=plantedJ2"));
+    assert!(a.starts_with("masked-") && a != b && a == ident("token=plantedJ1"), "{a} {b}");
+    assert!(!a.contains("planted"));
+    assert_eq!(ident("feature/login"), "feature/login");
 }
