@@ -132,6 +132,72 @@ fn muse_existing_hooks_remain_and_an_upgrade_replaces_just_ours() {
     assert_eq!(cfg["hooks"]["Stop"][1]["hooks"][0]["command"], "'/new/kyb-server' journal hook muse Stop");
 }
 
+/// A stand-in for `codex app-server`: canned hooks/list answers before and after a write,
+/// every config/batchWrite request kept in `writes`.
+fn fake_codex(dir: &std::path::Path, untrusted: &Value, trusted: &Value) -> String {
+    fs::write(dir.join("untrusted.json"), untrusted.to_string()).unwrap();
+    fs::write(dir.join("trusted.json"), trusted.to_string()).unwrap();
+    let script = dir.join("codex");
+    let body = r#"#!/bin/sh
+d=$(dirname "$0")
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *'"hooks/list"'*) f=untrusted; [ -f "$d/writes" ] && f=trusted
+      printf '{"method":"note"}\n{"id":%s,"result":%s}\n' "$id" "$(cat "$d/$f.json")" ;;
+    *'"config/batchWrite"'*) printf '%s\n' "$line" >> "$d/writes"; printf '{"id":%s,"result":{"status":"ok"}}\n' "$id" ;;
+    *) printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+    fs::write(&script, body).unwrap();
+    let mut perm = fs::metadata(&script).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    fs::set_permissions(&script, perm).unwrap();
+    script.to_string_lossy().to_string()
+}
+
+#[test]
+fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
+    let t = setup();
+    let top = t.dir.canonicalize().unwrap();
+    let source = top.join(".codex/hooks.json").to_string_lossy().to_string();
+    let hook = |key: &str, command: &str, status: &str| {
+        json!({"key": format!("{source}:{key}:0:0"), "command": command, "sourcePath": source,
+               "currentHash": format!("sha256:{key}"), "trustStatus": status})
+    };
+    let mine = |status: &str| {
+        let mut list = vec![hook("stop", "'/opt/kyb/kyb-server' journal hook codex Stop", status)];
+        list.push(hook("post_tool_use", "'/opt/kyb/kyb-server' journal hook codex PostToolUse", status));
+        list.push(hook("pre_tool_use", "someone-elses-guard", "untrusted"));
+        json!({"data": [{"cwd": top, "hooks": list}]})
+    };
+    let bin = fake_codex(t.tmp.path(), &mine("untrusted"), &mine("trusted"));
+    let note = super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap();
+    assert_eq!(note, "codex: approved the journal hooks");
+    let writes = fs::read_to_string(t.tmp.path().join("writes")).unwrap();
+    let sent: Value = serde_json::from_str(writes.lines().next().unwrap()).unwrap();
+    let state = &sent["params"]["edits"][0];
+    assert_eq!(state["keyPath"], "hooks.state");
+    assert_eq!(state["value"][format!("{source}:stop:0:0")]["trusted_hash"], "sha256:stop");
+    assert_eq!(state["value"].as_object().unwrap().len(), 2, "someone else's hook stays for its owner to review: {state}");
+    // once trusted, nothing more is written
+    assert_eq!(
+        super::codex_trust::trust_with(&bin, &t.dir, "/opt/kyb/kyb-server").unwrap(),
+        "codex: the journal hooks were already trusted"
+    );
+    assert_eq!(fs::read_to_string(t.tmp.path().join("writes")).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn a_missing_codex_leaves_the_install_done_and_says_what_to_do() {
+    let t = setup();
+    let done = install::install(&t.repo, "/opt/kyb/kyb-server", &["codex".into()]).unwrap();
+    assert!(t.dir.join(".codex/hooks.json").exists());
+    assert!(done.iter().any(|l| l.starts_with("codex: could not approve") && l.contains("Trust all and continue")), "{done:?}");
+}
+
 #[test]
 fn locked_git_config_leaves_agent_and_git_hooks_alone() {
     let t = setup();

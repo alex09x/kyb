@@ -39,6 +39,12 @@ pub(super) struct T {
 }
 
 pub(super) fn setup() -> T {
+    // an install in a test never reaches the developer's own Codex or Claude Code settings
+    static CLIENTS: std::sync::Once = std::sync::Once::new();
+    CLIENTS.call_once(|| {
+        std::env::set_var("KYB_CODEX_BIN", "/nonexistent/codex");
+        std::env::set_var("KYB_CLAUDE_BIN", "/nonexistent/claude");
+    });
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path().join("proj");
     std::fs::create_dir(&dir).unwrap();

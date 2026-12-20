@@ -1,0 +1,362 @@
+/*
+ * KYB (Know Your Business) — import of agent sessions made before the journal was installed
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! Sessions agents ran in this checkout before the journal was installed, read back from the
+//! agents' own transcripts: Claude Code's `~/.claude/projects/<path>/*.jsonl` and Codex's
+//! `~/.codex/sessions/**/rollout-*.jsonl`. Each becomes the hook payloads it would have sent
+//! and goes through the same capture (redaction, files, event types) at its own time. A
+//! session the journal holds already is left alone, so the import can run again. Then the
+//! commits made since the oldest imported session are linked, oldest first.
+
+use super::capture::{self, Past};
+use super::git::{Repo, NOTES_REF};
+use super::{index, link, redact};
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+type Events = Vec<Past>;
+
+/// One transcript: agent, session, the commit it started at when known, and its events.
+struct Session {
+    agent: &'static str,
+    id: String,
+    head: Option<String>,
+    events: Events,
+}
+
+/// Run `journal history` in the background, its output in `.git/kyb/history.log`.
+pub fn start(repo: &Repo, exe: &str) -> String {
+    let started = (|| -> Result<PathBuf> {
+        let log = repo.kyb_dir()?.join("history.log");
+        let out = std::fs::File::create(&log)?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["journal", "history"]).current_dir(&repo.top).stdin(std::process::Stdio::null()).stdout(out.try_clone()?).stderr(out);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut child = cmd.spawn()?;
+        // reaped by a thread of its own when this process lives long enough; otherwise init does
+        std::thread::spawn(move || child.wait());
+        Ok(log)
+    })();
+    match started {
+        Ok(log) => format!(
+            "history: importing the sessions agents ran here before, in the background (result in {}); \
+             `kyb journal recent` lists them as they arrive",
+            log.display()
+        ),
+        Err(e) => format!("history: not started ({e:#}); run `kyb journal history` to import earlier sessions"),
+    }
+}
+
+/// `import`, one run at a time per repository: a second one finds the first still running.
+pub fn import_once(repo: &Repo) -> Result<String> {
+    let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(repo.kyb_dir()?.join("history.lock"))?;
+    if lock.try_lock().is_err() {
+        return Ok("history: an import is running already".into());
+    }
+    import(repo)
+}
+
+/// From the transcripts under the user's home.
+pub fn import(repo: &Repo) -> Result<String> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    import_from(repo, &home.join(".claude/projects"), &home.join(".codex/sessions"))
+}
+
+pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<String> {
+    let tops = tops(repo);
+    let mut sessions: Vec<Session> = vec![];
+    for top in &tops {
+        sessions.extend(jsonl(&claude.join(dir_name(top)), false).iter().filter_map(|f| claude_session(f, &tops)));
+    }
+    sessions.extend(jsonl(codex, true).iter().filter_map(|f| codex_session(f, &tops)));
+    let db = index::connect(repo)?;
+    index::catch_up(repo, &db)?;
+    let (mut n, mut events, mut oldest) = (0, 0, i64::MAX);
+    // when and on which branch the imported work was done: a commit is tried only on the
+    // branches with work in the window before it
+    let mut work: Vec<(i64, String)> = vec![];
+    for s in &mut sessions {
+        // what the journal holds of it already (its hooks, an earlier import) stays as it is:
+        // an event of the same kind within two seconds is that one (a hook runs a moment
+        // after the transcript line is written)
+        let known: Vec<(i64, String)> = {
+            let mut st = db.prepare("SELECT at, type FROM events WHERE session = ?1")?;
+            let rows = st.query_map([redact::ident(&s.id)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let kind = |hook: &str| match hook {
+            "UserPromptSubmit" => "prompt",
+            "Stop" => "reply",
+            _ => "tool",
+        };
+        let same = |k: &str, t: &str| k == t || (k == "tool" && t == "edit");
+        s.events.retain(|e| !known.iter().any(|(at, t)| (at - e.0).abs() <= 2 && same(kind(e.1), t)));
+        let Some(first) = s.events.first() else { continue };
+        let at = first.0;
+        let head = s.head.clone().filter(|h| !repo.git(&["rev-parse", "-q", "--verify", &format!("{h}^{{commit}}")]).trim().is_empty());
+        let since = |r: &str| repo.git(&["rev-list", "-1", &format!("--before={at}"), r]).trim().to_string();
+        let head = head.unwrap_or_else(|| first.3.as_deref().map(since).filter(|h| !h.is_empty()).unwrap_or_else(|| since("HEAD")));
+        events += capture::replay(repo, s.agent, &head, &s.events)?;
+        let today = repo.head().1;
+        work.extend(
+            s.events.iter().filter(|e| e.1 == "PostToolUse").map(|e| (e.0, e.3.as_deref().map_or_else(|| today.clone(), redact::ident))),
+        );
+        oldest = oldest.min(at);
+        n += 1;
+    }
+    let mut linked = 0;
+    if n > 0 {
+        index::catch_up(repo, &db)?;
+        // commits linked already, read once: `git notes list` prints "<note> <commit>"
+        let noted: HashSet<String> = repo
+            .git(&["notes", "--ref", NOTES_REF, "list"])
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .map(String::from)
+            .collect();
+        let log = repo.git(&["log", "--reverse", "--format=%H %ct", &format!("--since={}", oldest - link::LINK_WINDOW_S), "HEAD"]);
+        for (sha, at) in log.lines().filter_map(|l| l.split_once(' ')) {
+            let at: i64 = at.trim().parse().unwrap_or(0);
+            if noted.contains(sha) {
+                continue;
+            }
+            let mut tried: BTreeSet<&str> = BTreeSet::new();
+            for (_, branch) in work.iter().filter(|(t, _)| *t <= at && *t >= at - link::LINK_WINDOW_S) {
+                if tried.insert(branch.as_str()) && link::link_at(repo, &db, sha, branch, at)?.is_some() {
+                    linked += 1;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(format!("history: {n} earlier session(s) imported ({events} events), {linked} commit(s) linked to them"))
+}
+
+/// The checkout's path as given and as resolved: agents record either (`/tmp` and `/private/tmp`).
+fn tops(repo: &Repo) -> Vec<String> {
+    let mut t = vec![repo.top.to_string_lossy().to_string()];
+    if let Ok(c) = repo.top.canonicalize() {
+        t.push(c.to_string_lossy().to_string());
+    }
+    t.dedup();
+    t
+}
+
+fn inside(cwd: &str, tops: &[String]) -> bool {
+    let cwd = cwd.strip_prefix("file://").unwrap_or(cwd);
+    tops.iter().any(|t| cwd == t || cwd.starts_with(&format!("{t}/")))
+}
+
+/// Claude Code's folder for a project: its path with every other character a dash.
+fn dir_name(top: &str) -> String {
+    top.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+fn jsonl(dir: &Path, deep: bool) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() && deep {
+            out.extend(jsonl(&p, true));
+        } else if p.extension().is_some_and(|x| x == "jsonl") {
+            out.push(p);
+        }
+    }
+    out.sort();
+    out
+}
+
+fn secs(v: &Value) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|t| t.timestamp())
+}
+
+fn texts(parts: &Value, kind: &str) -> String {
+    let all = parts.as_array().into_iter().flatten().filter(|p| p["type"] == kind).filter_map(|p| p["text"].as_str());
+    all.collect::<Vec<_>>().join("\n")
+}
+
+/// One Claude Code transcript: prompts, tool calls with their results, and each turn's reply.
+fn claude_session(path: &Path, tops: &[String]) -> Option<Session> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let (mut session, mut cwd) = (String::new(), String::new());
+    let mut branch: Option<String> = None;
+    let mut out: Events = vec![];
+    let mut calls: HashMap<String, (String, Value)> = HashMap::new();
+    let mut reply: Vec<String> = vec![];
+    let (mut last_at, mut last_branch) = (0, None);
+    let base = |s: &str, c: &str| json!({"session_id": s, "cwd": c});
+    for line in text.lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        if d["isSidechain"] == true || d["isMeta"] == true || d["isCompactSummary"] == true {
+            continue;
+        }
+        let Some(at) = secs(&d["timestamp"]) else { continue };
+        if let Some(c) = d["cwd"].as_str() {
+            if !inside(c, tops) {
+                continue;
+            }
+            cwd = c.to_string();
+        }
+        if let Some(s) = d["sessionId"].as_str() {
+            session = s.to_string();
+        }
+        if let Some(b) = d["gitBranch"].as_str() {
+            // "HEAD" is how Claude Code names a detached HEAD; the journal stores it as ""
+            branch = Some(if b == "HEAD" { String::new() } else { b.to_string() });
+        }
+        let m = &d["message"];
+        match d["type"].as_str() {
+            Some("assistant") => {
+                for b in m["content"].as_array().into_iter().flatten() {
+                    match b["type"].as_str() {
+                        Some("text") => reply.extend(b["text"].as_str().map(String::from)),
+                        Some("tool_use") => {
+                            let id = b["id"].as_str().unwrap_or_default().to_string();
+                            calls.insert(id, (b["name"].as_str().unwrap_or_default().to_string(), b["input"].clone()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("user") => {
+                let prompt = match &m["content"] {
+                    Value::String(s) => s.clone(),
+                    parts => texts(parts, "text"),
+                };
+                for b in m["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                    let Some((name, input)) = b["tool_use_id"].as_str().and_then(|id| calls.remove(id)) else { continue };
+                    let response = if d["toolUseResult"].is_null() { b["content"].clone() } else { d["toolUseResult"].clone() };
+                    let mut p = base(&session, &cwd);
+                    for (k, v) in [
+                        ("tool_name", json!(name)),
+                        ("tool_input", input),
+                        ("tool_response", response),
+                        ("tool_use_id", b["tool_use_id"].clone()),
+                    ] {
+                        p[k] = v;
+                    }
+                    p["is_error"] = json!(b["is_error"] == true);
+                    out.push((at, "PostToolUse", p, branch.clone()));
+                }
+                if !prompt.trim().is_empty() && !prompt.starts_with("<local-command") && !prompt.starts_with("<command-") {
+                    flush_reply(&mut out, &mut reply, &session, &cwd, (last_at, &last_branch));
+                    let mut p = base(&session, &cwd);
+                    p["prompt"] = json!(prompt);
+                    out.push((at, "UserPromptSubmit", p, branch.clone()));
+                }
+            }
+            _ => continue,
+        }
+        last_at = at;
+        last_branch = branch.clone();
+    }
+    flush_reply(&mut out, &mut reply, &session, &cwd, (last_at, &last_branch));
+    (!session.is_empty()).then_some(Session { agent: "claude", id: session, head: None, events: out })
+}
+
+fn flush_reply(out: &mut Events, reply: &mut Vec<String>, session: &str, cwd: &str, (at, branch): (i64, &Option<String>)) {
+    let text: Vec<String> = reply.drain(..).filter(|t| !t.trim().is_empty()).collect();
+    if !text.is_empty() {
+        let p = json!({"session_id": session, "cwd": cwd, "last_assistant_message": text.join("\n\n")});
+        out.push((at, "Stop", p, branch.clone()));
+    }
+}
+
+/// One Codex rollout: the items it completed (prompts, commands, MCP calls, file changes and
+/// final answers), when it ran in this checkout.
+fn codex_session(path: &Path, tops: &[String]) -> Option<Session> {
+    use std::io::BufRead;
+    let mut lines = std::io::BufReader::new(std::fs::File::open(path).ok()?).lines();
+    let meta: Value = serde_json::from_str(&lines.next()?.ok()?).ok()?;
+    let (session, cwd) = (meta["payload"]["id"].as_str()?.to_string(), meta["payload"]["cwd"].as_str()?.to_string());
+    if meta["type"] != "session_meta" || !inside(&cwd, tops) {
+        return None;
+    }
+    // where the session started, as Codex recorded it
+    let git = &meta["payload"]["git"];
+    let branch = git["branch"].as_str().map(String::from);
+    let head = git["commit_hash"].as_str().map(String::from);
+    let mut out: Events = vec![];
+    for line in lines.map_while(Result::ok) {
+        let Ok(d) = serde_json::from_str::<Value>(&line) else { continue };
+        let item = &d["payload"]["item"];
+        if d["payload"]["type"] != "item_completed" {
+            continue;
+        }
+        let Some(at) = secs(&d["timestamp"]) else { continue };
+        let mut p = json!({"session_id": session, "cwd": cwd});
+        let tool = |p: &mut Value, name: String, input: Value, response: Value, error: bool| {
+            for (k, v) in
+                [("tool_name", json!(name)), ("tool_input", input), ("tool_response", response), ("tool_use_id", item["id"].clone())]
+            {
+                p[k] = v;
+            }
+            p["is_error"] = json!(error);
+        };
+        let hook = match item["type"].as_str() {
+            Some("UserMessage") => {
+                p["prompt"] = json!(texts(&item["content"], "text"));
+                "UserPromptSubmit"
+            }
+            Some("AgentMessage") if item["phase"] == "final_answer" => {
+                p["last_assistant_message"] = json!(texts(&item["content"], "Text"));
+                "Stop"
+            }
+            Some("CommandExecution") => {
+                let command = item["command"].as_array().and_then(|c| c.last()).cloned().unwrap_or_else(|| item["command"].clone());
+                let failed = item["exit_code"].as_i64().is_some_and(|c| c != 0);
+                tool(&mut p, "Bash".into(), json!({"command": command}), item["aggregated_output"].clone(), failed);
+                "PostToolUse"
+            }
+            Some("McpToolCall") => {
+                let name = format!("mcp__{}__{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
+                tool(&mut p, name, item["arguments"].clone(), item["result"].clone(), item["result"]["isError"] == true);
+                "PostToolUse"
+            }
+            Some("FileChange") => {
+                let text = patch(&item["changes"], tops);
+                tool(&mut p, "apply_patch".into(), json!({"command": text}), item["stdout"].clone(), item["status"] != "completed");
+                "PostToolUse"
+            }
+            _ => continue,
+        };
+        out.push((at, hook, p, branch.clone()));
+    }
+    Some(Session { agent: "codex", id: session, head, events: out })
+}
+
+/// A Codex file change as the apply_patch text its hook sends: a header per file with its
+/// path from the checkout's root, then the diff (an added file's content as added lines).
+fn patch(changes: &Value, tops: &[String]) -> String {
+    let mut out = String::from("*** Begin Patch\n");
+    for (file, ch) in changes.as_object().into_iter().flatten() {
+        let file = tops.iter().find_map(|t| file.strip_prefix(&format!("{t}/"))).unwrap_or(file);
+        let head = match ch["type"].as_str() {
+            Some("add") => "*** Add File: ",
+            Some("delete") => "*** Delete File: ",
+            _ => "*** Update File: ",
+        };
+        out.push_str(&format!("{head}{file}\n"));
+        let body = match ch["unified_diff"].as_str() {
+            Some(d) => d.to_string(),
+            None => ch["content"].as_str().unwrap_or_default().lines().map(|l| format!("+{l}\n")).collect(),
+        };
+        out.push_str(&body);
+        if !body.is_empty() && !body.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.push_str("*** End Patch\n");
+    out
+}

@@ -140,13 +140,47 @@ fn agents_file(repo: &Repo) -> Result<PathBuf> {
 pub fn worktree(repo: &Repo, exe: &str) -> Result<Vec<String>> {
     let Ok(list) = std::fs::read_to_string(agents_file(repo)?) else { return Ok(vec![]) };
     let mut done = vec![];
-    for agent in list.split_whitespace() {
+    let agents: Vec<String> = list.split_whitespace().map(String::from).collect();
+    for agent in &agents {
         match agent_hooks::install(repo, exe, agent) {
             Ok(note) => done.push(note),
             Err(e) => done.push(format!("skipped {agent}: {e}")),
         }
     }
+    done.extend(clients(repo, exe, &agents));
     Ok(done)
+}
+
+/// What a client keeps outside the project's files, for this checkout: Codex's trust in the
+/// project and our hooks, and the journal's search tools in Claude Code. Neither stops the
+/// install; a failure says what to do by hand.
+fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
+    let mut done = vec![];
+    if agents.iter().any(|a| a == "codex") {
+        done.push(match super::codex_trust::trust(&repo.top, exe) {
+            Ok(note) => note,
+            Err(e) => format!(
+                "codex: could not approve the journal hooks ({e:#}); start codex here, trust the project and answer \
+                 'Trust all and continue' when it asks to review hooks: until then codex records nothing"
+            ),
+        });
+    }
+    if agents.iter().any(|a| a == "claude") {
+        let bin = std::env::var("KYB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
+        let added = std::process::Command::new(&bin)
+            .args(["mcp", "add", "--scope", "local", "kyb-journal", "--", exe, "journal", "mcp"])
+            .current_dir(&repo.top)
+            .stdin(std::process::Stdio::null())
+            .output();
+        done.push(match added {
+            Ok(o) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
+            Ok(o) if String::from_utf8_lossy(&o.stderr).contains("already exists") => "claude: MCP kyb-journal already registered".into(),
+            _ => {
+                format!("claude: register the search tools by hand: claude mcp add --scope local kyb-journal -- {} journal mcp", quote(exe))
+            }
+        });
+    }
+    done
 }
 
 pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>> {
@@ -239,10 +273,7 @@ pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>>
             done.push(write_hook(&hooks, name, &tie(guard, start))?);
         }
     }
-    done.push(format!(
-        "search tools for the agents (MCP over stdio): {} journal mcp - e.g. `claude mcp add --scope local kyb-journal -- {} journal mcp`",
-        quote(exe),
-        quote(exe)
-    ));
+    done.extend(clients(repo, exe, agents));
+    done.push(format!("search tools for other agents (MCP over stdio): {} journal mcp", quote(exe)));
     Ok(done)
 }

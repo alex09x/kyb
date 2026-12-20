@@ -21,7 +21,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-const LINK_WINDOW_S: i64 = 6 * 3600;
+pub(super) const LINK_WINDOW_S: i64 = 6 * 3600;
 
 /// The events of one session a commit is tied to: first and last event number, the worktree
 /// they were made in ("" when unknown or several) and their branch (None when unknown, as
@@ -206,6 +206,18 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     if head.is_empty() {
         return Ok(None);
     }
+    // attribution writes a permanent note: it needs the index caught up, not a best effort
+    let db = index::connect(repo)?;
+    index::catch_up(repo, &db)?;
+    link_at(repo, &db, &head, &branch, chrono::Utc::now().timestamp())
+}
+
+/// Tie commit `head` on `branch`, made at `now`, to the sessions whose edits it holds: only
+/// edits made before it and within the window count. post-commit links HEAD as it is made;
+/// an import of past sessions links the commits they made afterwards, oldest first. `db` is
+/// caught up already.
+pub(super) fn link_at(repo: &Repo, db: &Connection, head: &str, branch: &str, now: i64) -> Result<Option<String>> {
+    let (head, branch) = (head.to_string(), branch.to_string());
     // -z: paths with spaces, tabs or non-ASCII characters come through unquoted
     let changed: BTreeSet<String> = repo
         .git(&["diff-tree", "-z", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", &head])
@@ -216,15 +228,12 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     if changed.is_empty() {
         return Ok(None); // an empty commit is attributed to nobody
     }
-    // attribution writes a permanent note: it needs the index caught up, not a best effort
-    let db = index::connect(repo)?;
-    index::catch_up(repo, &db)?;
     let existing = repo.read_note(&head);
     if !existing.is_empty() {
         // already attributed: never overwrite, but finish a link whose commit event is missing
-        return recover(repo, &db, &head, &branch, &changed, &existing);
+        return recover(repo, db, &head, &branch, &changed, &existing);
     }
-    let since_at = chrono::Utc::now().timestamp() - LINK_WINDOW_S;
+    let since_at = now - LINK_WINDOW_S;
     // evidence from this line of work only: this worktree, on this branch or made at the
     // commit's parent (changes left uncommitted travel along on `switch -c`). One session can
     // work in several worktrees and switch branches, and an event elsewhere neither claims
@@ -234,8 +243,10 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     let born: Option<i64> = super::scope::born(repo).map(|(at, _)| at);
     const OURS: &str = "worktree = ?1 AND type != 'commit' AND ((COALESCE(branch, '') = ?2 AND ?2 != '') OR (?3 != '' AND head = ?3))";
     let candidates: Vec<String> = {
-        let mut st = db.prepare(&format!("SELECT session FROM events WHERE {OURS} AND at >= ?4 GROUP BY session ORDER BY MAX(at) DESC"))?;
-        let rows = st.query_map(params![worktree, branch, parent, since_at], |r| r.get(0))?;
+        let mut st = db.prepare(&format!(
+            "SELECT session FROM events WHERE {OURS} AND at >= ?4 AND at <= ?5 GROUP BY session ORDER BY MAX(at) DESC"
+        ))?;
+        let rows = st.query_map(params![worktree, branch, parent, since_at, now], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     // listed once for every candidate, and only when there is one
@@ -243,13 +254,13 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     // every session whose work the commit holds: two agents may each have changed a file of it
     let mut entries: Vec<(String, Vec<Span>)> = vec![];
     for session in candidates {
-        let linked = Linked::read(repo, &db, &list, &session, &worktree)?;
+        let linked = Linked::read(repo, db, &list, &session, &worktree)?;
         let rows: Vec<Ev> = {
             let mut st = db.prepare(&format!(
                 "SELECT seq, type, files, at, COALESCE(branch, ''), COALESCE(head, ''), commit_sha FROM events
-                 WHERE session = ?4 AND {OURS} ORDER BY seq"
+                 WHERE session = ?4 AND {OURS} AND at <= ?5 ORDER BY seq"
             ))?;
-            let r = st.query_map(params![worktree, branch, parent, session], |r| {
+            let r = st.query_map(params![worktree, branch, parent, session, now], |r| {
                 Ok(Ev {
                     seq: r.get(0)?,
                     kind: r.get(1)?,
@@ -327,8 +338,9 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     repo.note(&head, &note_of(&entries, false).to_string(), false)?;
     let mut last = None;
     for (session, spans) in &entries {
-        let ev = commit_event(repo, session, &head, &branch, &changed, spans);
-        last = Some(write(repo, &db, session, ev)?);
+        let mut ev = commit_event(repo, session, &head, &branch, &changed, spans);
+        ev["at"] = Value::from(now); // a past commit's event stands at its own time
+        last = Some(write(repo, db, session, ev)?);
     }
     Ok(last)
 }

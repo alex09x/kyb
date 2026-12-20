@@ -17,12 +17,14 @@ mod antigravity;
 mod backfill;
 pub mod capture;
 mod carry;
+mod codex_trust;
 pub mod commands;
 #[cfg(unix)]
 mod daemon;
 mod editor_hooks;
 mod fast;
 pub mod git;
+mod history;
 pub mod index;
 pub mod install;
 pub mod language;
@@ -50,6 +52,8 @@ mod tests_edges;
 #[cfg(test)]
 mod tests_editors;
 #[cfg(test)]
+mod tests_history;
+#[cfg(test)]
 mod tests_links;
 #[cfg(test)]
 mod tests_recovery;
@@ -70,7 +74,10 @@ pub const USAGE: &str = "kyb-server journal <command>
                                            pi, muse, opencode, cursor and copilot (GitHub Copilot CLI and VS Code)
                                            default: detect agents by their config directories
                                            trust the project and reload extensions in each client
-  hook AGENT EVENT                         record one hook payload from stdin (used by the hooks)
+                                           also imports the sessions agents ran here before (history)
+  history                                  import earlier Claude Code and Codex sessions of this checkout
+                                           from their transcripts, then link the commits they made
+  hook AGENT EVENT                        record one hook payload from stdin (used by the hooks)
   link                                     tie HEAD to the session that made it (git post-commit)
   checkout                                 agent hooks for a new worktree (git post-checkout)
   merged [FROM [TO [BRANCH]]]              tie commits a pull brought to their sessions (git post-merge)
@@ -279,7 +286,11 @@ pub fn cli(args: &[String]) -> Result<i32> {
             for line in install::install(&repo, &exe, &agents)? {
                 println!("{line}");
             }
+            // the sessions run here before, so the journal starts with them: a long history
+            // takes minutes, so it is read in the background and the install returns now
+            println!("{}", history::start(&repo, &exe));
         }
+        "history" => println!("{}", history::import_once(&repo)?),
         // from git post-merge: commits a pull brought, tied to the sessions they came from
         "merged" => {
             let orig = repo.git(&["rev-parse", "-q", "--verify", "ORIG_HEAD"]);
