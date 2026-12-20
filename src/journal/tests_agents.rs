@@ -1,0 +1,143 @@
+/*
+ * KYB (Know Your Business) — installation and event tests for local agent hooks
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+use super::tests::{git, setup};
+use super::{antigravity, install};
+use serde_json::{json, Value};
+use std::fs;
+
+#[test]
+fn pi_and_antigravity_updates_preserve_local_customizations() {
+    let t = setup();
+    let agents = ["pi".into(), "antigravity".into()];
+    let pi = t.dir.join(".pi/extensions/kyb-journal.ts");
+    let agy = t.dir.join(".agents/hooks.json");
+    fs::create_dir_all(agy.parent().unwrap()).unwrap();
+    fs::write(&agy, r#"{"other":{"Stop":[{"command":"my-command"}]}}"#).unwrap();
+    install::install(&t.repo, "/old user's/bin/kyb-server", &agents).unwrap();
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(&agy).unwrap()).unwrap();
+    config["kyb-journal"]["enabled"] = Value::Bool(false);
+    fs::write(&agy, config.to_string()).unwrap();
+    install::install(&t.repo, "/new/bin/kyb-server", &agents).unwrap();
+    let config: Value = serde_json::from_str(&fs::read_to_string(&agy).unwrap()).unwrap();
+    assert_eq!(config["kyb-journal"]["enabled"], false);
+    assert_eq!(config["other"]["Stop"][0]["command"], "my-command");
+    let cmd = config["kyb-journal"]["Stop"][0]["command"].as_str().unwrap();
+    assert!(cmd.contains("/new/bin/kyb-server"));
+    assert!(fs::read_to_string(&pi).unwrap().contains("/new/bin/kyb-server"));
+    fs::write(&pi, "// my own extension").unwrap();
+    assert!(install::install(&t.repo, "/third/kyb-server", &agents).is_err());
+    assert_eq!(fs::read_to_string(&pi).unwrap(), "// my own extension");
+    assert!(!fs::read_to_string(&agy).unwrap().contains("/third/"));
+}
+
+#[test]
+fn tracked_pi_and_antigravity_files_stay_untouched() {
+    let t = setup();
+    for name in [".pi/extensions/kyb-journal.ts", ".agents/hooks.json"] {
+        let p = t.dir.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "tracked by project").unwrap();
+        git(&t.dir, &["add", name]);
+    }
+    let out = install::install(&t.repo, "/bin/kyb-server", &["pi".into(), "agy".into()]).unwrap();
+    assert_eq!(out.iter().filter(|s| s.starts_with("skipped ")).count(), 2);
+    assert_eq!(fs::read_to_string(t.dir.join(".agents/hooks.json")).unwrap(), "tracked by project");
+    assert_eq!(fs::read_to_string(t.dir.join(".pi/extensions/kyb-journal.ts")).unwrap(), "tracked by project");
+}
+
+#[test]
+#[cfg(unix)]
+fn agent_install_rejects_redirected_extension_directory_before_enabling_hooks() {
+    let t = setup();
+    let outside = t.tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, t.dir.join(".pi")).unwrap();
+    assert!(install::install(&t.repo, "/bin/kyb-server", &["antigravity".into(), "pi".into()]).is_err());
+    assert!(!t.dir.join(".agents/hooks.json").exists());
+    assert!(!t.dir.join(".git/hooks/pre-push").exists());
+    assert!(!outside.join("extensions").exists());
+}
+
+#[test]
+fn agy_uses_conversation_and_cwd_and_skips_ambiguous_roots() {
+    let mut request = json!({"conversationId":"example","rootConversationId":"parent",
+        "lastUserInput":"Document the change","invocationNum":0,"workspacePaths":["/one","/two"]});
+    assert!(antigravity::normalize("PreInvocation", &request).is_none());
+    request["cwd"] = json!("/two/sub");
+    let (_, p) = antigravity::normalize("PreInvocation", &request).unwrap();
+    assert_eq!(p["cwd"], "/two/sub");
+    assert_eq!(p["session_id"], "example");
+    request["invocationNum"] = json!(2);
+    assert!(antigravity::normalize("PreInvocation", &request).is_none());
+    request["toolCall"] = json!({"id":"abc","name":"multi_replace_file_content","args":{
+        "TargetFile":"file.txt","ReplacementChunks":[{"TargetContent":"old","ReplacementContent":"new"}]}});
+    request["error"] = json!("write failed");
+    let (_, p) = antigravity::normalize("PostToolUse", &request).unwrap();
+    assert_eq!(p["tool_input"]["edits"][0]["new_string"], "new");
+    assert_eq!(p["is_error"], true);
+    request["transcriptPath"] = json!("/unrelated/transcript.jsonl");
+    let (kind, p) = antigravity::normalize("Stop", &request).unwrap();
+    assert_eq!(kind, "Stop");
+    assert!(p.get("last_assistant_message").is_none());
+}
+
+#[test]
+fn an_ignore_override_fails_before_the_first_hook() {
+    let t = setup();
+    fs::write(t.dir.join(".gitignore"), "!.agents/hooks.json\n").unwrap();
+    assert!(install::install(&t.repo, "/bin/kyb-server", &["pi".into(), "agy".into()]).is_err());
+    assert!(!t.dir.join(".pi/extensions/kyb-journal.ts").exists());
+    assert!(!t.dir.join(".git/hooks/pre-push").exists());
+}
+
+#[test]
+fn older_unchanged_extensions_can_upgrade() {
+    use sha2::{Digest, Sha256};
+    let t = setup();
+    for (agent, rel) in [("pi", ".pi/extensions/kyb-journal.ts"), ("opencode", ".opencode/plugin/kyb-journal.ts")] {
+        let p = t.dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let prior = "// previous extension\n";
+        fs::write(&p, format!("// kyb-journal generated sha256={:x}\n{prior}", Sha256::digest(prior.as_bytes()))).unwrap();
+        install::install(&t.repo, "/bin/kyb-server", &[agent.into()]).unwrap();
+        let installed = fs::read_to_string(&p).unwrap();
+        assert!(installed.contains("/bin/kyb-server"));
+        fs::write(&p, installed + "\n// local edits\n").unwrap();
+        assert!(install::install(&t.repo, "/other/kyb-server", &[agent.into()]).is_err());
+    }
+}
+
+#[test]
+fn muse_existing_hooks_remain_and_an_upgrade_replaces_just_ours() {
+    let t = setup();
+    let path = t.dir.join(".muse/hooks.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let prior = json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":"existing"}]}]},"project":"fixture"});
+    fs::write(&path, prior.to_string()).unwrap();
+    for bin in ["/old/kyb-server", "/new/kyb-server"] {
+        install::install(&t.repo, bin, &["muse".into()]).unwrap();
+    }
+    let cfg: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(cfg["project"], "fixture");
+    assert_eq!(cfg["hooks"]["Stop"][0], prior["hooks"]["Stop"][0]);
+    assert_eq!(cfg["hooks"]["Stop"].as_array().unwrap().len(), 2);
+    assert_eq!(cfg["hooks"]["Stop"][1]["hooks"][0]["command"], "'/new/kyb-server' journal hook muse Stop");
+}
+
+#[test]
+fn locked_git_config_leaves_agent_and_git_hooks_alone() {
+    let t = setup();
+    fs::write(t.dir.join(".git/config.lock"), "").unwrap();
+    assert!(install::install(&t.repo, "/bin/kyb-server", &["muse".into()]).is_err());
+    assert!(!t.dir.join(".git/hooks/pre-push").exists());
+    assert!(!t.dir.join(".git/hooks/post-commit").exists());
+    assert!(!t.dir.join(".muse/hooks.json").exists());
+}

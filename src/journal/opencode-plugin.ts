@@ -1,0 +1,141 @@
+// KYB (Know Your Business) — per-project OpenCode journal
+// Copyright (c) 2026 Alexander Panasenko
+// Contact: alex@prod.codes
+// Author: https://prod.codes/about/
+// Project: https://github.com/alex09x/kyb
+// SPDX-License-Identifier: MIT
+
+import { spawn } from "node:child_process";
+
+const executable = "__KYB_EXECUTABLE__";
+
+async function record(cwd, session_id, event, fields) {
+    if (!cwd || !session_id) return;
+    try {
+        const data = JSON.stringify({ session_id, cwd, ...fields });
+        await new Promise(resolve => {
+            const child = spawn(executable, ["journal", "hook", "opencode", event], {
+                cwd, stdio: ["pipe", "ignore", "ignore"], detached: true
+            });
+            // the agent waits at most four seconds; the recorder is never killed, so an event
+            // on its way to git (a busy index) still arrives
+            const timer = setTimeout(() => { child.unref(); resolve(); }, 4000);
+            timer.unref?.();
+            child.once("close", () => clearTimeout(timer));
+            child.once("error", resolve);
+            child.once("close", resolve);
+            child.stdin.on("error", () => {});
+            child.stdin.end(data);
+        });
+    } catch {
+        // A journal failure must not block the agent.
+    }
+}
+
+function normalize(input) {
+    if (!input || typeof input !== "object") return input ?? {};
+    const { filePath, oldString, newString, patchText, edits, ...rest } = input;
+    if (typeof filePath === "string") rest.file_path = filePath;
+    if (typeof oldString === "string") rest.old_string = oldString;
+    if (typeof newString === "string") rest.new_string = newString;
+    if (typeof patchText === "string") rest.patch = patchText;
+    if (Array.isArray(edits)) rest.edits = edits.map(normalize);
+    return rest;
+}
+
+export default async function journal({ directory }) {
+    // The part stream contains snapshots. Keep only the latest public text
+    // for this turn and emit it once at idle. Never store reasoning parts.
+    const active = new Map();
+    const pending = new Map();
+    function append(id, event, fields) {
+        const next = (pending.get(id) ?? Promise.resolve()).then(() => record(directory, id, event, fields));
+        pending.set(id, next);
+        return next.finally(() => {
+            if (pending.get(id) === next) pending.delete(id);
+        });
+    }
+    function start(id, user) {
+        const state = { user, prompts: new Map(), parts: new Map(), args: new Map(), assistant: null, done: false };
+        active.set(id, state);
+        return state;
+    }
+    function submit(id, turn, prompt) {
+        if (prompt.trim() && !turn.pending) {
+            turn.pending = append(id, "UserPromptSubmit", { prompt });
+            turn.prompts.clear();
+        }
+        return turn.pending;
+    }
+    return {
+        "chat.message": async (input, output) => {
+            const id = input.sessionID ?? output.message?.sessionID;
+            if (!id) return;
+            const prompt = (output.parts ?? []).filter(p =>
+                p.type === "text" && !p.synthetic && !p.ignored && typeof p.text === "string"
+            ).map(p => p.text).join("\n");
+            const user = output.message?.id ?? input.messageID;
+            const turn = user && active.get(id)?.user === user ? active.get(id) : start(id, user);
+            await submit(id, turn, prompt);
+        },
+        "tool.execute.before": async ({ sessionID, callID }, { args }) => {
+            // OpenCode 0.9 only sends arguments on the before event.
+            active.get(sessionID)?.args.set(callID, args);
+        },
+        "tool.execute.after": async (input, output) => {
+            const { sessionID, callID, tool } = input;
+            const turn = active.get(sessionID);
+            const args = input.args ?? turn?.args.get(callID);
+            turn?.args.delete(callID);
+            await append(sessionID, "PostToolUse", {
+                tool_name: tool, tool_use_id: callID, tool_input: normalize(args),
+                tool_response: typeof output.output === "string" ? output.output : "",
+                is_error: output.isError === true
+            });
+        },
+        event: async ({ event }) => {
+            const { info, part, sessionID } = event.properties ?? {};
+            const id = sessionID ?? part?.sessionID ?? info?.sessionID ?? info?.id;
+            if (!id) return;
+            // Older OpenCode releases publish the user message and its parts
+            // on the event bus without calling chat.message.
+            if (event.type === "message.updated" && info?.role === "user") {
+                const current = active.get(id);
+                if (!current || (current.user && info.id !== current.user)) start(id, info.id);
+                else current.user = info.id;
+                return;
+            }
+            const turn = active.get(id) ?? (event.type === "message.updated" && info?.role === "assistant" ?
+                start(id, null) : undefined);
+            if (!turn) return;
+            if (event.type === "message.updated" && info?.role === "assistant" && info.id !== turn.assistant) {
+                turn.assistant = info.id;
+                turn.parts.clear();
+                turn.done = Boolean(info.time?.completed);
+                await submit(id, turn, [...turn.prompts.values()].join("\n"));
+            } else if (event.type === "message.updated" && info?.role === "assistant" && info.id === turn.assistant) {
+                turn.done = Boolean(info.time?.completed);
+            } else if (event.type === "message.part.updated" && part?.type === "text" &&
+                       !part.synthetic && !part.ignored && !turn.pending && turn.user && part.messageID === turn.user) {
+                turn.prompts.set(part.id, part.text);
+            } else if (event.type === "message.part.updated" && part?.type === "text" &&
+                       !part.synthetic && !part.ignored && turn.assistant && part.messageID === turn.assistant) {
+                turn.parts.set(part.id, part.text);
+            } else if (event.type === "message.part.removed") {
+                if (event.properties.messageID === turn.assistant) turn.parts.delete(event.properties.partID);
+                if (event.properties.messageID === turn.user) turn.prompts.delete(event.properties.partID);
+            } else if (event.type === "session.deleted" || event.type === "session.error") {
+                active.delete(id);
+            } else if (event.type === "session.idle" ||
+                       (event.type === "session.status" && event.properties.status?.type === "idle")) {
+                // an idle that arrives late (`session.idle` after `session.status` idle, once the
+                // next answer has begun) would store that answer half written: only a finished
+                // answer is the turn's reply
+                if (turn.assistant && !turn.done) return;
+                active.delete(id);
+                const answer = [...turn.parts.values()].join("\n");
+                await append(id, "Stop", answer.trim() ? { last_assistant_message: answer } : {});
+            }
+        }
+    };
+}

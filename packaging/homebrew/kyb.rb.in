@@ -1,3 +1,10 @@
+# KYB (Know Your Business) — Homebrew formula
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
+#
 # Source of truth for Formula/kyb.rb in the alex09x/homebrew-apps tap.
 #
 # ARTIFACT CONTRACT
@@ -32,6 +39,7 @@ class Kyb < Formula
   def install
     bin.install "bin/kyb-server"
     bin.install "bin/kyb"
+    pkgshare.install "share/kyb/bge-base-en-v1.5-int8"
     pkgshare.install "skills"
     pkgshare.install "MANIFEST.txt"
     doc.install "README.md"
@@ -67,5 +75,7 @@ class Kyb < Formula
 
   test do
     assert_match "kyb", shell_output("#{bin}/kyb --help")
+    assert_path_exists pkgshare/"bge-base-en-v1.5-int8/model.onnx"
+    assert_path_exists pkgshare/"bge-base-en-v1.5-int8/tokenizer.json"
   end
 end

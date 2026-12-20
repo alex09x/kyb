@@ -166,6 +166,21 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
   matched by the same embedding model, and never ranked by ordinary search. A precedent is
   evidence for the agent to judge, not permission. Every field is English, the owner's words
   translated; the server refuses a record in another script and names the word it found.
+- **A local session journal** — `kyb journal` (`kyb-server journal`, MCP through
+  `kyb-server journal mcp`). The base holds what a fleet verified and decided; the journal holds
+  what happened in one project: each prompt, reply, tool call and edit, recorded by the agents' own
+  hooks into a private git store under the project's `.git` and never pushed (a pre-push hook
+  refuses it). `kyb journal install` sets up hooks for Claude Code, Codex, Qwen Code,
+  Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot, plus git hooks that tie each
+  commit to the turns that made it (notes follow amend and rebase; squash and rebase merges on the
+  server are mapped after a pull). Reads follow git history: a branch sees its own work, main up
+  to where it forked, and sessions once their commits are merged; `scope:all` shows everything.
+  `search` is hybrid BM25 + vectors with matches weighed softly by age, `why PATH:LINE` names the
+  session and request behind a line, `show`, `recent` and `digest` read sessions. Secrets are
+  masked and text in another script is replaced before anything is written. On Apple Silicon the
+  release archive bundles the BGE model, served to hooks and searches by one local process that
+  exits when idle; elsewhere, or without it, text search still works. The journal needs
+  `kyb-server` on the machine (the macOS archive or `cargo install knowyourbusiness`).
 
 Closing archives the task; `kyb tasks` and the search keep the full record. Every write is a
 commit, so `kyb history <key>` + `kyb get <key> --at <sha>` reconstruct who held a task, in
@@ -214,7 +229,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.9.2 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.0 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
