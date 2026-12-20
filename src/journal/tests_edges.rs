@@ -210,6 +210,20 @@ fn a_command_array_is_redacted_as_one_line() {
 }
 
 #[test]
+fn a_credential_under_a_key_in_another_language_is_masked() {
+    let t = setup();
+    // the key names are test data: the same credential key in Russian, German and Spanish
+    let p = json!({"session_id": "loc", "cwd": t.dir.to_string_lossy(), "tool_name": "Write",
+                   "tool_input": {"file_path": "conf.json",
+                                  "content": "{\"пароль\": \"orbit-one\", \"Passwort\": \"orbit-two\"}\nСекрет: orbit-three\ncontraseña=orbit-four\n"},
+                   "tool_response": "ok"});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+    let ev = t.repo.events(&Repo::ref_for("loc")).pop().unwrap().1.to_string();
+    assert!(!ev.contains("orbit-"), "{ev}");
+    assert!(ev.contains("пароль"), "the key itself stays: {ev}");
+}
+
+#[test]
 fn why_by_text_ignores_a_line_that_was_only_replaced_or_read() {
     let t = setup();
     let line = "    return compute_backoff(attempt, jitter=True)";

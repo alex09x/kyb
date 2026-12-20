@@ -172,10 +172,9 @@ pub(super) fn prepare(q: &str) -> Option<QueryVector> {
     let query = super::query::parse_query(q, 0);
     query.fts()?;
     let words = query.words.join(" ").replace('"', "");
-    // the model reads English: a query in another script is answered by its words alone, and
-    // a mixed one is embedded from its English words only
-    let words = super::language::english_words(&words);
-    if words.trim().is_empty() {
+    // the model reads English: a query with words in another script is answered by full-text
+    // search alone (`language::has_foreign`), and one with no letter at all needs no vector
+    if super::language::has_foreign(&words) || !words.chars().any(char::is_alphabetic) {
         return None;
     }
     let dir = model_dir()?;

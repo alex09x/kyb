@@ -70,13 +70,15 @@ pub fn for_vectors(text: &str) -> Option<String> {
     if out == TEXT {
         return None;
     }
-    Some(english_words(text))
+    // letters in another script become spaces: `deploy,σφάλμα` keeps `deploy`
+    Some(text.chars().map(|c| if foreign(c) { ' ' } else { c }).collect())
 }
 
-/// `text` without its words in another script. A query keeps whatever English it has, even
-/// a single word among others: it is short, and that word is what can be embedded.
-pub fn english_words(text: &str) -> String {
-    text.split_inclusive(char::is_whitespace).filter(|w| !w.chars().any(foreign)).collect()
+/// Whether `text` has a letter in another script. A search query with one is answered by
+/// full-text search alone: a vector of its English part would rank events without the other
+/// words above the one that has them.
+pub fn has_foreign(text: &str) -> bool {
+    text.chars().any(foreign)
 }
 
 /// Clean every string in a JSON value (object keys too); returns how many changed. Only
@@ -148,10 +150,10 @@ mod tests {
         assert_eq!(for_vectors("plain English text").as_deref(), Some("plain English text"));
         // the Greek words below are test data standing for any other script
         assert_eq!(for_vectors("καλημέρα κόσμε σήμερα"), None);
-        assert_eq!(for_vectors("fix the bug in deploy.sh παρακαλώ now").as_deref(), Some("fix the bug in deploy.sh now"));
-        // a query keeps its one English word among others; a passage like it gets no vector
-        assert_eq!(english_words("deploy διόρθωση σφάλματος").trim(), "deploy");
+        let mixed = for_vectors("fix the bug in deploy.sh παρακαλώ now,σήμερα").unwrap();
+        assert_eq!(mixed.split_whitespace().collect::<Vec<_>>(), ["fix", "the", "bug", "in", "deploy.sh", "now,"]);
         assert_eq!(for_vectors("deploy διόρθωση σφάλματος"), None);
+        assert!(has_foreign("deploy σφάλμα") && !has_foreign("deploy fix ?"));
     }
 
     #[test]
