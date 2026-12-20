@@ -143,7 +143,8 @@ install_brew() {
     # Command Line Tools lag behind macOS; the caller may fall back to the archive.
     return 1
   fi
-  brew services restart kyb >/dev/null
+  # install_brew runs as an `if` condition, where errexit is off: check each step
+  brew services restart kyb >/dev/null || die "brew services could not restart kyb"
   wait_healthy || die "the kyb service did not answer on 127.0.0.1:$KYB_PORT; see $(brew --prefix)/var/log/kyb.log"
   ok "kyb-server $(brew list --versions kyb | awk '{print $2}') running as a Homebrew service"
 }
