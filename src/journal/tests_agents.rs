@@ -153,11 +153,25 @@ while IFS= read -r line; do
   esac
 done
 "#;
-    fs::write(&script, body).unwrap();
-    let mut perm = fs::metadata(&script).unwrap().permissions();
+    executable(&script, body)
+}
+
+/// A shell script written and made runnable, returned once it runs. A script just written can
+/// fail to start ("text file busy") while another test thread forks with its write descriptor
+/// not yet closed; the dry run (no arguments, no input) waits that out.
+#[cfg(unix)]
+fn executable(path: &std::path::Path, body: &str) -> String {
+    fs::write(path, body).unwrap();
+    let mut perm = fs::metadata(path).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
-    fs::set_permissions(&script, perm).unwrap();
-    script.to_string_lossy().to_string()
+    fs::set_permissions(path, perm).unwrap();
+    for _ in 0..200 {
+        match std::process::Command::new(path).stdin(std::process::Stdio::null()).output() {
+            Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => break,
+        }
+    }
+    path.to_string_lossy().to_string()
 }
 
 #[cfg(unix)]
@@ -293,4 +307,29 @@ fn a_client_that_hangs_is_stopped_with_what_it_started() {
     ok.args(["-c", "echo done; echo note >&2"]);
     let out = install::bounded(ok, std::time::Duration::from_secs(10)).unwrap();
     assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"done\n"[..], &b"note\n"[..]));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_search_tools_follow_the_binary_the_install_runs_from() {
+    let t = setup();
+    // a stand-in for `claude mcp`: one registration, kept in a file
+    let reg = t.tmp.path().join("registered");
+    let script = t.tmp.path().join("claude");
+    let body = r#"#!/bin/sh
+reg="$(dirname "$0")/registered"
+case "$2" in
+  add) [ -f "$reg" ] && { echo "MCP server kyb-journal already exists in local config" >&2; exit 1; }
+       shift 6; echo "$1" > "$reg" ;;
+  get) [ -f "$reg" ] && printf 'kyb-journal:\n  Type: stdio\n  Command: %s\n  Args: journal mcp\n' "$(cat "$reg")" ;;
+  remove) rm -f "$reg" ;;
+esac
+"#;
+    let bin = executable(&script, body);
+    let first = install::claude_mcp(&bin, &t.dir, "/old/kyb-server");
+    assert_eq!(first, "claude: journal search tools registered (MCP kyb-journal)");
+    assert_eq!(install::claude_mcp(&bin, &t.dir, "/old/kyb-server"), "claude: MCP kyb-journal already registered");
+    // installed again from elsewhere: the tools move to the new binary
+    assert_eq!(install::claude_mcp(&bin, &t.dir, "/new/kyb-server"), "claude: MCP kyb-journal registered again, for this binary");
+    assert_eq!(fs::read_to_string(&reg).unwrap().trim(), "/new/kyb-server");
 }
