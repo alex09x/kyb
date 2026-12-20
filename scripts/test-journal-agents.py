@@ -208,7 +208,7 @@ def check(archive, tmp):
         deadline = time.monotonic() + 10
         while True:
             counts = db.execute("SELECT agent,count(*) FROM events e JOIN chunks c ON c.event=e.rowid "
-                                "JOIN vectors v ON v.chunk=c.id WHERE length(v.vec)=768 GROUP BY agent").fetchall()
+                                "JOIN vectors v ON v.chunk=c.id WHERE length(v.vec)=384 GROUP BY agent").fetchall()
             if dict(counts) == expected or time.monotonic() >= deadline:
                 break
             time.sleep(.1)

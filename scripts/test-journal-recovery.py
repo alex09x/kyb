@@ -61,7 +61,7 @@ def check(archive, root):
 
     def counts():
         return sql("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM chunks),"
-                   "(SELECT count(*) FROM vectors WHERE length(vec)=768)")[0]
+                   "(SELECT count(*) FROM vectors WHERE length(vec)=384)")[0]
 
     def complete(n):
         end = time.monotonic()+15
@@ -130,15 +130,20 @@ def check(archive, root):
     assert counts() == (5, 5, 4)
     stamp = "SELECT value FROM meta WHERE key='embedding'"
     previous = sql(stamp)
-    tokenizer = package/"share/kyb/bge-base-en-v1.5-int8/tokenizer.json"
+    tokenizer = package/"share/kyb/granite-97m-r2-int8/tokenizer.json"
     st = tokenizer.stat()
     raw = tokenizer.read_bytes()
-    assert b"\n" in raw
-    tokenizer.write_bytes(raw.replace(b"\n", b" ", 1))
+    # Change the bytes, keeping both the model semantics and the file size.
+    obj = json.loads(raw)
+    keys = list(obj)
+    keys[:2] = reversed(keys[:2])
+    changed = json.dumps({k: obj[k] for k in keys}, separators=(",", ":"), ensure_ascii=False).encode()
+    assert changed != raw and len(changed) == len(raw)
+    tokenizer.write_bytes(changed)
     os.utime(tokenizer, ns=(st.st_atime_ns, st.st_mtime_ns))
     hook("fresh", "Refresh the model")
-    assert sql(stamp) != previous and counts() == (6, 6, 1)
-    lookup("RAM scope:all")
+    assert sql(stamp) != previous and counts()[:2] == (6, 6)
+    # A model switch on a hook also queues the older records without a search.
     complete(5)
     assert not lookup("RAM session:private")
     print("Git recovery, rollback, hook link, vector scope, GC and model change passed")

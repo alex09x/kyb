@@ -104,7 +104,7 @@ jobs:
           path: model
           key: bge-base-en-v1.5-int8-Xenova-bge-base-en-v1.5-4d6cd88
       - name: Fetch and verify the embedding model
-        run: bash scripts/journal-model.sh model --fetch
+        run: bash scripts/server-model.sh model --fetch
       - name: The embedding pipeline still produces the recorded vector
         run: mitts test --locked golden_vector --nocapture
       # eval/search: fails when top-1 or recall@5 of the shipped search drops
@@ -198,7 +198,7 @@ jobs:
         run: mitts build --release --locked
       - name: Test local journal hooks against the bundled model
         run: |
-          bash scripts/journal-model.sh model --fetch
+          bash scripts/journal-model.sh target/journal-model --fetch
           scripts/package-macos-arm64.sh v0.0.0 "$RUNNER_TEMP/kyb-test"
           python3 scripts/test-journal-model.py "$RUNNER_TEMP/kyb-test/kyb-v0.0.0-aarch64-apple-darwin.tar.gz"
           python3 scripts/test-journal-agents.py "$RUNNER_TEMP/kyb-test/kyb-v0.0.0-aarch64-apple-darwin.tar.gz"
@@ -326,7 +326,7 @@ jobs:
           kill "$server_pid"
 
       - name: Fetch and verify the bundled journal model
-        run: bash scripts/journal-model.sh model --fetch
+        run: bash scripts/journal-model.sh target/journal-model --fetch
       - name: Package Apple Silicon release archive
         id: package
         run: ./scripts/package-macos-arm64.sh "$RELEASE_TAG" dist

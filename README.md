@@ -180,12 +180,20 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
   to where it forked, and sessions once their commits are merged; `scope:all` shows everything.
   `search` is hybrid BM25 + vectors with matches weighed softly by age, `why PATH:LINE` names the
   session and request behind a line, `show`, `recent` and `digest` read sessions. Secrets are
-  masked before anything is written. Text in any language is kept as written and found by its
-  words where words are separated by spaces (in Chinese or Japanese only by how a run of text
-  begins); the vectors cover English only. On Apple Silicon the
-  release archive bundles the BGE model, served to hooks and searches by one local process that
-  exits when idle; elsewhere, or without it, text search still works. The journal needs
-  `kyb-server` on the machine (the macOS archive or `cargo install knowyourbusiness`).
+  masked before writing. The journal keeps text in its original language. On Apple Silicon,
+  the archive includes [IBM Granite Embedding 97M Multilingual R2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2).
+  You can ask in Russian about a decision recorded in English, or the other way around.
+  One local process serves hooks and searches and exits after five idle minutes.
+  Without a model, word and prefix search still work. The journal needs `kyb-server` on the host.
+
+  To use the same model with a build from source, run
+  `bash scripts/journal-model.sh "$HOME/.local/share/kyb/granite-97m-r2-int8" --fetch`
+  and set `KYB_JOURNAL_MODEL` to that directory for hooks and searches. This setting takes
+  precedence over `KYB_MODEL`, then `~/.local/share/kyb/model`, then the bundled model.
+  Other weights use the legacy English BGE profile. The shared KYB server still uses BGE.
+  When the journal detects a model change it discards the old vectors. Search fills gaps
+  in the background, so early semantic results can be incomplete. The Git records stay
+  intact. Older records that already contain language placeholders keep them.
 
 Closing archives the task; `kyb tasks` and the search keep the full record. Every write is a
 commit, so `kyb history <key>` + `kyb get <key> --at <sha>` reconstruct who held a task, in
@@ -234,7 +242,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.2 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.3 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server

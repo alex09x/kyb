@@ -24,7 +24,7 @@
 #                                      client = CLI and skill for a server elsewhere, plus the
 #                                      local journal on Apple Silicon (no service started)
 #   KYB_SERVER=your-server             where the CLI points (client mode; default this machine)
-#   KYB_VERSION=v0.10.2                 release to install (default: the latest release)
+#   KYB_VERSION=v0.10.3                 release to install (default: the latest release)
 #   KYB_DIR=~/kyb                      Docker and native: where the data (and compose files) live
 #   KYB_PORT=9310                      Docker and native: port on 127.0.0.1
 #   KYB_DRY_RUN=1                      print the plan and change nothing
@@ -181,7 +181,10 @@ for a in json.load(sys.stdin).get("assets", []):
   src="$tmp/kyb-$version-aarch64-apple-darwin"
   install -d "$prefix/bin"
   # Older releases lack the journal. Leave any manually configured model alone.
-  local model="share/kyb/bge-base-en-v1.5-int8"
+  local model="share/kyb/granite-97m-r2-int8"
+  if [ ! -d "$src/$model" ]; then
+    model="share/kyb/bge-base-en-v1.5-int8"
+  fi
   if [ -d "$src/$model" ]; then
     if [ -e "$prefix/$model" ] || [ -L "$prefix/$model" ]; then
       ok "keeping the installed model in $prefix/$model"
