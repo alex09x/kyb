@@ -181,11 +181,9 @@ fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
     }
     if agents.iter().any(|a| a == "claude") {
         let bin = std::env::var("KYB_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
-        let added = std::process::Command::new(&bin)
-            .args(["mcp", "add", "--scope", "local", "kyb-journal", "--", exe, "journal", "mcp"])
-            .current_dir(&repo.top)
-            .stdin(std::process::Stdio::null())
-            .output();
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(["mcp", "add", "--scope", "local", "kyb-journal", "--", exe, "journal", "mcp"]).current_dir(&repo.top);
+        let added = bounded(cmd, std::time::Duration::from_secs(30));
         done.push(match added {
             Ok(o) if o.status.success() => "claude: journal search tools registered (MCP kyb-journal)".into(),
             Ok(o) if String::from_utf8_lossy(&o.stderr).contains("already exists") => "claude: MCP kyb-journal already registered".into(),
@@ -195,6 +193,23 @@ fn clients(repo: &Repo, exe: &str, agents: &[String]) -> Vec<String> {
         });
     }
     done
+}
+
+/// A client command's output, or an error when it has not finished within `limit` (then it is
+/// killed: a client that hangs must not hold the install).
+fn bounded(mut cmd: std::process::Command, limit: std::time::Duration) -> Result<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let until = std::time::Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("no answer in {}s", limit.as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(child.wait_with_output()?)
 }
 
 pub fn install(repo: &Repo, exe: &str, agents: &[String]) -> Result<Vec<String>> {

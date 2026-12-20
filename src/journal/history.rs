@@ -119,9 +119,11 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
         // every local branch: work on a branch not checked out has its commits there
         let since = format!("--since={}", oldest - link::LINK_WINDOW_S);
         let log = repo.git(&["log", "--reverse", "--format=%H %ct", &since, "--branches", "HEAD"]);
-        // a commit is tried on a branch only when that branch holds it; a branch deleted since
-        // (merged and gone) cannot be checked, and its work is tried on any commit
+        // a commit is tried on a branch only when that branch holds it. A branch deleted since
+        // (merged and gone) cannot be checked: its work is tried only on a commit made off every
+        // live branch's own line, as a merged branch's commits are
         let mut holds: HashMap<String, Option<HashSet<String>>> = HashMap::new();
+        let lines: HashSet<String> = repo.git(&["rev-list", "--first-parent", &since, "--branches"]).lines().map(String::from).collect();
         for (sha, at) in log.lines().filter_map(|l| l.split_once(' ')) {
             let at: i64 = at.trim().parse().unwrap_or(0);
             let mut tried: BTreeSet<&str> = BTreeSet::new();
@@ -134,7 +136,7 @@ pub(super) fn import_from(repo: &Repo, claude: &Path, codex: &Path) -> Result<St
                     let exists = !repo.git(&["rev-parse", "-q", "--verify", &r]).trim().is_empty();
                     exists.then(|| repo.git(&["rev-list", &since, &r]).lines().map(String::from).collect())
                 });
-                if held.as_ref().is_some_and(|h| !h.contains(sha)) {
+                if held.as_ref().map_or(lines.contains(sha), |h| !h.contains(sha)) {
                     continue;
                 }
                 // a commit noted already goes through once more: a run cut short between its
@@ -270,7 +272,7 @@ fn texts(parts: &Value, kind: &str) -> String {
 /// One Claude Code transcript: prompts, tool calls with their results, and each turn's reply.
 fn claude_session(path: &Path, tops: &[String]) -> Option<Session> {
     let text = std::fs::read_to_string(path).ok()?;
-    let (mut session, mut cwd) = (String::new(), String::new());
+    let (mut session, mut cwd, mut away) = (String::new(), String::new(), false);
     let mut branch: Option<String> = None;
     let mut out: Events = vec![];
     let mut calls: HashMap<String, (String, Value)> = HashMap::new();
@@ -283,11 +285,15 @@ fn claude_session(path: &Path, tops: &[String]) -> Option<Session> {
             continue;
         }
         let Some(at) = secs(&d["timestamp"]) else { continue };
+        // a line without a cwd is where the last one with a cwd was: outside, it is skipped too
         if let Some(c) = d["cwd"].as_str() {
-            if !inside(c, tops) {
-                continue;
+            away = !inside(c, tops);
+            if !away {
+                cwd = c.to_string();
             }
-            cwd = c.to_string();
+        }
+        if away || cwd.is_empty() {
+            continue;
         }
         if let Some(s) = d["sessionId"].as_str() {
             session = s.to_string();

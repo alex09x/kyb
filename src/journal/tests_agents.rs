@@ -134,6 +134,7 @@ fn muse_existing_hooks_remain_and_an_upgrade_replaces_just_ours() {
 
 /// A stand-in for `codex app-server`: canned hooks/list answers before and after a write,
 /// every config/batchWrite request kept in `writes`.
+#[cfg(unix)]
 fn fake_codex(dir: &std::path::Path, untrusted: &Value, trusted: &Value) -> String {
     fs::write(dir.join("untrusted.json"), untrusted.to_string()).unwrap();
     fs::write(dir.join("trusted.json"), trusted.to_string()).unwrap();
@@ -159,6 +160,7 @@ done
     script.to_string_lossy().to_string()
 }
 
+#[cfg(unix)]
 #[test]
 fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
     let t = setup();
@@ -193,6 +195,7 @@ fn codex_trust_approves_only_our_hooks_with_the_hash_codex_computed() {
     assert_eq!(fs::read_to_string(t.tmp.path().join("writes")).unwrap().lines().count(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn codex_trusts_the_project_only_when_its_codex_config_is_the_journal_hooks_alone() {
     let t = setup();

@@ -158,13 +158,13 @@ pub(super) type Past = (i64, &'static str, Value, Option<String>);
 /// and branch, and at `head`, the commit HEAD was on when the session began.
 pub(super) fn replay(repo: &Repo, agent: &str, head: &str, events: &[Past]) -> Result<usize> {
     let mut place = Place::of(repo);
-    let today = std::mem::take(&mut place.branch);
     place.bulk = true;
     place.head = head.to_string();
     let mut n = 0;
     for (at, hook, payload, branch) in events {
-        // stored and compared as `Repo::head` gives it
-        place.branch = branch.as_deref().map_or_else(|| today.clone(), redact::ident);
+        // stored and compared as `Repo::head` gives it; a branch the transcript does not name
+        // is stored as none (not the one checked out today), so it claims no branch's commits
+        place.branch = branch.as_deref().map(redact::ident).unwrap_or_default();
         if let Some((session, kind, data, masked)) = event_of(repo, hook, payload) {
             write(repo, &place, &session, agent, kind, data, *at, masked)?;
             n += 1;

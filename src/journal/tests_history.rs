@@ -67,7 +67,14 @@ fn earlier_sessions_of_both_agents_are_imported_and_their_commits_linked_once() 
     let mut aside = with(t0 + 9, "type", json!("user"));
     aside["isSidechain"] = json!(true);
     aside["message"] = json!({"role": "user", "content": "a subagent's own prompt"});
-    fs::write(claude_dir.join("cl-hist.jsonl"), lines(&[prompt, edit, result, done, aside])).unwrap();
+    // the session moves to another project: its lines, and the next one that names no cwd, stay out
+    let mut away = with(t0 + 10, "type", json!("user"));
+    away["cwd"] = json!("/elsewhere/project");
+    away["message"] = json!({"role": "user", "content": "Orvane work in another project"});
+    let mut still = with(t0 + 11, "type", json!("user"));
+    still.as_object_mut().unwrap().remove("cwd");
+    still["message"] = json!({"role": "user", "content": "more Orvane work there"});
+    fs::write(claude_dir.join("cl-hist.jsonl"), lines(&[prompt, edit, result, done, aside, away, still])).unwrap();
     fs::write(t.dir.join("app.py"), "def a():\n    return compute_invoice_total(order)\n").unwrap();
     commit_at(&t.dir, "invoice total", t0 + 60);
     // Codex: one turn that adds notes.md, an hour later
@@ -107,6 +114,7 @@ fn earlier_sessions_of_both_agents_are_imported_and_their_commits_linked_once() 
     assert_eq!(commands::why(&t.repo, "notes.md", 1)["session"], "cx-hist");
     let shown = t.events("cl-hist");
     assert!(shown.iter().all(|e| e["data"]["prompt"] != "a subagent's own prompt"), "a subagent's lines stay out");
+    assert!(!shown.iter().any(|e| e.to_string().contains("Orvane")), "{shown:?}");
     assert_eq!(shown[0]["at"], json!(t0), "an event keeps its own time");
     assert!(shown.iter().all(|e| e["branch"] == "main"), "{shown:?}");
     // again: nothing new
