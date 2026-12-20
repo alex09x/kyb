@@ -114,3 +114,26 @@ fn text_in_another_script_is_never_stored() {
     assert!(ev.iter().all(|x| crate::model::non_english(x).is_none()), "{ev:?}");
     assert!(ev.iter().any(|x| x.contains("fix the parser")));
 }
+
+#[test]
+fn a_close_match_goes_to_the_newer_fact_and_a_clearly_better_old_one_still_wins() {
+    let t = setup();
+    let now = chrono::Utc::now().timestamp();
+    let day = 86_400;
+    for (session, at, text) in [
+        ("old", now - 200 * day, "the staging gateway listens on port 7101"),
+        ("new", now - day, "the staging gateway listens on port 7202"),
+        ("exact", now - 365 * day, "quokka zephyr marmalade rotation schedule"),
+        ("loose", now, "zephyr notes for later"),
+    ] {
+        capture::import(&t.repo, &json!({"session": session, "type": "prompt", "at": at, "data": {"prompt": text}})).unwrap();
+    }
+    let db = index::open(&t.repo).unwrap();
+    let first = |q: &str| search::search(&db, q, 5, None).unwrap()[0].session.clone();
+    assert_eq!(first("staging gateway port"), "new", "two equal matches: the newer one");
+    assert_eq!(first("quokka zephyr marmalade rotation"), "exact", "an old exact match beats a loose new one");
+    // an explicit date filter still decides by itself
+    let since = chrono::DateTime::from_timestamp(now - 400 * day, 0).unwrap().format("%Y-%m-%d").to_string();
+    let hits = search::search(&db, &format!("staging gateway after:{since}"), 5, None).unwrap();
+    assert_eq!(hits.len(), 2);
+}

@@ -11,8 +11,9 @@
 //! Hybrid search over the chunks, as the KYB server does it: the lexical (BM25) and the
 //! vector rankings fused by reciprocal rank (k=5, vector weight 0.8), each side taking BUDGET
 //! events. A chunk hit stands for its event; the chunk's offset tells the reader where in a
-//! long event the match is. Equal scores put the newer event first, so a later value outranks
-//! the one it replaced.
+//! long event the match is. Every score is weighed by age, softly (`fresh`): an old match
+//! that is clearly better still wins, a close one goes to the newer event, so a later value
+//! outranks the one it replaced. Equal scores put the newer event first.
 
 use super::index::{dot_q, parse_query};
 use super::vectors;
@@ -24,6 +25,22 @@ use std::collections::HashMap;
 const BUDGET: usize = 24;
 const RRF_K: f32 = 5.0;
 const W_SEM: f32 = 0.8;
+/// The weight of a match by its age: 1 now, 0.85 at a month, never under 0.70.
+const AGE_FLOOR: f32 = 0.70;
+const AGE_HALF_LIFE_DAYS: f32 = 30.0;
+
+/// How much a match of an event made at `at` keeps of its score at `now`.
+fn fresh(at: i64, now: i64) -> f32 {
+    let days = (now - at).max(0) as f32 / 86_400.0;
+    AGE_FLOOR + (1.0 - AGE_FLOOR) * (-days / AGE_HALF_LIFE_DAYS).exp2()
+}
+
+/// Best first by `score` weighed by age, the newer event first on a tie.
+fn by_weighed(mut hits: Vec<(Hit, f32)>, now: i64, limit: usize) -> Vec<Hit> {
+    let w = |h: &Hit, s: f32| s * fresh(h.at, now);
+    hits.sort_by(|(a, x), (b, y)| w(b, *y).partial_cmp(&w(a, *x)).unwrap_or(std::cmp::Ordering::Equal).then(b.at.cmp(&a.at)));
+    hits.into_iter().take(limit).map(|(h, _)| h).collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -56,12 +73,13 @@ fn hit_of(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
     })
 }
 
-fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<Hit>> {
+/// The best `n` events by BM25, each with its relevance (higher is better).
+fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<(Hit, f32)>> {
     let (filters, mut args) = q.filters();
     // the best chunk of each event first, then the limit, so one long event cannot take every
     // slot; equal scores go to the newer event. Event text is read for the winners only.
     let sql = format!(
-        "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, b.start
+        "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, b.start, b.score
          FROM (SELECT rid, start, score, ROW_NUMBER() OVER (PARTITION BY rid ORDER BY score) AS rn
                FROM (SELECT c.event AS rid, c.start AS start, bm25(chunks_fts) AS score
                      FROM chunks_fts f JOIN chunks c ON c.id = f.rowid JOIN events e ON e.rowid = c.event
@@ -71,7 +89,10 @@ fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<Hit>> 
     args.insert(0, rusqlite::types::Value::Text(fts.to_string()));
     args.push(rusqlite::types::Value::Integer(n as i64));
     let mut st = db.prepare(&sql)?;
-    let rows = st.query_map(params_from_iter(args), hit_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    // bm25 is lower for a better match
+    let rows = st
+        .query_map(params_from_iter(args), |r| Ok((hit_of(r)?, -(r.get::<_, f64>(10)? as f32))))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
@@ -127,11 +148,11 @@ pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vect
         return latest(db, &query, limit);
     };
     let Some((stamp, qvec)) = vector.and_then(|v| vectors::query(db, v, &query).ok()) else {
-        return lexical(db, &query, &fts, limit);
+        return Ok(by_weighed(lexical(db, &query, &fts, BUDGET.max(limit))?, now, limit));
     };
     let budget = BUDGET.max(limit);
     db.execute_batch("BEGIN")?;
-    let read = || -> Result<(Vec<Hit>, Vec<Hit>)> {
+    let read = || -> Result<(Vec<(Hit, f32)>, Vec<Hit>)> {
         let lex = lexical(db, &query, &fts, budget)?;
         // vectors of another model (a search with another one ran meanwhile) are not compared
         let current: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
@@ -144,7 +165,7 @@ pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vect
     // events are told apart by their journal commit, which a rebuild never gives another event
     let mut score: HashMap<String, f32> = HashMap::new();
     let mut by_id: HashMap<String, Hit> = HashMap::new();
-    for (i, h) in lex.into_iter().enumerate() {
+    for (i, (h, _)) in lex.into_iter().enumerate() {
         *score.entry(h.commit.clone()).or_default() += (1.0 - W_SEM) / (RRF_K + i as f32 + 1.0);
         by_id.insert(h.commit.clone(), h);
     }
@@ -152,7 +173,6 @@ pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vect
         *score.entry(h.commit.clone()).or_default() += W_SEM / (RRF_K + i as f32 + 1.0);
         by_id.entry(h.commit.clone()).or_insert(h);
     }
-    let mut ids: Vec<String> = score.keys().cloned().collect();
-    ids.sort_by(|a, b| score[b].partial_cmp(&score[a]).unwrap_or(std::cmp::Ordering::Equal).then(by_id[b].at.cmp(&by_id[a].at)));
-    Ok(ids.into_iter().take(limit).filter_map(|id| by_id.remove(&id)).collect())
+    let hits: Vec<(Hit, f32)> = by_id.into_iter().map(|(id, h)| (h, score[&id])).collect();
+    Ok(by_weighed(hits, now, limit))
 }
