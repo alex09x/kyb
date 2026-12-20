@@ -62,7 +62,9 @@ function text(content) {
 }
 
 // OpenCode 2: the prompt and tool calls come from hooks, the reply from the text of the
-// last assistant message that had any, recorded once the execution succeeds.
+// last assistant message that had any, recorded once the execution succeeds. A turn opens
+// and closes only on events of the one ordered stream, so a prompt that arrives before the
+// previous execution's success has been read cannot be mixed into that execution.
 async function setup(context) {
     const directory = context.location?.directory;
     const append = queue(directory);
@@ -70,8 +72,6 @@ async function setup(context) {
     const writes = new Set();
     const registrations = await Promise.all([
         context.session.hook("prompt", async ({ sessionID, prompt }) => {
-            // a prompt steered into a running execution joins its turn
-            if (!turns.has(sessionID)) turns.set(sessionID, { assistant: null, parts: new Map() });
             const said = typeof prompt?.text === "string" ? prompt.text : "";
             if (said.trim()) await append(sessionID, "UserPromptSubmit", { prompt: said });
         }),
@@ -87,14 +87,19 @@ async function setup(context) {
         })
     ]);
     const events = context.event.subscribe({ types: [
-        "session.text.ended", "session.execution.succeeded", "session.execution.failed",
-        "session.execution.interrupted", "session.deleted"
+        "session.execution.started", "session.text.ended", "session.execution.succeeded",
+        "session.execution.failed", "session.execution.interrupted", "session.deleted"
     ] })[Symbol.asyncIterator]();
     (async () => {
         for (;;) {
             const { value: event, done } = await events.next();
             if (done) return;
             const data = event?.data ?? {};
+            // a prompt steered into a running execution joins it: no new start arrives
+            if (event.type === "session.execution.started") {
+                turns.set(data.sessionID, { assistant: null, parts: new Map() });
+                continue;
+            }
             const turn = turns.get(data.sessionID);
             if (!turn) continue;
             if (event.type === "session.text.ended") {

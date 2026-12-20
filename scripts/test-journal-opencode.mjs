@@ -85,6 +85,7 @@ const cleanup = await plugin.setup({
 });
 const sessionID = "opencode-v2";
 await registered["session.prompt"]({ sessionID, messageID: "u1", prompt: { text: "Fix nebula", files: [] } });
+await emit("session.execution.started", { sessionID });
 await emit("session.text.ended", { sessionID, assistantMessageID: "a1", ordinal: 0, text: "ignore-this-commentary" });
 await emit("session.text.ended", { sessionID: "elsewhere", assistantMessageID: "x", ordinal: 0, text: "ignore-this-other" });
 const call = { tool: "edit", sessionID, id: "call1", input: { filePath: "nebula.txt", oldString: "old", newString: "updated" } };
@@ -92,8 +93,14 @@ await registered["tool.execute.after"]({ ...call, status: "completed",
     result: { content: [{ type: "text", text: "Wrote nebula" }], metadata: { extra: "ignore-this-metadata" } } });
 await emit("session.text.ended", { sessionID, assistantMessageID: "a2", ordinal: 1, text: "finished" });
 await emit("session.text.ended", { sessionID, assistantMessageID: "a2", ordinal: 0, text: "Nebula" });
+// the next prompt is taken before this execution's success is read from the stream:
+// both turns keep their own reply
+await registered["session.prompt"]({ sessionID, messageID: "u2", prompt: { text: "Check nebula" } });
 await emit("session.execution.succeeded", { sessionID });
-// a second success without a new prompt records nothing
+// a second success without a new execution records nothing
+await emit("session.execution.succeeded", { sessionID });
+await emit("session.execution.started", { sessionID });
+await emit("session.text.ended", { sessionID, assistantMessageID: "a3", ordinal: 0, text: "Nebula checked" });
 await emit("session.execution.succeeded", { sessionID });
 await cleanup();
 console.log("OpenCode plugin event contracts passed");
