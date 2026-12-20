@@ -240,6 +240,8 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     };
     // listed once for every candidate, and only when there is one
     let list = if candidates.is_empty() { return Ok(None) } else { repo.note_list() };
+    // every session whose work the commit holds: two agents may each have changed a file of it
+    let mut entries: Vec<(String, Vec<Span>)> = vec![];
     for session in candidates {
         let linked = Linked::read(repo, &db, &list, &session, &worktree)?;
         let rows: Vec<Ev> = {
@@ -272,7 +274,7 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
             if r.kind != "edit" || r.at < since_at {
                 return None;
             }
-            let fresh = linked.fresh(r, &worktree, &changed);
+            let fresh = linked.fresh(r, &worktree, &changed, |h, f| kept(repo, h, &r.sha, &r.files, f));
             (!fresh.is_empty()).then(|| kept(repo, &head, &r.sha, &r.files, &fresh))
         };
         let claims = |r: &Ev| verdict(r).is_some_and(|v| v != Some(false));
@@ -316,21 +318,27 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         if spans.is_empty() {
             continue; // only a session that edited one of this commit's files can claim it
         }
-        // the note first: if it fails, no commit event marks these events as linked
-        let entries = [(session.clone(), spans.clone())];
-        repo.note(&head, &note_of(&entries, false).to_string(), false)?;
-        let ev = commit_event(repo, &session, &head, &branch, &changed, &spans);
-        return write(repo, &db, &session, ev).map(Some);
+        entries.push((session, spans));
     }
-    Ok(None)
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    // the note first: if it fails, no commit event marks these events as linked
+    repo.note(&head, &note_of(&entries, false).to_string(), false)?;
+    let mut last = None;
+    for (session, spans) in &entries {
+        let ev = commit_event(repo, session, &head, &branch, &changed, spans);
+        last = Some(write(repo, &db, session, ev)?);
+    }
+    Ok(last)
 }
 
 /// What of a session's work in one worktree is linked already, from the notes of the commits
 /// it made (a failed note leaves no link). The note's spans, not where its commit event sits:
 /// an event restored later for an amended commit lands after newer edits.
 struct Linked {
-    /// every span linked (a merge's too), with the files its commit changed
-    spans: Vec<(Span, BTreeSet<String>)>,
+    /// every span linked (a merge's too), with its commit and the files that commit changed
+    spans: Vec<(Span, String, BTreeSet<String>)>,
 }
 
 impl Linked {
@@ -346,7 +354,7 @@ impl Linked {
             let files: BTreeSet<String> = index::files_of(files).into_iter().collect();
             for (s, spans) in note_entries(note) {
                 for sp in spans.into_iter().filter(|sp| s == session && (sp.worktree.is_empty() || sp.worktree == worktree)) {
-                    out.spans.push((sp, files.clone()));
+                    out.spans.push((sp, h.clone(), files.clone()));
                 }
             }
         }
@@ -355,14 +363,26 @@ impl Linked {
 
     /// The files of `changed` an edit made that no commit it is tied to took yet: an edit of
     /// two files whose commit took one still claims the commit of the other, by that file
-    /// alone, and never the first again.
-    fn fresh(&self, r: &Ev, worktree: &str, changed: &BTreeSet<String>) -> BTreeSet<String> {
+    /// alone, and never the first again. A commit that took the edit's turn but shows it did
+    /// not carry the edit in a file (`judge` says Some(false): its hunk was left unstaged)
+    /// has not taken that file from it.
+    fn fresh(
+        &self,
+        r: &Ev,
+        worktree: &str,
+        changed: &BTreeSet<String>,
+        judge: impl Fn(&str, &BTreeSet<String>) -> Option<bool>,
+    ) -> BTreeSet<String> {
         let mut took = BTreeSet::new();
-        for (s, files) in &self.spans {
+        for (s, head, files) in &self.spans {
             if s.covers(r.seq, worktree, &r.branch) {
-                took.extend(files.iter());
+                for f in files.iter().filter(|f| r.files.contains(*f) && changed.contains(*f)) {
+                    if judge(head, &BTreeSet::from([f.clone()])) != Some(false) {
+                        took.insert(f.clone());
+                    }
+                }
             }
         }
-        r.files.iter().filter(|f| changed.contains(*f) && !took.contains(f)).cloned().collect()
+        r.files.iter().filter(|f| changed.contains(*f) && !took.contains(*f)).cloned().collect()
     }
 }

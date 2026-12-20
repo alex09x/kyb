@@ -140,3 +140,49 @@ fn a_short_carried_line_and_one_starting_with_signs_still_link() {
     git(&t.dir, &["commit", "-q", "-m", "bump"]);
     assert!(link::link_commit(&t.repo).unwrap().is_some());
 }
+
+fn edit(dir: &Path, session: &str, file: &str, old: &str, new: &str) {
+    let text = std::fs::read_to_string(dir.join(file)).unwrap().replace(old, new);
+    std::fs::write(dir.join(file), text).unwrap();
+    let p = json!({"session_id": session, "cwd": dir.to_string_lossy(), "tool_name": "Edit",
+                   "tool_input": {"file_path": dir.join(file).to_string_lossy(), "old_string": old, "new_string": new}});
+    capture::record("claude", "PostToolUse", &p).unwrap();
+}
+
+#[test]
+fn two_sessions_in_one_commit_are_both_linked() {
+    let t = setup();
+    prompt(&t.dir, "one", "one adds the first file");
+    write(&t.dir, "one", "first.txt", "first session line\n");
+    prompt(&t.dir, "two", "two adds the second file");
+    write(&t.dir, "two", "second.txt", "second session line\n");
+    git(&t.dir, &["add", "first.txt", "second.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "both"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some());
+    let head = out(&t.dir, &["rev-parse", "HEAD"]);
+    assert_eq!(commit_events(&t.repo, &head), vec!["one".to_string(), "two".to_string()]);
+    let note = out(&t.dir, &["notes", "--ref", NOTES_REF, "show", "HEAD"]);
+    assert!(note.contains("one") && note.contains("two"), "{note}");
+}
+
+#[test]
+fn the_rest_of_a_turn_staged_later_links_its_own_commit() {
+    let t = setup();
+    std::fs::write(t.dir.join("list.txt"), "alpha\nb\nc\nd\ne\nf\nomega\n").unwrap();
+    git(&t.dir, &["add", "list.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "base list"]);
+    prompt(&t.dir, "p", "p rename both ends of the list");
+    edit(&t.dir, "p", "list.txt", "alpha\n", "alpha renamed first\n");
+    edit(&t.dir, "p", "list.txt", "omega\n", "omega renamed last\n");
+    // only the first hunk is staged and committed
+    let full = std::fs::read_to_string(t.dir.join("list.txt")).unwrap();
+    std::fs::write(t.dir.join("list.txt"), full.replace("omega renamed last\n", "omega\n")).unwrap();
+    git(&t.dir, &["add", "list.txt"]);
+    std::fs::write(t.dir.join("list.txt"), &full).unwrap();
+    git(&t.dir, &["commit", "-q", "-m", "first end"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some());
+    git(&t.dir, &["commit", "-q", "-am", "last end"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some(), "the second hunk's commit is the turn's too");
+    let head = out(&t.dir, &["rev-parse", "HEAD"]);
+    assert_eq!(commit_events(&t.repo, &head), vec!["p".to_string()]);
+}

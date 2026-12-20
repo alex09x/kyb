@@ -88,7 +88,8 @@ fn changed_files(repo: &Repo, c: &str) -> BTreeSet<String> {
 }
 
 /// What a rebase keeps of a commit even when its context moved: author, author time and the
-/// lines it removed and added, in order. Empty when the commit is gone or changed no text
+/// lines it removed and added, in order, each under its file: the same lines in other files
+/// are another change. Empty when the commit is gone or changed no text
 /// line (binary data): nothing to compare, so no match.
 fn rebase_key(repo: &Repo, c: &str) -> String {
     let author = repo.git(&["log", "-1", "--format=%an <%ae> %at", c]);
@@ -102,15 +103,16 @@ fn rebase_key(repo: &Repo, c: &str) -> String {
     format!("{}\n{}\n{}", author.trim(), removed.join("\n"), added.join("\n"))
 }
 
-/// The lines a commit removed and added, in order, apart: how git interleaves them depends
-/// on the context.
+/// The lines a commit removed and added, in order, apart (how git interleaves them depends
+/// on the context), each prefixed by its file's name.
 fn hunk_lines(repo: &Repo, c: &str) -> (Vec<String>, Vec<String>) {
     let (mut removed, mut added) = (vec![], vec![]);
-    for (_, l) in file_lines(repo, c) {
+    for (f, l) in file_lines(repo, c) {
+        let keyed = format!("{f}\0{l}");
         if l.starts_with('-') {
-            removed.push(l);
+            removed.push(keyed);
         } else {
-            added.push(l);
+            added.push(keyed);
         }
     }
     (removed, added)
