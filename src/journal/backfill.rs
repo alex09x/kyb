@@ -22,14 +22,16 @@ fn all() -> Query {
     Query { all: true, ..Query::default() }
 }
 
-/// One deadline for the entire import, even if the daemon has stopped answering.
+/// One deadline for the entire import, even if the daemon has stopped answering. Whatever
+/// is left (more than one batch, or a daemon that did not answer in time) goes to a
+/// background pass, so the vectors never wait for the next search.
 pub(super) fn import(db: &Connection) {
     let Some(dir) = vectors::model_dir() else { return };
     let until = Instant::now() + Duration::from_secs(3);
-    if let Ok(true) = vectors::repair(db, &dir, None, &all(), until) {
-        if let Ok(Some(stamp)) = vectors::current(db) {
-            schedule(db, &dir, &stamp);
-        }
+    if !matches!(vectors::repair(db, &dir, None, &all(), until), Ok(false)) {
+        // no model recorded yet when the daemon never answered: the pass takes whichever answers
+        let stamp = vectors::current(db).ok().flatten().unwrap_or_default();
+        schedule(db, &dir, &stamp);
     }
 }
 
@@ -69,12 +71,25 @@ pub(super) fn run() -> Result<()> {
     let path = Path::new(&path);
     ensure!(path.is_absolute() && path.ends_with("kyb/index.sqlite"), "invalid journal path");
     let stamp = std::env::var("KYB_PENDING_STAMP")?;
+    let stamp = (!stamp.is_empty()).then_some(stamp);
     let dir = vectors::model_dir().context("missing model")?;
     let guard = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path.with_extension("backfill.lock"))?;
     if guard.try_lock().is_err() {
         return Ok(());
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    while vectors::repair(&db, &dir, Some(&stamp), &all(), Instant::now() + Duration::from_secs(30))? {}
+    // a daemon that is starting up again gets a few tries before the pass gives up
+    let mut failures = 0;
+    loop {
+        match vectors::repair(&db, &dir, stamp.as_deref(), &all(), Instant::now() + Duration::from_secs(30)) {
+            Ok(true) => failures = 0,
+            Ok(false) => break,
+            Err(_) if failures < 3 => {
+                failures += 1;
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Err(e) => return Err(e),
+        }
+    }
     Ok(())
 }
