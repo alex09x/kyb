@@ -8,8 +8,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! Semantic search with an English embedding model
-//! (bge-base-en-v1.5, int8 ONNX) served locally through ONNX Runtime.
+//! Local ONNX embeddings for the English knowledge base and the multilingual journal.
 //!
 //! Lexical search cannot bridge synonyms: a colloquial name for a database
 //! shares no token with the entry that documents it.
@@ -42,6 +41,7 @@ pub fn intra_threads(default: usize) -> usize {
 pub struct Embedder {
     session: ort::session::Session,
     tokenizer: tokenizers::Tokenizer,
+    granite: bool,
     /// BERT/XLM-R exports take a third input; others do not. Detected at load
     /// time rather than assumed, so swapping the model does not break this.
     needs_token_types: bool,
@@ -77,13 +77,46 @@ impl Embedder {
         tokenizer
             .with_truncation(Some(truncation))
             .map_err(|e| anyhow!("truncation: {e}"))?;
-        let needs_token_types =
-            session.inputs().iter().any(|i| i.name() == "token_type_ids");
-        Ok(Embedder { session, tokenizer, needs_token_types })
+        let needs_token_types = session.inputs().iter().any(|i| i.name() == "token_type_ids");
+        Ok(Embedder {
+            session,
+            tokenizer,
+            needs_token_types,
+            granite: false,
+        })
+    }
+
+    /// Only the journal opts into Granite. Identify its pinned ONNX weights by
+    /// content, so copying the files to a custom directory keeps the same recipe.
+    #[cfg(unix)]
+    pub(crate) fn load_journal(dir: &Path, threads: usize) -> Result<(Self, String)> {
+        let weights = model_files(dir)?;
+        let mut model = Self::load_with(dir, threads)?;
+        let stamp = if weights.starts_with("9b352b5580db59ca5e84f88da4507651258c4da9-") {
+            anyhow::ensure!(
+                model.tokenizer.token_to_id("<|startoftext|>") == Some(179934)
+                    && model.tokenizer.token_to_id("<|endoftext|>") == Some(179935),
+                "Granite R2 needs its matching tokenizer"
+            );
+            model.granite = true;
+            fingerprint_of(
+                &weights,
+                &format!("granite-r2|all-scripts|q=|p=|max_tokens={MAX_TOKENS}|pool=cls|pad=179935"),
+            )
+        } else {
+            fingerprint_of(&weights, &format!("journal-english|{}", embedding_recipe()))
+        };
+        Ok((model, stamp))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn multilingual(&self) -> bool {
+        self.granite
     }
 
     pub fn embed_query(&mut self, text: &str) -> Result<Vec<f32>> {
-        let mut v = self.embed(&[format!("{QUERY_PREFIX}{text}")])?;
+        let prefix = if self.granite { "" } else { QUERY_PREFIX };
+        let mut v = self.embed(&[format!("{prefix}{text}")])?;
         Ok(v.pop().unwrap_or_default())
     }
 
@@ -104,7 +137,8 @@ impl Embedder {
             .collect::<Result<_>>()?;
         let batch = encodings.len();
         let maxlen = encodings.iter().map(|e| e.get_ids().len()).max().unwrap_or(1);
-        let mut ids = ndarray::Array2::<i64>::zeros((batch, maxlen));
+        let pad = if self.granite { 179935 } else { 0 };
+        let mut ids = ndarray::Array2::<i64>::from_elem((batch, maxlen), pad);
         let mut mask = ndarray::Array2::<i64>::zeros((batch, maxlen));
         for (row, enc) in encodings.iter().enumerate() {
             for (col, (&id, &m)) in enc.get_ids().iter().zip(enc.get_attention_mask()).enumerate() {
@@ -191,6 +225,10 @@ fn fingerprint_of(weights: &str, recipe: &str) -> String {
 }
 
 pub(crate) fn model_fingerprint(dir: &Path) -> Result<String> {
+    Ok(fingerprint_of(&model_files(dir)?, &embedding_recipe()))
+}
+
+fn model_files(dir: &Path) -> Result<String> {
     let mut parts = vec![];
     for name in ["model.onnx", "tokenizer.json"] {
         let bytes = std::fs::read(dir.join(name))?;
@@ -198,7 +236,7 @@ pub(crate) fn model_fingerprint(dir: &Path) -> Result<String> {
             .map_err(|e| anyhow!("fingerprint {name}: {e}"))?;
         parts.push(oid.to_string());
     }
-    Ok(fingerprint_of(&parts.join("-"), &embedding_recipe()))
+    Ok(parts.join("-"))
 }
 
 /// Content-addressed vector cache on disk.

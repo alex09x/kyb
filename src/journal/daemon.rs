@@ -59,7 +59,7 @@ fn socket(dir: &Path) -> Result<PathBuf> {
     let meta = fs::symlink_metadata(&root)?;
     ensure!(meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == uid, "unsafe socket directory");
     let mut key = Sha256::new();
-    key.update(b"kyb-v2");
+    key.update(b"kyb-v3-journal-profiles");
     key.update(env!("CARGO_PKG_VERSION"));
     key.update(dir.as_os_str().as_encoded_bytes());
     for name in ["model.onnx", "tokenizer.json"] {
@@ -190,9 +190,8 @@ async fn serve(dir: PathBuf) -> Result<()> {
         fs::remove_file(&path)?;
     }
     let listener = UnixListener::bind(&path)?;
-    let stamp = embed::model_fingerprint(&dir)?;
     let half = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(4);
-    let mut model = Embedder::load_with(&dir, embed::intra_threads(half.clamp(4, 16)))?;
+    let (mut model, stamp) = Embedder::load_journal(&dir, embed::intra_threads(half.clamp(4, 16)))?;
     ensure!(socket(&dir)? == path, "model changed during startup");
     let idle = idle();
     while let Ok(accepted) = timeout(idle, listener.accept()).await {

@@ -9,9 +9,8 @@
  */
 
 //! Text in other languages. The journal stores every event's text as it was written, in
-//! any script, and full-text search finds it. The embedding model reads English only, so a
-//! chunk mostly in another script gets no vector, and one with a few such words is embedded
-//! without them (`for_vectors`). Journals written before 0.10.3 replaced such text with the
+//! any script. Granite embeds it as written. The legacy English model uses
+//! `for_vectors` to skip or filter non-Latin text. Versions through 0.10.2 replaced it with the
 //! markers below at write time; those events keep the markers.
 
 use serde_json::Value;
@@ -146,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn the_embedding_model_gets_english_only() {
+    fn the_legacy_english_model_gets_latin_text_only() {
         assert_eq!(for_vectors("plain English text").as_deref(), Some("plain English text"));
         // the Greek words below are test data standing for any other script
         assert_eq!(for_vectors("καλημέρα κόσμε σήμερα"), None);

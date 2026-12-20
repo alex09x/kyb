@@ -52,7 +52,7 @@ def check(archive, tmp):
 
     def counts(cwd=repo):
         return rows("SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM chunks), "
-                    "(SELECT count(*) FROM vectors WHERE length(vec)=768)", cwd)[0]
+                    "(SELECT count(*) FROM vectors WHERE length(vec)=384)", cwd)[0]
 
     def hook(i, cwd=repo, text=None):
         payload = dict(session_id=f"fixture{i}", cwd=str(cwd),
@@ -77,7 +77,7 @@ def check(archive, tmp):
             return struct.unpack("3i", peer)[0]
 
     # An unconfigured binary must not look inside the checked-out repository.
-    model = package / "share/kyb/bge-base-en-v1.5-int8"
+    model = package / "share/kyb/granite-97m-r2-int8"
     hidden = tmp / "disabled"
     model.rename(hidden)
     hook(0, text="Lexical first")
@@ -167,6 +167,36 @@ def check(archive, tmp):
     assert json.loads(run(cli, "journal", "search", "--events", "Survive"))
     assert counts() == (13, 15, 15)
     check_client(archive, tmp, repo, env)
+    # Simulate a BGE cache, then retrieve across languages without a shared word.
+    cross = tmp / "multilingual"
+    cross.mkdir()
+    # A model for the shared server must not shadow the bundled journal.
+    server_model = tmp / "server-model"
+    server_model.mkdir()
+    for file in ("model.onnx", "tokenizer.json"):
+        (server_model / file).touch()
+    env["KYB_MODEL"] = str(server_model)
+    run("git", "init", "-q", "-b", "main", cwd=cross)
+    run("git", "commit", "--allow-empty", "-qm", "init", cwd=cross)
+    hook(30, cwd=cross, text="The application server listens for connections on port 8100.")
+    hook(31, cwd=cross, text="Резервные копии хранятся в каталоге архива каждую ночь.")
+    hook(32, cwd=cross, text="In spring plant the radishes.")
+    hook(33, cwd=cross, text="При заваривании чая подождите пять минут.")
+    assert counts(cross) == (4, 4, 4)
+    with sqlite3.connect(cross / ".git/kyb/index.sqlite") as db:
+        db.execute("UPDATE meta SET value='prior-bge' WHERE key='embedding'")
+        db.execute("UPDATE vectors SET vec=zeroblob(768)")
+    questions = [("На каком порту служба принимает подключения?", "fixture30"),
+                 ("Where do we store nightly backups?", "fixture31")]
+    for q, session in questions:
+        found = json.loads(run(cli, "journal", "search", "--events", "--limit", "1", q, cwd=cross))
+        assert found[0]["session"] == session, found
+        packet["params"]["arguments"] = {"q": q, "limit": 1}
+        answer = json.loads(run(server, "journal", "mcp", data=json.dumps(packet)+"\n", cwd=cross))
+        assert json.loads(answer["result"]["content"][0]["text"])[0]["session"] == session
+    assert counts(cross) == (4, 4, 4)
+    assert "granite" in rows("SELECT value FROM meta WHERE key='embedding'", cross)[0][0]
+    print("Granite cross-language CLI/MCP and cache upgrade passed")
     print("Journal hooks, IPC, fallback, restart, CLI and MCP passed")
 
 
@@ -188,7 +218,8 @@ esac
     curl.chmod(0o755)
     client = tmp.resolve() / "client"
     installer = Path(__file__).resolve().parents[1] / "docs/install.sh"
-    settings = dict(env, HOME=str(client), KYB_MODE="client", KYB_VERSION="v0.0.0",
+    version = archive.name.removeprefix("kyb-").removesuffix("-aarch64-apple-darwin.tar.gz")
+    settings = dict(env, HOME=str(client), KYB_MODE="client", KYB_VERSION=version,
                     KYB_SERVER="example.org", RELEASE=json.dumps(metadata), ARCHIVE=str(archive),
                     PATH=str(fake)+":"+env["PATH"])
     subprocess.run(["bash", installer], env=settings, cwd=repo, check=True, timeout=35)

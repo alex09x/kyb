@@ -94,8 +94,9 @@ pub const USAGE: &str = "kyb-server journal <command>
   mcp                                      the read tools as an MCP server on stdio
 
 The local journal shares one embedding process across hooks and searches per user and model.
-The Apple Silicon archive includes BGE. To use another local model set KYB_JOURNAL_MODEL
-to the directory containing model.onnx and tokenizer.json. The process exits after 300 idle
+The Apple Silicon archive includes multilingual IBM Granite Embedding 97M R2. Set KYB_JOURNAL_MODEL
+to a directory with model.onnx and tokenizer.json to override it. The bundled weights select the
+Granite profile even if moved. Other weights use the legacy BGE profile. The process exits after 300 idle
 seconds (KYB_JOURNAL_IDLE_SECS). When unavailable, text search still works. During recovery
 from an import or rebuild, semantic results can be incomplete while the client fills gaps.";
 

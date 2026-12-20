@@ -11,9 +11,10 @@
 //! A finite catch-up pass for an index with missing vectors. Just like the hook,
 //! this client owns its SQLite writes. It never loads a model or starts a server.
 
-use super::{query::Query, vectors};
+use super::{query::Query, vectors, vectors::Repair};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,8 +29,8 @@ fn all() -> Query {
 pub(super) fn import(db: &Connection) {
     let Some(dir) = vectors::model_dir() else { return };
     let until = Instant::now() + Duration::from_secs(3);
-    if !matches!(vectors::repair(db, &dir, None, &all(), until), Ok(false)) {
-        // no model recorded yet when the daemon never answered: the pass takes whichever answers
+    if !matches!(vectors::repair(db, &dir, Repair::Import, &all(), until), Ok(false)) {
+        // An empty stamp does not authorize a later switch of the model.
         let stamp = vectors::current(db).ok().flatten().unwrap_or_default();
         schedule(db, &dir, &stamp);
     }
@@ -73,15 +74,25 @@ pub(super) fn run() -> Result<()> {
     let stamp = std::env::var("KYB_PENDING_STAMP")?;
     let stamp = (!stamp.is_empty()).then_some(stamp);
     let dir = vectors::model_dir().context("missing model")?;
-    let guard = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path.with_extension("backfill.lock"))?;
+    // A previous model can still be finishing a request when a hook switches
+    // the index. Coalesce workers for the same model only. The transaction
+    // in repair rejects any reply whose generation has since been replaced.
+    let generation = Sha256::digest(stamp.as_deref().unwrap_or_default().as_bytes());
+    let guard = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension(format!("backfill-{generation:x}.lock")))?;
     if guard.try_lock().is_err() {
         return Ok(());
     }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_secs(2))?;
     // a daemon that is starting up again gets a few tries before the pass gives up
     let mut failures = 0;
     loop {
-        match vectors::repair(&db, &dir, stamp.as_deref(), &all(), Instant::now() + Duration::from_secs(30)) {
+        let until = Instant::now() + Duration::from_secs(30);
+        match vectors::repair(&db, &dir, Repair::Pinned(stamp.as_deref()), &all(), until) {
             Ok(true) => failures = 0,
             Ok(false) => break,
             Err(_) if failures < 3 => {

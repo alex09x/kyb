@@ -12,15 +12,15 @@ abstract: >-
   A git-backed, searchable knowledge base and incident tracker for fleets of AI
   agents. Every entry is a markdown file and every change a commit, so superseded
   versions stay retrievable and searchable rather than being overwritten. Search
-  is hybrid: BM25 fused by reciprocal rank with a multilingual embedding model
-  running locally on CPU.
+  combines BM25 and local embeddings. The local session journal supports
+  cross-language retrieval with IBM Granite on Apple Silicon.
 type: software
 authors:
   - family-names: Panasenko
     given-names: Alexander
     email: alex@prod.codes
     orcid: "https://orcid.org/0009-0003-3569-6490"
-version: 0.10.2
+version: 0.10.3
 date-released: "2026-12-20"
 doi: 10.5281/zenodo.22850723
 identifiers:

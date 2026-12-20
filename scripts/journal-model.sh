@@ -7,22 +7,36 @@
 # SPDX-License-Identifier: MIT
 
 set -euo pipefail
-# Keep the pins in sync with the two Dockerfiles.
-base='https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/4d6cd88e18e51a5e020c2c305726d76ada9c03cf'
+base='https://huggingface.co/onnx-community/granite-embedding-97m-multilingual-r2-ONNX/resolve/536a9f241cb3f02a9c5995a1e708c784bd274859'
 dest="${1:?model directory required}"
 verify() (
   cd "$1" || exit 1
   shasum -a 256 -c - <<'SUMS'
-c9729cc84cbd0e9fecc759505d2be65916c9fe05222d7ea26c65fcb3382af38d  model.onnx
-d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66  tokenizer.json
+704c1ebca5fbb7cd83ced41827658ac4c9990c64f7f2874d22b78044e5022e22  model.onnx
+8708349ea328efc08c7e69e646115ea5f3e2e04bbd45441d2a3649bb894d39f8  tokenizer.json
 SUMS
 )
 if [[ "${2:-}" == --fetch ]] && ! verify "$dest" >/dev/null 2>&1; then
+  command -v python3 >/dev/null 2>&1 || { echo 'Granite setup needs Python 3 to compact the tokenizer' >&2; exit 1; }
   mkdir -p "$dest"
   tmp="$(mktemp -d "$dest/.fetch.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
-  curl --retry 3 -fsSL "$base/onnx/model_quantized.onnx" -o "$tmp/model.onnx"
-  curl --retry 3 -fsSL "$base/tokenizer.json" -o "$tmp/tokenizer.json"
+  curl --retry 3 -fsSL "$base/onnx/model_int8.onnx" -o "$tmp/model.onnx"
+  curl --retry 3 -fsSL "$base/tokenizer.json" -o "$tmp/upstream.json"
+  # Remove only JSON formatting. No tokens or merge rules are changed.
+  python3 - "$tmp" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+raw = (directory / "upstream.json").read_bytes()
+if hashlib.sha256(raw).hexdigest() != "51947676cae1f991fa51c6b9a24e14ee5460e5f0b9f692f13bb3159829d1592a":
+    sys.exit("unexpected Granite tokenizer checksum")
+encoded = json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+(directory / "tokenizer.json").write_bytes(encoded)
+PY
   verify "$tmp"
   mv "$tmp/model.onnx" "$tmp/tokenizer.json" "$dest/"
 else

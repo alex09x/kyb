@@ -29,12 +29,22 @@ const SEARCH_BUDGET: Duration = Duration::from_secs(5);
 
 pub(super) fn model_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/kyb/model"));
-    let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("share/kyb/bge-base-en-v1.5-int8")));
-    [std::env::var_os("KYB_JOURNAL_MODEL").map(PathBuf::from), std::env::var_os("KYB_MODEL").map(PathBuf::from), home, bundled]
-        .into_iter()
-        .flatten()
-        .find(|d| d.join("model.onnx").is_file() && d.join("tokenizer.json").is_file())
-        .and_then(|d| d.canonicalize().ok())
+    let share = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("share/kyb")));
+    let bundled = share.as_ref().map(|p| p.join("granite-97m-r2-int8"));
+    let legacy = share.map(|p| p.join("bge-base-en-v1.5-int8"));
+    [
+        std::env::var_os("KYB_JOURNAL_MODEL").map(PathBuf::from),
+        bundled,
+        std::env::var_os("KYB_MODEL").map(PathBuf::from),
+        home,
+        legacy,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|d| d.join("model.onnx").is_file() && d.join("tokenizer.json").is_file())
+    .and_then(|d| d.canonicalize().ok())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -60,9 +70,13 @@ pub(super) fn compute(emb: &mut Embedder, req: Request) -> Result<Answer> {
     match req {
         Request::Passages(texts) => {
             ensure!(!texts.is_empty() && texts.len() <= BATCH, "invalid batch size");
+            if !emb.multilingual() {
+                return english_passages(emb, &texts);
+            }
             let vectors = emb.embed_passages(&texts)?;
             Ok(Answer::Passages(vectors.iter().map(|v| quantize(v)).collect()))
         }
+        Request::Query(text) if !emb.multilingual() && super::language::has_foreign(&text) => Ok(Answer::Query(Vec::new())),
         Request::Query(text) => Ok(Answer::Query(emb.embed_query(&text)?)),
     }
 }
@@ -99,23 +113,28 @@ fn passages(dir: &Path, texts: Vec<String>, until: Instant) -> Result<(String, V
     let n = texts.len();
     let Response { stamp, answer } = request(dir, Request::Passages(texts), until)?;
     let Answer::Passages(v) = answer else { anyhow::bail!("expected passage vectors") };
-    ensure!(n == v.len() && v.iter().all(|x| !x.is_empty()), "invalid vector batch");
+    ensure!(n == v.len(), "invalid vector batch");
+    if stamp.contains("|granite-r2|") {
+        ensure!(v.iter().all(|x| x.len() == 384), "unexpected Granite vector size");
+    }
     Ok((stamp, v))
 }
 
-/// Vectors for chunk texts: the model's for their English, an empty one (never scored) for a
-/// chunk mostly in another script, which full-text search still finds. A batch with nothing
-/// to embed still asks the model once, for the stamp its vectors are written under.
-fn embed(dir: &Path, texts: &[String], until: Instant) -> Result<(String, Vec<Vec<u8>>)> {
+/// Only a legacy English model skips non-Latin text. Empty vectors mark
+/// those chunks as handled without suppressing full-text search.
+#[cfg(unix)]
+fn english_passages(emb: &mut Embedder, texts: &[String]) -> Result<Answer> {
     let wanted: Vec<Option<String>> = texts.iter().map(|t| super::language::for_vectors(t)).collect();
-    let mut todo: Vec<String> = wanted.iter().flatten().cloned().collect();
-    if todo.is_empty() {
-        // its vector is dropped: every chunk of this batch gets an empty one
-        todo.push("text".into());
-    }
-    let (stamp, got) = passages(dir, todo, until)?;
-    let mut got = got.into_iter();
-    Ok((stamp, wanted.iter().map(|w| if w.is_some() { got.next().unwrap_or_default() } else { Vec::new() }).collect()))
+    let todo: Vec<String> = wanted.iter().flatten().cloned().collect();
+    let got = emb.embed_passages(&todo)?;
+    ensure!(got.len() == todo.len(), "incomplete vector batch");
+    let mut vectors = got.iter().map(|v| quantize(v));
+    Ok(Answer::Passages(
+        wanted
+            .iter()
+            .map(|w| w.as_ref().and_then(|_| vectors.next()).unwrap_or_default())
+            .collect(),
+    ))
 }
 
 // Preserve the index connection's regular busy timeout. Optional vector writes
@@ -140,7 +159,7 @@ pub(super) fn on_insert(db: &Connection, commit: &str, text: &str) -> Result<()>
     let mut before = current(db)?;
     for part in chunks(text).chunks(BATCH) {
         let texts: Vec<String> = part.iter().map(|&(a, b)| text[a..b].to_owned()).collect();
-        let (stamp, vectors) = embed(&dir, &texts, until)?;
+        let (stamp, vectors) = passages(&dir, texts, until)?;
         bounded(db, until, || {
             let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
             activate(&tx, before.as_deref(), &stamp)?;
@@ -155,6 +174,9 @@ pub(super) fn on_insert(db: &Connection, commit: &str, text: &str) -> Result<()>
             tx.commit()?;
             Ok(())
         })?;
+        if before.as_ref().is_some_and(|previous| previous != &stamp) {
+            super::backfill::schedule(db, &dir, &stamp);
+        }
         before = Some(stamp);
     }
     Ok(())
@@ -172,9 +194,7 @@ pub(super) fn prepare(q: &str) -> Option<QueryVector> {
     let query = super::query::parse_query(q, 0);
     query.fts()?;
     let words = query.words.join(" ").replace('"', "");
-    // the model reads English: a query with words in another script is answered by full-text
-    // search alone (`language::has_foreign`), and one with no letter at all needs no vector
-    if super::language::has_foreign(&words) || !words.chars().any(char::is_alphabetic) {
+    if !words.chars().any(char::is_alphabetic) {
         return None;
     }
     let dir = model_dir()?;
@@ -199,15 +219,26 @@ pub(super) fn query(db: &Connection, q: QueryVector, filter: &Query) -> Result<(
             Ok(())
         })?;
     }
-    if !matches!(repair(db, &q.dir, Some(&q.stamp), filter, q.until), Ok(false)) {
+    let switched = before.as_ref().is_some_and(|previous| previous != &q.stamp);
+    let more = repair(db, &q.dir, Repair::Pinned(Some(&q.stamp)), filter, q.until);
+    if switched || !matches!(more, Ok(false)) {
         super::backfill::schedule(db, &q.dir, &q.stamp);
     }
     Ok((q.stamp, q.values))
 }
 
-pub(super) fn repair(db: &Connection, dir: &Path, stamp: Option<&str>, filter: &Query, until: Instant) -> Result<bool> {
+pub(super) enum Repair<'a> {
+    /// A foreground import may switch the index to the configured model.
+    Import,
+    /// A worker without a stamp may initialize or continue its own model only.
+    Pinned(Option<&'a str>),
+}
+
+pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Query, until: Instant) -> Result<bool> {
     let before = current(db)?;
-    ensure!(stamp.is_none() || before.as_deref() == stamp, "model changed during repair");
+    if matches!(policy, Repair::Pinned(Some(stamp)) if Some(stamp) != before.as_deref()) {
+        return Ok(false);
+    }
     let (filters, mut args) = filter.filters();
     let pending = {
         let mut st = db.prepare(&format!(
@@ -228,8 +259,12 @@ pub(super) fn repair(db: &Connection, dir: &Path, stamp: Option<&str>, filter: &
         return Ok(false);
     }
     let texts: Vec<String> = pending.iter().take(BATCH).map(|x| x.1.clone()).collect();
-    let (got, vectors) = embed(dir, &texts, until)?;
-    ensure!(stamp.is_none_or(|s| got == s), "model changed during repair");
+    let (got, vectors) = passages(dir, texts, until)?;
+    if let Repair::Pinned(expected) = policy {
+        if expected.or(before.as_deref()).is_some_and(|stamp| stamp != got) {
+            return Ok(false);
+        }
+    }
     bounded(db, until, || {
         let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
         activate(&tx, before.as_deref(), &got)?;
@@ -241,6 +276,8 @@ pub(super) fn repair(db: &Connection, dir: &Path, stamp: Option<&str>, filter: &
             )?;
         }
         tx.commit()?;
-        Ok(pending.len() > BATCH)
+        // A switch cleared the entire previous vector set, including chunks that
+        // were outside this batch when we selected the pending rows.
+        Ok(pending.len() > BATCH || before.as_ref().is_some_and(|previous| previous != &got))
     })
 }

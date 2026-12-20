@@ -6,6 +6,8 @@
 # Project: https://github.com/alex09x/kyb
 # SPDX-License-Identifier: MIT
 
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -61,7 +63,7 @@ def check(archive, root):
 
     def counts():
         return sql("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM chunks),"
-                   "(SELECT count(*) FROM vectors WHERE length(vec)=768)")[0]
+                   "(SELECT count(*) FROM vectors WHERE length(vec)=384)")[0]
 
     def complete(n):
         end = time.monotonic()+15
@@ -130,17 +132,35 @@ def check(archive, root):
     assert counts() == (5, 5, 4)
     stamp = "SELECT value FROM meta WHERE key='embedding'"
     previous = sql(stamp)
-    tokenizer = package/"share/kyb/bge-base-en-v1.5-int8/tokenizer.json"
+    tokenizer = package/"share/kyb/granite-97m-r2-int8/tokenizer.json"
     st = tokenizer.stat()
     raw = tokenizer.read_bytes()
-    assert b"\n" in raw
-    tokenizer.write_bytes(raw.replace(b"\n", b" ", 1))
+    # Change the bytes, keeping both the model semantics and the file size.
+    obj = json.loads(raw)
+    keys = list(obj)
+    keys[:2] = reversed(keys[:2])
+    changed = json.dumps({k: obj[k] for k in keys}, separators=(",", ":"), ensure_ascii=False).encode()
+    assert changed != raw and len(changed) == len(raw)
+    tokenizer.write_bytes(changed)
     os.utime(tokenizer, ns=(st.st_atime_ns, st.st_mtime_ns))
-    hook("fresh", "Refresh the model")
-    assert sql(stamp) != previous and counts() == (6, 6, 1)
-    lookup("RAM scope:all")
-    complete(5)
+    # Neither an old binary nor a retiring model may suppress the new pass.
+    generation = hashlib.sha256(previous[0][0].encode()).hexdigest()
+    with index.with_suffix(".backfill.lock").open("a") as legacy, \
+            index.with_suffix(f".backfill-{generation}.lock").open("a") as retiring:
+        for lock in (legacy, retiring):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        hook("fresh", "Refresh the model")
+        assert sql(stamp) != previous and counts()[:2] == (6, 6)
+        complete(5)
     assert not lookup("RAM session:private")
+    # An import that started without a model stamp must not overwrite one
+    # published before its worker ran, even if there is work left to do.
+    sql("UPDATE meta SET value='newer-profile' WHERE key='embedding'")
+    sql("DELETE FROM vectors WHERE chunk=(SELECT min(chunk) FROM vectors)")
+    before = sql(snapshot)
+    subprocess.run([server, "journal", "embed-pending"], cwd=repo, check=True, timeout=12,
+                   env=dict(env, KYB_PENDING_DB=str(index), KYB_PENDING_STAMP=""))
+    assert sql(stamp) == [("newer-profile",)] and sql(snapshot) == before
     print("Git recovery, rollback, hook link, vector scope, GC and model change passed")
 
 

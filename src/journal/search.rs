@@ -41,7 +41,14 @@ fn fresh(at: i64, now: i64) -> f32 {
 /// Best first by `score` weighed by age, the newer event first on a tie.
 fn by_weighed(mut hits: Vec<(Hit, f32)>, now: i64, limit: usize) -> Vec<Hit> {
     let w = |h: &Hit, s: f32| s * fresh(h.at, now);
-    hits.sort_by(|(a, x), (b, y)| w(b, *y).partial_cmp(&w(a, *x)).unwrap_or(std::cmp::Ordering::Equal).then(b.at.cmp(&a.at)));
+    hits.sort_by(|(a, x), (b, y)| {
+        w(b, *y)
+            .total_cmp(&w(a, *x))
+            .then(b.at.cmp(&a.at))
+            .then(a.session.cmp(&b.session))
+            .then(b.seq.cmp(&a.seq))
+            .then(a.commit.cmp(&b.commit))
+    });
     hits.into_iter().take(limit).map(|(h, _)| h).collect()
 }
 
@@ -57,6 +64,25 @@ pub struct Hit {
     /// byte offset of the matched chunk in the event's text
     pub focus: usize,
     pub text: String,
+}
+
+#[test]
+fn tied_events_from_a_fused_map_keep_the_same_order() {
+    let hit = |seq| Hit {
+        commit: format!("event{seq}"),
+        session: "same".into(),
+        seq,
+        kind: "tool".into(),
+        agent: String::new(),
+        at: 100,
+        files: "[]".into(),
+        focus: 0,
+        text: String::new(),
+    };
+    for pair in [[1, 2], [2, 1]] {
+        let scores = pair.into_iter().map(|seq| (hit(seq), 0.1)).collect();
+        assert_eq!(by_weighed(scores, 100, 1)[0].seq, 2);
+    }
 }
 
 const HIT_SQL: &str = "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, c.start";

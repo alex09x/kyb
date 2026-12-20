@@ -29,7 +29,7 @@ class Kyb < Formula
   url "@@KYB_URL@@"
   sha256 "@@KYB_SHA256@@"
   version "@@KYB_VERSION@@"
-  license "MIT"
+  license all_of: ["MIT", "Apache-2.0"]
 
   # Apple Silicon only, by design: the release ships one aarch64-apple-darwin
   # asset and there is no source build path to fall back to on Intel.
@@ -39,7 +39,7 @@ class Kyb < Formula
   def install
     bin.install "bin/kyb-server"
     bin.install "bin/kyb"
-    pkgshare.install "share/kyb/bge-base-en-v1.5-int8"
+    pkgshare.install "share/kyb/granite-97m-r2-int8"
     pkgshare.install "skills"
     pkgshare.install "MANIFEST.txt"
     doc.install "README.md"
@@ -75,7 +75,8 @@ class Kyb < Formula
 
   test do
     assert_match "kyb", shell_output("#{bin}/kyb --help")
-    assert_path_exists pkgshare/"bge-base-en-v1.5-int8/model.onnx"
-    assert_path_exists pkgshare/"bge-base-en-v1.5-int8/tokenizer.json"
+    assert_path_exists pkgshare/"granite-97m-r2-int8/model.onnx"
+    assert_path_exists pkgshare/"granite-97m-r2-int8/tokenizer.json"
+    assert_path_exists pkgshare/"granite-97m-r2-int8/LICENSE"
   end
 end
