@@ -1636,7 +1636,9 @@ print(json.dumps(req))' "$key" "$how" "$sha")"
       server="$companion"
     fi
     [ -x "$server" ] || server="$(command -v kyb-server || true)"
-    [ -n "$server" ] || die "kyb journal needs kyb-server next to kyb or on PATH"
+    # a Docker or client-only install has the server in its container or nowhere: the journal
+    # needs a host binary in the repository it records
+    [ -n "$server" ] || die "kyb journal runs locally and needs kyb-server on this machine: the macOS release archive has it; elsewhere install it with: cargo install knowyourbusiness"
     exec "$server" journal "$@"
     ;;
   *)

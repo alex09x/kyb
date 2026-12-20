@@ -69,6 +69,21 @@ fn read_event(repo: &Repo, sha: &str) -> Value {
     serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default()
 }
 
+/// Whether an edit's input wrote `line` into `path`: a whole line it added there (not a part
+/// of a longer one, `// return x()` is no `return x()`), and in that file's piece of a patch
+/// that spans several. An input whose pieces name no file is about the edit's one file.
+fn wrote_line(input: &str, path: &str, line: &str) -> bool {
+    let about = |f: &Option<String>| {
+        f.as_deref().is_none_or(|f| {
+            let f = f.trim_start_matches("./");
+            f == path || f.ends_with(&format!("/{path}")) || path.ends_with(&format!("/{f}"))
+        })
+    };
+    super::carry::pieces(input).iter().filter(|p| about(&p.file)).any(|p| {
+        p.added.iter().map(String::as_str).chain(p.whole.as_deref().map(str::lines).into_iter().flatten()).any(|l| l.trim() == line)
+    })
+}
+
 /// The newest edit of `path` that wrote the blamed line's text, as its session and its turn
 /// up to the edit; with `within`, only an edit one of those sessions' spans covers. An edit
 /// this checkout does not see counts only when its own linked commit is carried by the
@@ -110,8 +125,9 @@ fn by_text(
     for r in rows.iter().filter(|r| inside(r)) {
         // the text must be in what the edit wrote, not only in the text it replaced or its output
         let ev = read_event(repo, &r.0);
-        let w = written(ev["data"]["input"].as_str().unwrap_or(""));
-        if !(ev["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path)) && (w.contains(text) || w.contains(escaped))) {
+        if !(ev["data"]["files"].as_array().is_some_and(|f| f.iter().any(|x| x == path))
+            && wrote_line(ev["data"]["input"].as_str().unwrap_or(""), path, text))
+        {
             continue;
         }
         if all || r.5 {
@@ -269,4 +285,21 @@ pub fn why_in(repo: &Repo, db: &Connection, path: &str, line: u32, all: bool) ->
         .map(|e| json!({"seq": e["seq"], "tool": e["data"]["tool"], "files": e["data"]["files"]}))
         .collect();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrote_line;
+
+    #[test]
+    fn an_edit_wrote_a_line_only_whole_and_in_that_file() {
+        let commented = r#"{"file_path":"/w/a.rs","old_string":"x","new_string":"// return compute_value()"}"#;
+        assert!(!wrote_line(commented, "a.rs", "return compute_value()"));
+        let real = r#"{"file_path":"/w/a.rs","old_string":"x","new_string":"    return compute_value()"}"#;
+        assert!(wrote_line(real, "a.rs", "return compute_value()"));
+        let patch =
+            "*** Begin Patch\n*** Update File: b.rs\n@@\n+return compute_value()\n*** Update File: a.rs\n@@\n+other()\n*** End Patch";
+        assert!(!wrote_line(patch, "a.rs", "return compute_value()"), "the line went to b.rs");
+        assert!(wrote_line(patch, "b.rs", "return compute_value()"));
+    }
 }

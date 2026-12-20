@@ -31,13 +31,24 @@ fn idle() -> Duration {
     Duration::from_secs(secs.into())
 }
 
+fn effective_uid() -> u32 {
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid takes no arguments, cannot fail and touches no memory of ours
+    unsafe { geteuid() }
+}
+
 /// Stat only on the hot path. The daemon computes the actual model fingerprint
 /// once. A replacement file gets its own socket even if its mtime was preserved.
 fn socket(dir: &Path) -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is unset")?);
     ensure!(home.is_absolute(), "absolute HOME required");
     let mut root = home.join(".cache/kyb-vectors");
-    let uid = fs::metadata(&home)?.uid();
+    // the process's own user, not whoever owns HOME: a privileged run that kept another
+    // user's HOME must not talk to a socket that user could have planted
+    let uid = effective_uid();
+    ensure!(fs::metadata(&home)?.uid() == uid, "HOME belongs to another user");
     if root.as_os_str().len() + 28 >= 104 {
         // macOS limits sun_path to 104 bytes. Keep the short alternative
         // private and reject a pre-existing link or another user's directory.

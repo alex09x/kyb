@@ -15,8 +15,13 @@ async function record(cwd, session_id, event, fields) {
         const data = JSON.stringify({ session_id, cwd, ...fields });
         await new Promise(resolve => {
             const child = spawn(executable, ["journal", "hook", "opencode", event], {
-                cwd, stdio: ["pipe", "ignore", "ignore"], timeout: 4000, killSignal: "SIGKILL"
+                cwd, stdio: ["pipe", "ignore", "ignore"], detached: true
             });
+            // the agent waits at most four seconds; the recorder is never killed, so an event
+            // on its way to git (a busy index) still arrives
+            const timer = setTimeout(() => { child.unref(); resolve(); }, 4000);
+            timer.unref?.();
+            child.once("close", () => clearTimeout(timer));
             child.once("error", resolve);
             child.once("close", resolve);
             child.stdin.on("error", () => {});
