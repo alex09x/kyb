@@ -88,3 +88,30 @@ fn a_commit_event_restored_after_newer_edits_does_not_swallow_them() {
     git(&t.dir, &["commit", "-q", "-m", "nine"]);
     assert!(link::link_commit(&t.repo).unwrap().is_some(), "the newer edit still claims its commit");
 }
+
+#[test]
+fn work_left_behind_by_switch_c_still_claims_its_own_commit() {
+    let t = setup();
+    prompt(&t.dir, "s", "s two files");
+    write(&t.dir, "s", "alpha.txt", "alpha line stays on main\n");
+    write(&t.dir, "s", "beta.txt", "beta line goes to feat\n");
+    git(&t.dir, &["switch", "-q", "-c", "feat"]);
+    git(&t.dir, &["add", "beta.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "beta"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some());
+    git(&t.dir, &["switch", "-q", "main"]);
+    git(&t.dir, &["add", "alpha.txt"]);
+    git(&t.dir, &["commit", "-q", "-m", "alpha"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_some(), "alpha's edit is still open");
+}
+
+#[test]
+fn work_dropped_by_a_forced_switch_claims_nothing_redone_by_hand() {
+    let t = setup();
+    prompt(&t.dir, "s", "s agent version");
+    write(&t.dir, "s", "app.py", "def a():\n    return 'agent version'\n");
+    git(&t.dir, &["switch", "-q", "-f", "-c", "feat"]);
+    std::fs::write(t.dir.join("app.py"), "def a():\n    return 'by hand'\n").unwrap();
+    git(&t.dir, &["commit", "-q", "-am", "by hand"]);
+    assert!(link::link_commit(&t.repo).unwrap().is_none());
+}

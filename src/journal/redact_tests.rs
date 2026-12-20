@@ -277,3 +277,9 @@ fn kybs_token_inside_a_word_or_with_something_glued_to_it() {
     let (out, _) = redact(&format!("password=kyb_{hex}-private-suffix"));
     assert!(!out.contains("private-suffix"), "{out}");
 }
+
+#[test]
+fn kybs_token_followed_by_punctuation_and_more_secret() {
+    let (out, _) = redact(&format!("password=kyb_{}abc)secret-tail", "b".repeat(64)));
+    assert!(!out.contains("secret-tail"), "{out}");
+}

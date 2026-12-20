@@ -24,7 +24,7 @@ const MIN_LINE_CHARS: usize = 12;
 /// What an edit wrote, from its recorded input: the new text of Claude, Qwen and Codex edit
 /// tools, never the text it replaced. An input cut at the limit is no longer JSON; then the
 /// whole input stands in.
-fn written(input: &str) -> String {
+pub(super) fn written(input: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(input) else { return input.to_string() };
     let mut out = String::new();
     // an edit's new text minus the lines it only kept as context

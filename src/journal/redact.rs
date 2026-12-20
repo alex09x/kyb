@@ -55,7 +55,7 @@ fn patterns() -> &'static [Pat] {
             // KYB's own access token (`kyb_` and 64 hex digits, as auth prints it), before any
             // pattern that would mask only a part of it; wherever it sits inside a word, and with
             // whatever is glued to its end, so an assignment never sees "[redacted]-rest"
-            p(r#"(?i)kyb_[0-9a-f]{64}[^\s"'`<>,;)\]}]*"#, Kind::Plain),
+            p(r#"(?i)kyb_[0-9a-f]{64}[^\s"'`]*"#, Kind::Plain),
             // an HTTP Authorization header: the whole value whatever the scheme, Digest's
             // quoted parameters included; quoted (JSON) or to the end of the line, which may
             // be the next one

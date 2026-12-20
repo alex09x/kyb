@@ -13,6 +13,8 @@
 //! and have edited at least one of the files this commit changes.
 
 use super::git::Repo;
+use super::notes::note_objects;
+pub(super) use super::notes::{is_merge_note, note_entries, note_of};
 use super::{index, redact};
 use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
@@ -115,55 +117,6 @@ pub(super) fn commit_event(repo: &Repo, session: &str, head: &str, branch: &str,
            "worktree": repo.worktree_id(), "data": data, "redacted": masked})
 }
 
-/// The JSON objects of a note: one, or two when git joined an amended commit's note with the
-/// note post-commit had already written on the new commit.
-fn note_objects(note: &str) -> Vec<Value> {
-    serde_json::Deserializer::from_str(note).into_iter::<Value>().map_while(|v| v.ok()).filter(|v| v.is_object()).collect()
-}
-
-/// A note `merge` wrote for a commit made on the server.
-pub(super) fn is_merge_note(note: &str) -> bool {
-    note_objects(note).iter().any(|n| n["merged"] == true)
-}
-
-/// Every session a note ties its commit to, with its spans: each entry of a merge note's
-/// `sessions`, else the note's own session; all of them in a note git joined.
-pub(super) fn note_entries(note: &str) -> Vec<(String, Vec<Span>)> {
-    let mut out: Vec<(String, Vec<Span>)> = vec![];
-    for v in note_objects(note) {
-        let list = v["sessions"].as_array().cloned().unwrap_or_else(|| vec![v.clone()]);
-        for e in &list {
-            let spans = Span::all(e);
-            let Some(s) = e["session"].as_str().filter(|_| !spans.is_empty()) else { continue };
-            match out.iter_mut().find(|(x, _)| x == s) {
-                Some((_, mine)) => spans.into_iter().for_each(|sp| Span::add_to(mine, sp)),
-                None => out.push((s.to_string(), spans)),
-            }
-        }
-    }
-    out
-}
-
-/// One note object for `entries` (never empty): the first session on top, and the `sessions`
-/// list when there are several or `merge` made it.
-pub(super) fn note_of(entries: &[(String, Vec<Span>)], merged: bool) -> Value {
-    let entry = |s: &str, r: &[Span]| {
-        let mut v = Span::json(r);
-        v["session"] = Value::from(s);
-        v
-    };
-    let (first, fs) = &entries[0];
-    let mut note = entry(first, fs);
-    note["kyb_journal"] = json!(1);
-    if merged || entries.len() > 1 {
-        note["sessions"] = entries.iter().map(|(s, r)| entry(s, r)).collect();
-    }
-    if merged {
-        note["merged"] = json!(true);
-    }
-    note
-}
-
 /// The spans the commit events of `session` already give `head`.
 fn linked_spans(repo: &Repo, db: &Connection, session: &str, head: &str) -> Result<Vec<Span>> {
     let mut st = db.prepare("SELECT commit_sha FROM events WHERE session = ?1 AND type = 'commit' AND head = ?2")?;
@@ -231,6 +184,17 @@ struct Ev {
     at: i64,
     branch: String,
     head: String,
+    /// the journal commit that holds the event
+    sha: String,
+}
+
+/// Whether commit `head` still holds what the edit in journal commit `sha` wrote, in one of
+/// its files: the edit was carried into it, not dropped and redone by hand differently.
+fn kept(repo: &Repo, head: &str, sha: &str, files: &BTreeSet<String>) -> bool {
+    let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
+    let wrote = super::why::written(ev["data"]["input"].as_str().unwrap_or(""));
+    let wrote = wrote.trim();
+    !wrote.is_empty() && files.iter().any(|f| repo.git(&["cat-file", "-p", &format!("{head}:{f}")]).contains(wrote))
 }
 
 pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
@@ -263,12 +227,15 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     // this commit nor becomes part of it. A detached HEAD is no line of work: only its parent.
     let worktree = repo.worktree_id();
     let parent = repo.git(&["rev-parse", "--verify", "-q", &format!("{head}^")]).trim().to_string();
-    // when this branch was created, by its reflog (none: never taken as new)
+    // when this branch was created off another one (`switch -c`, `checkout -b`), by its
+    // reflog; a first commit's branch or one without a reflog is never taken as new
     let born: Option<i64> = (!branch.is_empty())
-        .then(|| repo.git(&["reflog", "show", "--date=unix", "--format=%gd", &format!("refs/heads/{branch}")]))
+        .then(|| repo.git(&["reflog", "show", "--date=unix", "--format=%gd %gs", &format!("refs/heads/{branch}")]))
         .and_then(|l| {
-            let oldest = l.lines().last()?.trim().to_string(); // refs/heads/feat@{1766000000}
-            oldest.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()
+            // refs/heads/feat@{1766000000} branch: Created from HEAD
+            let (at, how) = l.lines().last()?.trim().split_once(' ')?;
+            how.starts_with("branch: Created from").then_some(())?;
+            at.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()
         });
     const OURS: &str = "worktree = ?1 AND type != 'commit' AND ((COALESCE(branch, '') = ?2 AND ?2 != '') OR (?3 != '' AND head = ?3))";
     let candidates: Vec<String> = {
@@ -277,10 +244,11 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
         rows.collect::<rusqlite::Result<_>>()?
     };
     for session in candidates {
-        let since = linked_up_to(repo, &db, &session, &worktree)?;
+        let linked = Linked::read(repo, &db, &session, &worktree)?;
         let rows: Vec<Ev> = {
             let mut st = db.prepare(&format!(
-                "SELECT seq, type, files, at, COALESCE(branch, ''), COALESCE(head, '') FROM events WHERE session = ?4 AND {OURS} ORDER BY seq"
+                "SELECT seq, type, files, at, COALESCE(branch, ''), COALESCE(head, ''), commit_sha FROM events
+                 WHERE session = ?4 AND {OURS} ORDER BY seq"
             ))?;
             let r = st.query_map(params![worktree, branch, parent, session], |r| {
                 Ok(Ev {
@@ -290,30 +258,60 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
                     at: r.get(3)?,
                     branch: r.get(4)?,
                     head: r.get(5)?,
+                    sha: r.get(6)?,
                 })
             })?;
-            r.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter(|r| r.seq > since(&r.branch)).collect()
+            r.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter(|r| linked.open(r.seq, &worktree, &r.branch)).collect()
         };
         let at_parent = |r: &Ev| !parent.is_empty() && r.head == parent;
         let own = |r: &Ev| if branch.is_empty() { r.branch.is_empty() && at_parent(r) } else { r.branch == branch };
         // from another branch only an edit of this commit's files, made at its parent before
-        // this branch existed (`switch -c` took it along), with the request that led to it: a
-        // prompt or a file left there, or work dropped by a switch, is that branch's business
-        let carried =
-            |r: &Ev| !own(r) && r.kind == "edit" && at_parent(r) && born.is_some_and(|b| r.at <= b) && !r.files.is_disjoint(&changed);
+        // this branch existed (`switch -c` took it along) and whose text the commit holds, with
+        // the request that led to it: a prompt or a file left there, or work a switch dropped,
+        // is that branch's business
+        let carried = |r: &Ev| {
+            !own(r)
+                && r.kind == "edit"
+                && at_parent(r)
+                && born.is_some_and(|b| r.at <= b)
+                && !r.files.is_disjoint(&changed)
+                && kept(repo, &head, &r.sha, &r.files)
+        };
         // the edit itself must be recent: an old unlinked edit does not claim a later commit
         let edited: BTreeSet<&String> =
             rows.iter().filter(|r| r.kind == "edit" && r.at >= since_at && (own(r) || carried(r))).flat_map(|r| &r.files).collect();
         if !edited.iter().any(|f| changed.contains(*f)) {
             continue; // only a session that edited one of this commit's files can claim it
         }
-        let mut spans = vec![];
+        let mut spans: Vec<Span> = vec![];
+        let mut prev = None;
         for r in rows.iter().filter(|r| own(r)) {
-            Span::add_to(&mut spans, Span { first: r.seq, last: r.seq, worktree: worktree.clone(), branch: Some(r.branch.clone()) });
+            let one = Span { first: r.seq, last: r.seq, worktree: worktree.clone(), branch: Some(r.branch.clone()) };
+            // detached HEADs all share the branch "": a run broken by work elsewhere (at
+            // another commit) is a span of its own, so none covers that work
+            match spans.last_mut() {
+                Some(s) if branch.is_empty() && prev == Some(r.seq - 1) => s.last = r.seq,
+                _ if branch.is_empty() => spans.push(one),
+                _ => Span::add_to(&mut spans, one),
+            }
+            prev = Some(r.seq);
         }
         for r in rows.iter().filter(|r| carried(r)) {
-            let asked = rows.iter().filter(|p| p.kind == "prompt" && p.branch == r.branch && p.seq < r.seq).map(|p| p.seq).max();
-            spans.push(Span { first: asked.unwrap_or(r.seq), last: r.seq, worktree: worktree.clone(), branch: Some(r.branch.clone()) });
+            // the request on the edit's own branch, wherever HEAD was then
+            let asked: Option<i64> = db
+                .query_row(
+                    "SELECT MAX(seq) FROM events WHERE session = ?1 AND type = 'prompt' AND seq < ?2 AND worktree = ?3
+                     AND COALESCE(branch, '') = ?4",
+                    params![session, r.seq, worktree, r.branch],
+                    |x| x.get(0),
+                )
+                .ok()
+                .flatten()
+                .filter(|p| linked.open(*p, &worktree, &r.branch));
+            // the prompt and the edit alone: what lies between on that branch stays its own
+            for seq in asked.into_iter().chain([r.seq]) {
+                spans.push(Span { first: seq, last: seq, worktree: worktree.clone(), branch: Some(r.branch.clone()) });
+            }
         }
         // the note first: if it fails, no commit event marks these events as linked
         let entries = [(session.clone(), spans.clone())];
@@ -324,26 +322,48 @@ pub fn link_commit(repo: &Repo) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// Where `session`'s work in `worktree` is already linked, per branch: the end of the spans
-/// in the notes of the commits it made (a failed note leaves no link). The note's spans, not
-/// where its commit event sits: an event restored later for an amended commit lands after
-/// newer edits. A merge mapped after a pull ties old work to a new commit and moves nothing.
-fn linked_up_to(repo: &Repo, db: &Connection, session: &str, worktree: &str) -> Result<impl Fn(&str) -> i64> {
-    let mut st =
-        db.prepare("SELECT DISTINCT head FROM events WHERE session = ?1 AND type = 'commit' AND worktree = ?2 AND head IS NOT NULL")?;
-    let heads: Vec<String> = st.query_map(params![session, worktree], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    let mut ends: Vec<(Option<String>, i64)> = vec![];
-    for h in heads {
-        let note = repo.read_note(&h);
-        if note.is_empty() || is_merge_note(&note) {
-            continue;
-        }
-        for (s, spans) in note_entries(&note) {
-            for sp in spans.into_iter().filter(|sp| s == session && (sp.worktree.is_empty() || sp.worktree == worktree)) {
-                ends.push((sp.branch, sp.last));
+/// What of a session's work in one worktree is linked already, from the notes of the commits
+/// it made (a failed note leaves no link). The note's spans, not where its commit event sits:
+/// an event restored later for an amended commit lands after newer edits.
+struct Linked {
+    /// per branch, where the commits made on it end their own branch's spans: what came
+    /// before on that branch was asked and answered then
+    ends: Vec<(Option<String>, i64)>,
+    /// every span linked (a merge's too): none of its events claims a commit again
+    spans: Vec<Span>,
+}
+
+impl Linked {
+    fn read(repo: &Repo, db: &Connection, session: &str, worktree: &str) -> Result<Linked> {
+        let mut st = db.prepare(
+            "SELECT head, COALESCE(branch, '') FROM events WHERE session = ?1 AND type = 'commit' AND worktree = ?2 AND head IS NOT NULL",
+        )?;
+        let made: Vec<(String, String)> =
+            st.query_map(params![session, worktree], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let notes = repo.read_notes(&made.iter().map(|m| m.0.clone()).collect::<Vec<_>>());
+        let mut out = Linked { ends: vec![], spans: vec![] };
+        for (h, on) in &made {
+            let Some(note) = notes.get(h) else { continue };
+            // a merge mapped after a pull ties old work to a new commit and moves no boundary
+            let merged = is_merge_note(note);
+            for (s, spans) in note_entries(note) {
+                for sp in spans.into_iter().filter(|sp| s == session && (sp.worktree.is_empty() || sp.worktree == worktree)) {
+                    // only a commit's own branch moves: an edit `switch -c` carried away leaves
+                    // the rest of its old branch's work open; a detached HEAD has no line of work
+                    if !merged && !on.is_empty() && sp.branch.as_deref().is_none_or(|b| b == on) {
+                        out.ends.push((sp.branch.clone(), sp.last));
+                    }
+                    out.spans.push(sp);
+                }
             }
         }
+        Ok(out)
     }
-    // a span from before branches were recorded bounds every branch
-    Ok(move |b: &str| ends.iter().filter(|(x, _)| x.as_deref().is_none_or(|x| x == b)).map(|e| e.1).max().unwrap_or(0))
+
+    /// Whether event `seq` on `branch` is still open to claim a commit.
+    fn open(&self, seq: i64, worktree: &str, branch: &str) -> bool {
+        // a span from before branches were recorded bounds every branch
+        let end = self.ends.iter().filter(|(x, _)| x.as_deref().is_none_or(|x| x == branch)).map(|e| e.1).max().unwrap_or(0);
+        seq > end && !self.spans.iter().any(|s| s.covers(seq, worktree, branch))
+    }
 }

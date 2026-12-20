@@ -21,6 +21,7 @@ pub mod install;
 pub mod link;
 pub mod maintain;
 pub mod mcp;
+mod notes;
 pub mod redact;
 pub mod search;
 pub mod turns;
