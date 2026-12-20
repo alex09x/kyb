@@ -76,6 +76,53 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             await p.before_run(agent=None, session=None, context=ctx, state={})
         self.assertEqual(ctx.get_messages(), [])
 
+    async def test_scoped_lessons_precede_facts_and_global_lessons(self):
+        p = KYBContextProvider(workspace="alpha", max_chars=800)
+        response = self.response(p)
+        response["lessons"] = [
+            {"key": "global", "title": "global rule", "scope": "all"},
+            {"key": "local", "title": "workspace rule", "scope": p.scope_tag},
+        ]
+        p._request = AsyncMock(return_value=response)
+        ctx = SessionContext(input_messages=[])
+        await p.before_run(agent=None, session=None, context=ctx, state={})
+        text = ctx.get_messages()[0].text
+        self.assertLess(text.index('"key": "local"'), text.index('"key": "existing"'))
+        self.assertLess(text.index('"key": "existing"'), text.index('"key": "global"'))
+        self.assertNotIn("truncated", text)
+
+        p = KYBContextProvider(workspace="alpha", max_chars=400)
+        p._request = AsyncMock(return_value=response)
+        await p.before_run(agent=None, session=None, context=ctx, state={})
+        text = ctx.get_messages()[0].text
+        self.assertIn('"key": "local"', text)
+        self.assertNotIn('"key": "existing"', text)
+        self.assertLessEqual(len(text), 400)
+        self.assertTrue(text.endswith("(truncated; retrieve full entries from KYB)"))
+
+    async def test_overlong_entries_allow_later_shorter_rows(self):
+        p = KYBContextProvider(workspace="alpha", max_chars=800)
+        response = self.response(p)
+        response["lessons"] = [
+            {"key": "long-global", "title": "x" * 1000, "scope": "all"},
+            {"key": "global", "title": "global rule", "scope": "all"},
+            {"key": "long-local", "title": "x" * 1000, "scope": p.scope_tag},
+            {"key": "local", "title": "workspace rule", "scope": p.scope_tag},
+        ]
+        response["facts"].insert(0, {
+            "key": "long-fact", "title": "large fact", "snippet": "x" * 1000,
+            "tags": [p.scope_tag],
+        })
+        p._request = AsyncMock(return_value=response)
+        ctx = SessionContext(input_messages=[])
+        await p.before_run(agent=None, session=None, context=ctx, state={})
+        text = ctx.get_messages()[0].text
+        self.assertLessEqual(len(text), 800)
+        self.assertNotIn("long-", text)
+        self.assertLess(text.index('"key": "local"'), text.index('"key": "existing"'))
+        self.assertLess(text.index('"key": "existing"'), text.index('"key": "global"'))
+        self.assertTrue(text.endswith("(truncated; retrieve full entries from KYB)"))
+
     async def test_metadata_mismatch(self):
         p = KYBContextProvider(workspace="alpha")
         ctx = SessionContext(input_messages=[])

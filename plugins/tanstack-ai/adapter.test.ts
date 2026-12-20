@@ -51,6 +51,23 @@ describe('quoted credentials and malformed search hits', () => {
       .toEqual([{ text: 'synthetic-value prefers tea', source: rows[0].key }]);
   });
 
+  const tokens = [
+    ['ghp', 'a1'.repeat(18)].join('_'),
+    ['github', 'pat', 'a1_'.repeat(10)].join('_'),
+    ...['b', 'a', 'p', 'r', 's'].map((kind) => ['xox' + kind, 'a1-'.repeat(8)].join('-')),
+  ];
+  it.each(tokens)('rejects a generated service token on save and recall: %s', async (token) => {
+    const { adapter, rows, transport } = fixture();
+    const text = `synthetic service credential ${token}`;
+    expect(await adapter.save(scope, { user: text, assistant: '' }))
+      .toEqual([{ ok: false, error: 'Approved facts rejected by content policy' }]);
+    expect(transport).not.toHaveBeenCalled();
+    await adapter.save(scope, { user: 'synthetic neighbor prefers tea', assistant: '' });
+    rows.push({ ...rows[0], body: text });
+    expect((await adapter.recall(scope, 'synthetic')).fragments)
+      .toEqual([{ text: 'synthetic neighbor prefers tea', source: rows[0].key }]);
+  });
+
   it('ignores null and non-object hits while retaining valid neighbors', async () => {
     const { adapter, rows, transport } = fixture();
     await adapter.save(scope, { user: 'synthetic neighbor prefers tea', assistant: '' });
@@ -149,6 +166,17 @@ describe('KYB privacy boundary', () => {
     await expect(adapter.recall(missing, 'x')).rejects.toThrow('Invalid memory scope');
     expect(consent).not.toHaveBeenCalled();
     expect(transport).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('cancels an unread HTTP error body (cancel rejects: %s)', async (rejectCancel) => {
+    const cancel = vi.fn(() => {
+      if (rejectCancel) throw new Error('private cancellation diagnostics');
+    });
+    const pull = vi.fn();
+    const adapter = kybMemory({ url: 'http://localhost:9310', application: 'x', fetch: async () =>
+      new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), { status: 503 }) });
+    await expect(adapter.recall(scope, 'x')).rejects.toEqual(new Error('KYB request failed'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(pull).not.toHaveBeenCalled();
   });
   it('cancels an oversized stream before reading the entire response', async () => {
     const cancel = vi.fn();

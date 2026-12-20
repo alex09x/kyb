@@ -44,7 +44,7 @@ function scopeTag(application: string, scope: MemoryScope): string {
 
 function safeFact(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 8000 &&
-    !/-----BEGIN .*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{12,}|kyb_[a-zA-Z0-9_-]+|AKIA[A-Z0-9]{16})\b|\b(?:password|api[_ -]?key|access[_ -]?token|secret)["']?\s*[:=]\s*\S+|Bearer\s+\S+|https?:\/\/[^\s/]+:[^\s/]+@/i.test(value);
+    !/ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN .*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{12,}|kyb_[a-zA-Z0-9_-]+|AKIA[A-Z0-9]{16})\b|\b(?:password|api[_ -]?key|access[_ -]?token|secret)["']?\s*[:=]\s*\S+|Bearer\s+\S+|https?:\/\/[^\s/]+:[^\s/]+@/i.test(value);
 }
 
 type Hit = { key?: unknown; body?: unknown; tags?: unknown };
@@ -69,7 +69,10 @@ export function kybMemory(options: KybOptions): MemoryAdapter {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json',
           ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}) },
       });
-      if (!response.ok) throw new Error('HTTP failure');
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error('HTTP failure');
+      }
       if (!response.body) throw new Error('Missing response');
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];

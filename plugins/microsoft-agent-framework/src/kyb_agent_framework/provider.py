@@ -154,8 +154,11 @@ class KYBContextProvider(ContextProvider):
             if any(t.lower() in ("lesson", "retired", "withdrawn", "superseded") for t in raw_tags):
                 raise KYBError("KYB returned inconsistent fact tags")
         rows = []
-        for items, fields in ((facts, ("key", "title", "snippet")),
-                              (lessons, ("key", "title", "scope"))):
+        workspace_lessons = [lesson for lesson in lessons if lesson["scope"] == self._scope_tag]
+        global_lessons = [lesson for lesson in lessons if lesson["scope"] == "all"]
+        for items, fields in ((workspace_lessons, ("key", "title", "scope")),
+                              (facts, ("key", "title", "snippet")),
+                              (global_lessons, ("key", "title", "scope"))):
             for item in items:
                 if any(not isinstance(item.get(k), str) for k in fields):
                     raise KYBError("KYB returned invalid entry fields")
@@ -172,7 +175,7 @@ class KYBContextProvider(ContextProvider):
             line = json.dumps(row, ensure_ascii=False) + "\n"
             if len(text) + len(line) + len(note) > self._max_chars:
                 truncated = True
-                break
+                continue
             text += line
         if truncated:
             text += note
