@@ -208,24 +208,32 @@ struct Linked {
 
 /// Linked commits (commit events) whose subject is `subject`.
 fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<Linked> {
-    // stored the way `link::commit_event` stores it (masked, English only), and that form can
-    // be lossy: the commit a candidate names must carry the very same subject in git
+    // stored the way `link::commit_event` stores it: English only, and masked unless masking
+    // was off when it was written. That form can be lossy: the commit a candidate names must
+    // carry the very same subject in git
     let original = subject;
-    let mut stored = Value::from(subject);
-    if super::redact::enabled() {
-        super::redact::redact_value(&mut stored);
+    let mut forms = BTreeSet::new();
+    for mask in [false, true] {
+        let mut stored = Value::from(subject);
+        if mask {
+            super::redact::redact_value(&mut stored);
+        }
+        super::language::clean_value(&mut stored);
+        forms.insert(stored.as_str().unwrap_or_default().to_string());
     }
-    super::language::clean_value(&mut stored);
-    let subject = stored.as_str().unwrap_or_default();
     let Ok(mut st) = db.prepare("SELECT commit_sha, head, files FROM events WHERE type = 'commit' AND instr(text, ?1) > 0") else {
         return vec![];
     };
-    let rows: Vec<(String, String, String)> =
-        st.query_map([subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+    let mut rows: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for form in &forms {
+        if let Ok(r) = st.query_map([form], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+            rows.extend(r.filter_map(|x| x.ok()));
+        }
+    }
     rows.into_iter()
         .filter_map(|(sha, head, files)| {
             let ev: Value = serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).unwrap_or_default();
-            if ev["data"]["summary"].as_str() != Some(subject) {
+            if !ev["data"]["summary"].as_str().is_some_and(|s| forms.contains(s)) {
                 return None;
             }
             let theirs = repo.git(&["log", "-1", "--format=%s", &head]);

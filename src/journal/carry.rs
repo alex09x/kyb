@@ -126,8 +126,13 @@ fn normal(p: &str) -> std::path::PathBuf {
     for c in std::path::Path::new(p).components() {
         match c {
             Component::CurDir => {}
+            // a `..` above where the path started stays: `../foo` from `dir/sub` is not `foo`
             Component::ParentDir => {
-                out.pop();
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push("..");
+                }
             }
             other => out.push(other.as_os_str()),
         }
@@ -143,7 +148,9 @@ fn same_file(repo: &Repo, named: &str, rel: &str) -> bool {
         return p == std::path::Path::new(rel);
     }
     let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
-    p == normal(&repo.top.join(rel).to_string_lossy()) || p == top.join(rel)
+    // through a symlink too, the way capture resolved it
+    let real = std::fs::canonicalize(&p).ok();
+    p == normal(&repo.top.join(rel).to_string_lossy()) || p == top.join(rel) || real.is_some_and(|r| r == top.join(rel))
 }
 
 type Lines = HashMap<String, usize>;
@@ -217,6 +224,10 @@ fn piece_verdict(repo: &Repo, head: &str, p: &Piece, f: &str, diffs: &mut HashMa
     if let Some(w) = &p.whole {
         let wrote: Vec<&str> = w.lines().filter(|l| telling(l)).collect();
         if wrote.is_empty() {
+            // an empty file written on purpose can be checked; masked or bare-symbol content not
+            if w.lines().all(|l| l.trim().is_empty()) {
+                return Some(at_head.is_ok_and(|t| t.trim().is_empty()));
+            }
             return None;
         }
         let Ok(text) = at_head else { return Some(false) };
@@ -232,8 +243,11 @@ fn piece_verdict(repo: &Repo, head: &str, p: &Piece, f: &str, diffs: &mut HashMa
     if !added.is_empty() {
         return Some(within(&added, plus));
     }
+    // else the removals, with whatever visible added lines there are (a closing brace, `);`) added too:
+    // only masked or filtered additions are left out
     let removed: Vec<&String> = p.removed.iter().filter(|l| telling(l)).collect();
-    (!removed.is_empty()).then(|| within(&removed, minus))
+    let shown: Vec<&String> = p.added.iter().filter(|l| telling_or_blank(l) && !l.trim().is_empty()).collect();
+    (!removed.is_empty()).then(|| within(&removed, minus) && within(&shown, plus))
 }
 
 /// Whether commit `head` carries an edit made of `pieces`, judged only by the pieces about
@@ -276,5 +290,12 @@ mod tests {
         let p = pieces("*** Begin Patch\n*** Update File: c.c\n@@\n+++counter;\n---gone;\n*** Delete File: old.txt\n*** End Patch");
         assert_eq!((p[0].added.clone(), p[0].removed.clone()), (vec!["++counter;".to_string()], vec!["--gone;".to_string()]));
         assert!(p[1].deleted && p[1].file.as_deref() == Some("old.txt"));
+    }
+
+    #[test]
+    fn a_path_keeps_the_parent_steps_it_cannot_resolve() {
+        assert_eq!(normal("./src/../foo.rs"), std::path::PathBuf::from("foo.rs"));
+        assert_eq!(normal("../foo.rs"), std::path::PathBuf::from("../foo.rs"));
+        assert_eq!(normal("a/../../foo.rs"), std::path::PathBuf::from("../foo.rs"));
     }
 }
