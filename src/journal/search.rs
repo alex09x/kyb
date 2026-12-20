@@ -107,7 +107,7 @@ fn semantic(db: &Connection, q: &Query, query: &[f32], n: usize) -> Result<Vec<H
     // score every vector without reading event text; the text is read for the winners only
     let sql = format!(
         "SELECT c.event, c.start, e.at, v.vec FROM chunks c JOIN events e ON e.rowid = c.event JOIN vectors v ON v.chunk = c.id
-         WHERE 1 = 1{filters}"
+         WHERE length(v.vec) > 0{filters}"
     );
     let mut st = db.prepare(&sql)?;
     let mut scored: Vec<(f32, i64, i64, i64)> = st

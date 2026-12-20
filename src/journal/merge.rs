@@ -212,17 +212,19 @@ struct Linked {
 
 /// Linked commits (commit events) whose subject is `subject`.
 fn linked_with_subject(repo: &Repo, db: &Connection, subject: &str) -> Vec<Linked> {
-    // stored the way `link::commit_event` stores it: English only, and masked unless masking
-    // was off when it was written. That form can be lossy: the commit a candidate names must
-    // carry the very same subject in git
+    // stored the way `link::commit_event` stores it: masked unless masking was off when it was
+    // written, and before 0.10.3 also with words in another script replaced. Those forms can
+    // be lossy: the commit a candidate names must carry the very same subject in git
     let original = subject;
     let mut forms = BTreeSet::new();
-    for mask in [false, true] {
+    for (mask, english) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut stored = Value::from(subject);
         if mask {
             super::redact::redact_value(&mut stored);
         }
-        super::language::clean_value(&mut stored);
+        if english {
+            super::language::clean_value(&mut stored);
+        }
         forms.insert(stored.as_str().unwrap_or_default().to_string());
     }
     let Ok(mut st) = db.prepare("SELECT commit_sha, head, files FROM events WHERE type = 'commit' AND instr(text, ?1) > 0") else {

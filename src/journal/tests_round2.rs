@@ -100,19 +100,19 @@ fn a_dropped_multi_line_edit_is_not_matched_by_one_brace() {
 }
 
 #[test]
-fn text_in_another_script_is_never_stored() {
+fn text_in_another_script_is_stored_as_written_and_found_by_its_words() {
     let t = setup();
     // Greek stands for any script other than Latin
     prompt(&t.dir, "g", "διόρθωσε το σφάλμα τώρα");
     prompt(&t.dir, "g", "fix the parser, παρακαλώ");
-    let db = index::open(&t.repo).unwrap();
-    let texts: Vec<String> =
-        db.prepare("SELECT text FROM events").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
-    assert_eq!(texts.len(), 2);
-    assert!(texts.iter().all(|x| crate::model::non_english(x).is_none()), "{texts:?}");
     let ev: Vec<String> = t.repo.events(&Repo::ref_for("g")).into_iter().map(|(_, e)| e.to_string()).collect();
-    assert!(ev.iter().all(|x| crate::model::non_english(x).is_none()), "{ev:?}");
-    assert!(ev.iter().any(|x| x.contains("fix the parser")));
+    assert!(ev.iter().any(|x| x.contains("διόρθωσε το σφάλμα τώρα")), "{ev:?}");
+    assert!(ev.iter().any(|x| x.contains("fix the parser, παρακαλώ")), "{ev:?}");
+    let db = index::open(&t.repo).unwrap();
+    let hits = search::search(&db, "σφάλμα", 5, None).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].session, "g");
+    assert_eq!(search::search(&db, "parser παρακαλώ", 5, None).unwrap().len(), 1);
 }
 
 #[test]

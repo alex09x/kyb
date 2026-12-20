@@ -103,6 +103,21 @@ fn passages(dir: &Path, texts: Vec<String>, until: Instant) -> Result<(String, V
     Ok((stamp, v))
 }
 
+/// Vectors for chunk texts: the model's for their English, an empty one (never scored) for a
+/// chunk mostly in another script, which full-text search still finds. A batch with nothing
+/// to embed still asks the model once, for the stamp its vectors are written under.
+fn embed(dir: &Path, texts: &[String], until: Instant) -> Result<(String, Vec<Vec<u8>>)> {
+    let wanted: Vec<Option<String>> = texts.iter().map(|t| super::language::for_vectors(t)).collect();
+    let mut todo: Vec<String> = wanted.iter().flatten().cloned().collect();
+    if todo.is_empty() {
+        // its vector is dropped: every chunk of this batch gets an empty one
+        todo.push("text".into());
+    }
+    let (stamp, got) = passages(dir, todo, until)?;
+    let mut got = got.into_iter();
+    Ok((stamp, wanted.iter().map(|w| if w.is_some() { got.next().unwrap_or_default() } else { Vec::new() }).collect()))
+}
+
 // Preserve the index connection's regular busy timeout. Optional vector writes
 // must not sit behind a rebuild for the full ten seconds allowed to a hook.
 fn bounded<T>(db: &Connection, until: Instant, action: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -124,8 +139,8 @@ pub(super) fn on_insert(db: &Connection, commit: &str, text: &str) -> Result<()>
     let until = Instant::now() + HOOK_BUDGET;
     let mut before = current(db)?;
     for part in chunks(text).chunks(BATCH) {
-        let texts = part.iter().map(|&(a, b)| text[a..b].to_owned()).collect();
-        let (stamp, vectors) = passages(&dir, texts, until)?;
+        let texts: Vec<String> = part.iter().map(|&(a, b)| text[a..b].to_owned()).collect();
+        let (stamp, vectors) = embed(&dir, &texts, until)?;
         bounded(db, until, || {
             let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
             activate(&tx, before.as_deref(), &stamp)?;
@@ -157,6 +172,11 @@ pub(super) fn prepare(q: &str) -> Option<QueryVector> {
     let query = super::query::parse_query(q, 0);
     query.fts()?;
     let words = query.words.join(" ").replace('"', "");
+    // the model reads English: a query with words in another script is answered by full-text
+    // search alone (`language::has_foreign`), and one with no letter at all needs no vector
+    if super::language::has_foreign(&words) || !words.chars().any(char::is_alphabetic) {
+        return None;
+    }
     let dir = model_dir()?;
     let until = Instant::now() + SEARCH_BUDGET;
     let Response { stamp, answer } = request(&dir, Request::Query(words), until).ok()?;
@@ -207,7 +227,8 @@ pub(super) fn repair(db: &Connection, dir: &Path, stamp: Option<&str>, filter: &
     if pending.is_empty() {
         return Ok(false);
     }
-    let (got, vectors) = passages(dir, pending.iter().take(BATCH).map(|x| x.1.clone()).collect(), until)?;
+    let texts: Vec<String> = pending.iter().take(BATCH).map(|x| x.1.clone()).collect();
+    let (got, vectors) = embed(dir, &texts, until)?;
     ensure!(stamp.is_none_or(|s| got == s), "model changed during repair");
     bounded(db, until, || {
         let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;

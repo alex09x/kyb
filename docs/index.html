@@ -491,7 +491,7 @@
       </div>
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
         <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Local, masked, English</h3>
-        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">Secrets are masked and text in another script is replaced before anything reaches git. On Apple Silicon the archive bundles the BGE model, served by one local process that exits when idle; without it, text search still works.</p>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">Secrets are masked before anything reaches git. Text in any language is kept as written and found by its words where words are separated by spaces (in Chinese or Japanese only by how a run of text begins); the vectors cover English only. On Apple Silicon the archive bundles the BGE model, served by one local process that exits when idle; without it, text search still works.</p>
       </div>
     </div>
   </section>

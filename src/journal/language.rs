@@ -8,11 +8,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! The journal stores English only. Before an event is written, a word in a script other
-//! than Latin (the rule KYB entries are written under) becomes a marker, and a text that is
-//! mostly in another script becomes one marker as a whole. The event itself is kept, so a
-//! turn keeps its shape: a request in another language is still a request, its text is not
-//! stored.
+//! Text in other languages. The journal stores every event's text as it was written, in
+//! any script, and full-text search finds it. The embedding model reads English only, so a
+//! chunk mostly in another script gets no vector, and one with a few such words is embedded
+//! without them (`for_vectors`). Journals written before 0.10.3 replaced such text with the
+//! markers below at write time; those events keep the markers.
 
 use serde_json::Value;
 
@@ -59,7 +59,30 @@ pub fn clean(text: &str) -> (String, bool) {
     (out, true)
 }
 
-/// Clean every string in a JSON value (object keys too); returns how many changed.
+/// What the English embedding model is given for a chunk: nothing when most of its letters
+/// are in another script (full-text search still finds it), else the chunk without the words
+/// in another script.
+pub fn for_vectors(text: &str) -> Option<String> {
+    let (out, changed) = clean(text);
+    if !changed {
+        return Some(out);
+    }
+    if out == TEXT {
+        return None;
+    }
+    // letters in another script become spaces: `deploy,σφάλμα` keeps `deploy`
+    Some(text.chars().map(|c| if foreign(c) { ' ' } else { c }).collect())
+}
+
+/// Whether `text` has a letter in another script. A search query with one is answered by
+/// full-text search alone: a vector of its English part would rank events without the other
+/// words above the one that has them.
+pub fn has_foreign(text: &str) -> bool {
+    text.chars().any(foreign)
+}
+
+/// Clean every string in a JSON value (object keys too); returns how many changed. Only
+/// for matching what journals before 0.10.3 stored; new events keep their text.
 pub fn clean_value(v: &mut Value) -> usize {
     match v {
         Value::String(s) => {
@@ -120,6 +143,17 @@ mod tests {
         assert!(clean_value(&mut v) >= 3);
         assert!(!v.to_string().chars().any(foreign), "{v}");
         assert_eq!(v["input"]["content"], "value = 1  # [non-English]\nother = 2\n");
+    }
+
+    #[test]
+    fn the_embedding_model_gets_english_only() {
+        assert_eq!(for_vectors("plain English text").as_deref(), Some("plain English text"));
+        // the Greek words below are test data standing for any other script
+        assert_eq!(for_vectors("καλημέρα κόσμε σήμερα"), None);
+        let mixed = for_vectors("fix the bug in deploy.sh παρακαλώ now,σήμερα").unwrap();
+        assert_eq!(mixed.split_whitespace().collect::<Vec<_>>(), ["fix", "the", "bug", "in", "deploy.sh", "now,"]);
+        assert_eq!(for_vectors("deploy διόρθωση σφάλματος"), None);
+        assert!(has_foreign("deploy σφάλμα") && !has_foreign("deploy fix ?"));
     }
 
     #[test]

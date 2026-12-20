@@ -15,7 +15,7 @@
 //! then clipped: clipping first could cut a secret's end marker and leave its body behind.
 
 use super::git::Repo;
-use super::{index, language, redact};
+use super::{index, redact};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -268,9 +268,6 @@ fn write(
         masked += redact::redact_value(&mut data);
         masked += redact::redact_value(&mut meta);
     }
-    // English only, always: a word in another script never reaches git or the index
-    language::clean_value(&mut data);
-    language::clean_value(&mut meta);
     if kind == "tool" || kind == "edit" {
         // an edit's input is the code it wrote: kept like an output, so `why` can find a line
         // by its text after a squash or rebase
