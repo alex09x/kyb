@@ -11,33 +11,35 @@
 //! What gets embedded for an entry.
 //!
 //! The model reads at most 512 tokens, so one vector covers only the head of a long
-//! entry, and a question about anything further down has words alone to go by. The body
-//! is therefore cut into overlapping pieces, each under the title, and an entry is as
+//! entry, and a question about anything further down has words alone to go by. The rest
+//! of the body is therefore cut into pieces, each under the title, and an entry is as
 //! close to a question as its closest piece.
 
 use crate::model::Entry;
 
 /// Characters of body in the head, the first piece.
 const HEAD: usize = 1200;
-/// Characters of body in every later piece. A piece averages what it says, so a shorter one
-/// is a sharper match: on handbooks of unrelated notes, pieces of 900 put the right entry in
-/// the first five for 27 of 37 questions and pieces of 1200 for 19. Pieces of 300 to 600
-/// found 26 to 30, at up to three times the vectors.
+/// The most characters of body in a later piece.
 const PIECE: usize = 900;
-/// Repeated from the piece before, so a sentence on the border is whole in one of them.
+/// A later piece ends at the first blank line once it holds this much. A vector averages
+/// what its text says, so a paragraph beside unrelated ones is lost in them: of 45 questions
+/// to handbooks of unrelated notes, cutting here found 41 in the first five and cutting
+/// blindly every 900 characters 28, for a third more vectors on a base of real notes.
+const PARAGRAPH: usize = 200;
+/// Repeated from the piece before where a long run of text is cut in the middle.
 const OVERLAP: usize = 100;
-/// Pieces per entry, about 19,000 characters. The rest is still found by its words.
-const MAX_PIECES: usize = 24;
 
 /// The texts to embed, never empty. The first is the head: the headline and the start of
 /// the body, where an entry states what it is about. Incidents also carry their service
 /// and hosts there, the words people will ask by.
 pub fn of(e: &Entry) -> Vec<String> {
-    let body: Vec<char> = e.body.chars().collect();
-    let text = |from: usize, len: usize| -> String {
-        body[from..body.len().min(from + len)].iter().collect()
+    let at = |chars: usize| {
+        e.body
+            .char_indices()
+            .nth(chars)
+            .map_or(e.body.len(), |(i, _)| i)
     };
-    let head = text(0, HEAD);
+    let head = &e.body[..at(HEAD)];
     let mut out = vec![if e.is_incident() {
         format!(
             "{}. Incident on {} ({}). {}",
@@ -49,12 +51,42 @@ pub fn of(e: &Entry) -> Vec<String> {
     } else {
         format!("{}. {}", e.title, head)
     }];
-    let mut end = HEAD;
-    while end < body.len() && out.len() < MAX_PIECES {
-        out.push(format!("{}. {}", e.title, text(end - OVERLAP, PIECE)));
-        end += PIECE - OVERLAP;
+    if head.len() < e.body.len() {
+        // the line the head breaks off in is repeated whole, unless it is a very long one
+        let line = head
+            .rfind('\n')
+            .map(|i| i + 1)
+            .filter(|&i| i > at(HEAD / 2));
+        let rest = &e.body[line.unwrap_or_else(|| at(HEAD - OVERLAP))..];
+        out.extend(pieces(rest).iter().map(|p| format!("{}. {p}", e.title)));
     }
     out
+}
+
+fn pieces(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur: Vec<char> = vec![];
+    for line in text.split_inclusive('\n') {
+        let line: Vec<char> = line.chars().collect();
+        if !cur.is_empty() && cur.len() + line.len() > PIECE {
+            out.push(std::mem::take(&mut cur));
+        }
+        let blank = line.iter().all(|c| c.is_whitespace());
+        cur.extend(line);
+        while cur.len() > PIECE {
+            let rest = cur.split_off(PIECE - OVERLAP);
+            cur.extend(&rest[..OVERLAP]);
+            out.push(std::mem::replace(&mut cur, rest));
+        }
+        if blank && cur.len() >= PARAGRAPH {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    out.push(cur);
+    out.iter()
+        .map(|p| p.iter().collect::<String>())
+        .filter(|p| !p.trim().is_empty())
+        .collect()
 }
 
 #[cfg(test)]
@@ -76,24 +108,42 @@ mod tests {
         assert_eq!(of(&entry("x".repeat(HEAD))).len(), 1);
     }
 
-    /// Every character is in some piece, borders are repeated, and a multi-byte character
-    /// on a border does not panic.
+    /// Every word is whole in some piece whatever the text looks like, no piece is too
+    /// long for the model, and a multi-byte character on a border does not panic.
     #[test]
-    fn a_long_entry_is_covered_by_overlapping_pieces() {
-        let body: String = (0..900).map(|i| format!("é{i:04} ")).collect();
-        let pieces = of(&entry(body.clone()));
-        let mut covered = String::new();
-        for (i, p) in pieces.iter().enumerate() {
-            let part = p.strip_prefix("Title. ").unwrap();
-            assert!(part.chars().count() <= if i == 0 { HEAD } else { PIECE });
-            let skip = if i == 0 { 0 } else { OVERLAP };
-            covered.extend(part.chars().skip(skip));
+    fn a_long_entry_is_covered() {
+        for (every, gap) in [(usize::MAX, ""), (7, "\n"), (40, "\n\n"), (300, "\n")] {
+            let mut body = String::new();
+            for i in 1..3000 {
+                body.push_str(&format!("é{i:04} "));
+                if i % every == 0 {
+                    body.push_str(gap);
+                }
+            }
+            let pieces = of(&entry(body.clone()));
+            for (i, p) in pieces.iter().enumerate() {
+                let part = p.strip_prefix("Title. ").unwrap();
+                assert!(part.chars().count() <= if i == 0 { HEAD } else { PIECE });
+            }
+            for word in body.split_whitespace() {
+                assert!(
+                    pieces.iter().any(|p| p.contains(word)),
+                    "{word} is lost, every {every}"
+                );
+            }
         }
-        assert_eq!(covered, body);
     }
 
+    /// The last note of a diary gets a vector of its own, not one shared with its neighbours.
     #[test]
-    fn a_huge_entry_stops_at_the_cap() {
-        assert_eq!(of(&entry("word ".repeat(100_000))).len(), MAX_PIECES);
+    fn a_paragraph_is_a_piece_of_its_own() {
+        let note = |i: usize| format!("Note {i}. {}\n\n", "Some sentence of it. ".repeat(12));
+        let body: String = (0..20).map(note).collect();
+        let pieces = of(&entry(body));
+        assert_eq!(
+            pieces.last().unwrap().trim(),
+            format!("Title. {}", note(19)).trim()
+        );
+        assert!(pieces[2..].iter().all(|p| p.matches("Note ").count() == 1));
     }
 }

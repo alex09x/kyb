@@ -104,8 +104,8 @@ The [shared server setup](#quick-start) is optional. You can use both modes in t
 
 Agents use the `kyb` CLI over HTTP. The Rust/axum server stores Markdown and history in Git,
 then builds search state from that history. Tantivy provides BM25 search; an optional
-bge-base-en-v1.5 ONNX model supplies in-memory vectors, one for the start of an entry and one for every
-800 characters after it, up to about 19,000. Reciprocal rank fusion combines
+bge-base-en-v1.5 ONNX model supplies in-memory vectors, one for the start of an entry and one for
+each paragraph after it. Reciprocal rank fusion combines
 lexical and semantic candidates. All search modules run inside the server. Without a model,
 lexical search still works.
 
@@ -696,8 +696,8 @@ disk the service degrades to lexical-only by design.
 ### Long entries
 
 The model reads 512 tokens at a time, so an entry gets one vector for its first 1200 characters and
-one for every 800 after them, up to 24. An entry ranks by its closest piece and appears once.
-Words are searched over the whole text.
+one for each paragraph after them, where short ones share a vector and long ones are cut at 900. An
+entry ranks by its closest piece and appears once.
 
 Measured 2026-12-21 on 150 long entries (whole chat sessions from the public LongMemEval-S set, half
 of them over 13,000 characters) with 70 questions, each cell top-1 / recall@5:
@@ -706,10 +706,11 @@ of them over 13,000 characters) with 70 questions, each cell top-1 / recall@5:
 |---|:---:|:---:|
 | lexical only | 55 / 67 | 20 / 26 |
 | fused, one vector per entry (0.10.6 and before) | 43 / 58 | 8 / 16 |
-| fused, a vector per piece | 58 / 67 | 21 / 25 |
+| fused, a vector per piece | 56 / 67 | 20 / 25 |
 
 A server that finds new or changed text at the start computes the missing vectors in the background,
-about 35 ms per piece on a desktop CPU, and answers meanwhile with those it has.
+20 to 35 ms per piece on a desktop CPU, and answers meanwhile with those it has. A write replies
+within about half a second; the vectors of a very long entry follow in the background.
 
 ### Questions in other languages
 

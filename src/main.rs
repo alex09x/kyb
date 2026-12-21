@@ -563,6 +563,9 @@ fn check_base(st: &AppState, key: &str, base: &str) -> Result<(), Reply> {
     )
 }
 
+/// How long the reply to a write waits for the vectors of the new text.
+const VECTORS_IN_REPLY: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// What a route hands to [`locked_write`]: the entry to commit plus the extra
 /// response fields it wants, or the reply that refuses the write outright.
 type Built = Result<(model::Entry, Value), Reply>;
@@ -604,15 +607,17 @@ async fn locked_write(st: &Arc<AppState>, build: impl FnOnce(&AppState) -> Built
     };
     drop(w);
     if let Some((ticket, entry)) = pending {
-        // a task of its own: a client that hangs up must not leave the entry without vectors
+        // A task of its own, so a client that hangs up does not leave the entry without
+        // vectors. The reply waits for a usual entry, which a search can then find at once,
+        // but not for the hundreds of pieces of a huge one.
         let st = st.clone();
-        let _ = tokio::spawn(async move {
+        let vectors = tokio::spawn(async move {
             let Some(sem) = st.semantic.as_ref() else { return };
             if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
                 eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
             }
-        })
-        .await;
+        });
+        let _ = tokio::time::timeout(VECTORS_IN_REPLY, vectors).await;
     }
     reply
 }

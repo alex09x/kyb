@@ -61,7 +61,7 @@ async fn search_eval_finds_what_a_long_entry_says_far_down() {
     println!("far down in a long entry, first {TOP} of {HANDBOOKS}: {by_pieces} of {asked}, by the head alone {by_heads}");
     assert!(asked >= 10, "only {asked} questions reach past the head");
     assert!(
-        by_pieces >= 19 && by_pieces >= by_heads + 4,
+        by_pieces >= 30 && by_pieces >= by_heads + 15,
         "{by_pieces} and {by_heads} of {asked}"
     );
 }

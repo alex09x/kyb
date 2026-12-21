@@ -20,7 +20,7 @@
 //! Entirely optional: with no model on disk the service runs lexical-only.
 
 use anyhow::{anyhow, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -406,6 +406,16 @@ impl VectorCache {
         }
     }
 
+    /// Drops the vectors of texts that are gone once they outnumber the live ones: every
+    /// edit of a long entry leaves some behind.
+    fn keep(&mut self, live: &HashSet<[u8; 20]>) {
+        if self.map.len() > 2 * live.len() {
+            self.map.retain(|hash, _| live.contains(hash));
+            self.appendable = false;
+            self.flush();
+        }
+    }
+
     fn records<'a>(&self, hashes: impl Iterator<Item = &'a [u8; 20]>) -> Vec<u8> {
         let mut out = vec![];
         for hash in hashes {
@@ -421,7 +431,7 @@ impl VectorCache {
     /// every other case. With several vectors per entry the file is tens of megabytes,
     /// too much to rewrite on each write to the base.
     pub fn flush(&mut self) {
-        if self.unsaved.is_empty() {
+        if self.map.is_empty() || (self.unsaved.is_empty() && self.appendable) {
             return;
         }
         let written = if self.appendable {
@@ -561,7 +571,8 @@ impl Semantic {
     /// entry with only some of its pieces cached serves those until the rest is computed.
     pub async fn begin_rebuild(&self, docs: Vec<(String, Vec<String>)>) -> RebuildJob {
         let keys = docs.iter().map(|(key, _)| key.clone());
-        let cache = self.cache.lock().await;
+        let live = docs.iter().flat_map(|(_, pieces)| pieces).map(|p| text_hash(p)).collect();
+        let mut cache = self.cache.lock().await;
         let mut state = self.vectors.write().await;
         let tickets = state.reset(keys);
         state.rebuilds += 1;
@@ -578,6 +589,8 @@ impl Semantic {
                 job.missing.push((ticket, pieces));
             }
         }
+        drop(state);
+        cache.keep(&live);
         self.pending.store(job.missing.len(), Ordering::Relaxed);
         job
     }
@@ -1002,6 +1015,24 @@ mod tests {
         // nothing there at all
         std::fs::remove_file(&path).unwrap();
         assert_eq!(VectorCache::open(path.clone(), "m".into()).get(&a), None);
+    }
+
+    #[test]
+    fn vectors_of_gone_texts_are_dropped_once_they_outnumber_the_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vectors.cache");
+        let mut cache = VectorCache::open(path.clone(), "m".into());
+        let hashes: Vec<[u8; 20]> = (0..5).map(|i| text_hash(&i.to_string())).collect();
+        for h in &hashes {
+            cache.insert(*h, vec![0.5; 4]);
+        }
+        cache.flush();
+        cache.keep(&hashes[..3].iter().copied().collect());
+        assert_eq!(VectorCache::open(path.clone(), "m".into()).map.len(), 5, "a few old ones may stay");
+        cache.keep(&hashes[..2].iter().copied().collect());
+        let reopened = VectorCache::open(path, "m".into());
+        assert_eq!(reopened.map.len(), 2);
+        assert!(hashes[..2].iter().all(|h| reopened.get(h).is_some()));
     }
 
     /// The cache is keyed by the text, not by the entry: two entries that say
