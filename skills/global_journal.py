@@ -200,8 +200,8 @@ def stable_binary(exe):
     """Keep hook commands, trust hashes and MCP registrations stable across upgrades."""
     link = HOME / ".local/libexec/kyb-agents/kyb-server"
     if not exe:
-        if not link.parent.is_symlink() and link.is_symlink():
-            link.unlink()
+        if link.is_symlink():
+            raise RuntimeError("The installed journal is unavailable. Restore the host binary and rerun setup.")
         return ""
     target = Path(exe).absolute()
     if link.parent.is_symlink() or (link.exists() and not link.is_symlink()):

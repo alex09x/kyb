@@ -78,6 +78,25 @@ pub(super) fn gemini<'a>(event: &'a str, p: &mut Value) -> Option<&'a str> {
     }
 }
 
+const IDS: &[&str] = &[
+    "event_id",
+    "tool_use_id",
+    "turn_id",
+    "request_id",
+    "timestamp",
+    "turnId",
+    "eventId",
+    "generation_id",
+];
+
+pub(super) fn copy_identity(raw: &Value, normalized: &mut Value) {
+    for &field in IDS {
+        if !raw[field].is_null() && normalized[field].is_null() {
+            normalized[field] = raw[field].clone();
+        }
+    }
+}
+
 /// Pair deliveries from different hook scopes only after one has actually written.
 /// A disabled, stale or untrusted project hook must never suppress the global one.
 /// The receipts contain no payloads and are bounded per checkout.
@@ -94,19 +113,13 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
         write()?;
         return Ok(());
     }
-    // Older generated extensions cannot participate in dispatch pairing.
-    // Defer only to an intact template pointing to this exact installation.
-    if global && matches!(family, "pi" | "opencode") && legacy_extension(file.as_deref(), family) {
-        return Ok(());
-    }
+    // Legacy extensions cannot prove delivery. Prefer a duplicate over losing a turn.
     let dir = repo.common.join("kyb");
-    let occurrence = ["event_id", "tool_use_id", "turn_id", "request_id", "timestamp", "turnId", "eventId"]
-        .into_iter()
-        .find_map(|k| {
-            payload
-                .get(k)
-                .filter(|v| v.is_number() || v.as_str().is_some_and(|s| !s.is_empty()))
-        });
+    let occurrence = IDS.iter().copied().find_map(|k| {
+        payload
+            .get(k)
+            .filter(|v| v.is_number() || v.as_str().is_some_and(|s| !s.is_empty()))
+    });
     // Identical prompts alone are not an event identity. Preserve both if the
     // client sends no occurrence ID and there is no reliable transcript offset.
     let offset = payload["transcript_path"]
@@ -173,28 +186,4 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
     file.set_len(0)?;
     file.write_all(&serde_json::to_vec(&receipts)?)?;
     Ok(())
-}
-
-fn legacy_extension(path: Option<&Path>, family: &str) -> bool {
-    let Some(path) = path.filter(|p| !p.is_symlink()) else {
-        return false;
-    };
-    let Ok(source) = std::fs::read_to_string(path) else { return false };
-    let Some((header, body)) = source.split_once('\n') else {
-        return false;
-    };
-    if body.contains("dispatchID(")
-        || !body.contains(&format!("[\"journal\", \"hook\", \"{family}\""))
-        || header != format!("// kyb-journal generated sha256={:x}", Sha256::digest(body.as_bytes()))
-    {
-        return false;
-    }
-    let exe = body.lines().find_map(|s| s.strip_prefix("const executable = ")?.strip_suffix(';'));
-    let Some(value) = exe.and_then(|s| serde_json::from_str::<String>(s).ok()) else {
-        return false;
-    };
-    let Ok(current) = std::env::current_exe().and_then(|p| p.canonicalize()) else {
-        return false;
-    };
-    Path::new(&value).is_absolute() && Path::new(&value).canonicalize().is_ok_and(|p| p == current)
 }

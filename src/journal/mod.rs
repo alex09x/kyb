@@ -136,10 +136,12 @@ fn hook(rest: &[String], global: bool) {
             let Some(name) = global::gemini(event, &mut payload) else { return Ok(()) };
             (agent, name, payload)
         } else if matches!(agent, "antigravity" | "agy") {
-            let Some((name, normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
+            let Some((name, mut normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
+            global::copy_identity(&payload, &mut normalized);
             ("antigravity", name, normalized)
         } else if matches!(agent, "cursor" | "copilot") {
-            let Some((name, normalized)) = editor_hooks::normalize(agent, event, &payload) else { return Ok(()) };
+            let Some((name, mut normalized)) = editor_hooks::normalize(agent, event, &payload) else { return Ok(()) };
+            global::copy_identity(&payload, &mut normalized);
             (agent, name, normalized)
         } else {
             (agent, event, payload)
@@ -152,7 +154,7 @@ fn hook(rest: &[String], global: bool) {
         }
         // A cancelled turn or missing transcript still ends a turn for GC.
         if event != "Stop"
-            || !matches!(agent, "pi" | "antigravity" | "opencode" | "cursor" | "copilot")
+            || !matches!(agent, "pi" | "omp" | "antigravity" | "opencode" | "cursor" | "copilot")
             || payload["last_assistant_message"].is_string()
         {
             global::record(agent, event, &payload, global)?;
