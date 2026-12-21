@@ -65,3 +65,25 @@ async fn search_eval_finds_what_a_long_entry_says_far_down() {
         "{by_pieces} and {by_heads} of {asked}"
     );
 }
+
+/// Two rebuilds at once, as when /reindex is called during the start: the older one stops,
+/// and neither its vectors nor its progress show through the newer one's.
+#[tokio::test]
+async fn search_eval_an_overtaken_rebuild_stops() {
+    let Some(model) = model_in("KYB_MODEL", "model") else {
+        return;
+    };
+    let (st, _dirs) = serve(&model, vec![]).await;
+    let sem = st.semantic.as_ref().unwrap();
+    let docs = |text: &str| {
+        (0..3)
+            .map(|i| (format!("k{i}"), vec![format!("{text} {i}")]))
+            .collect::<Vec<_>>()
+    };
+    let old = sem.begin_rebuild(docs("old text")).await;
+    let new = sem.begin_rebuild(docs("new text")).await;
+    assert_eq!(sem.finish_rebuild(old).await.unwrap(), 0);
+    assert_eq!(sem.pending(), 3, "the newer rebuild has not started yet");
+    assert_eq!(sem.finish_rebuild(new).await.unwrap(), 3);
+    assert_eq!(sem.pending(), 0);
+}

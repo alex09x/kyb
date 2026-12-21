@@ -482,6 +482,8 @@ pub struct UpdateTicket {
 }
 
 pub struct RebuildJob {
+    /// Which rebuild this is; a newer one covers every entry, so an older one stops.
+    number: u64,
     /// Entries whose vectors all came from the cache.
     ready: usize,
     missing: Vec<(UpdateTicket, Vec<String>)>,
@@ -490,6 +492,7 @@ pub struct RebuildJob {
 #[derive(Default)]
 struct VectorState {
     next_generation: u64,
+    rebuilds: u64,
     expected: HashMap<String, u64>,
     /// Per key one vector for each piece of the entry (src/passages.rs), the head first.
     vectors: Vec<(String, Vec<Vec<f32>>)>,
@@ -561,7 +564,8 @@ impl Semantic {
         let cache = self.cache.lock().await;
         let mut state = self.vectors.write().await;
         let tickets = state.reset(keys);
-        let mut job = RebuildJob { ready: 0, missing: vec![] };
+        state.rebuilds += 1;
+        let mut job = RebuildJob { number: state.rebuilds, ready: 0, missing: vec![] };
         for (ticket, (_, pieces)) in tickets.into_iter().zip(docs) {
             let cached: Vec<Vec<f32>> = pieces.iter().map_while(|p| cache.get(&text_hash(p))).collect();
             let complete = cached.len() == pieces.len();
@@ -591,14 +595,20 @@ impl Semantic {
                     return Err(e);
                 }
             };
-            done += self.vectors.write().await.install(ticket, vectors) as usize;
-            self.pending.store(job.missing.len() - i - 1, Ordering::Relaxed);
+            {
+                let mut state = self.vectors.write().await;
+                if state.rebuilds != job.number {
+                    break;
+                }
+                done += state.install(ticket, vectors) as usize;
+                self.pending.store(job.missing.len() - i - 1, Ordering::Relaxed);
+            }
             if i % 64 == 63 {
                 self.cache.lock().await.flush();
             }
         }
         self.cache.lock().await.flush();
-        eprintln!("kyb: embeddings: {} entries from cache, {} computed", job.ready, job.missing.len());
+        eprintln!("kyb: embeddings: {} entries from cache, {} computed", job.ready, done - job.ready);
         Ok(done)
     }
 
@@ -626,6 +636,8 @@ impl Semantic {
                 None => {
                     let v = self.embed_passage(piece).await?;
                     self.cache.lock().await.insert(hash, v.clone());
+                    // inference holds its thread; with one core the server answers in between
+                    tokio::task::yield_now().await;
                     v
                 }
             });
