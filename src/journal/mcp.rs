@@ -210,6 +210,7 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
     let mut server = Server { repo };
     let mut roots = false;
     let mut pending = None;
+    let mut waiting = Vec::<Value>::new();
     let mut serial = 0_u64;
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -229,14 +230,29 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
                 }
                 if roots && matches!(method, "notifications/initialized" | "notifications/roots/list_changed") {
                     server.repo = None;
+                    // A queued call belongs to the previous workspace, never the new one.
+                    for request in waiting.drain(..) {
+                        if let Some(reply) = server.answer(&request) {
+                            writeln!(out, "{reply}")?;
+                        }
+                    }
                     serial += 1;
                     let id = format!("kyb-roots-{serial}");
                     pending = Some(id.clone());
                     Some(json!({"jsonrpc":"2.0","id":id,"method":"roots/list"}))
+                } else if method == "tools/call" && pending.is_some() && waiting.len() < 32 {
+                    waiting.push(msg);
+                    None
                 } else if method.is_empty() {
                     if pending.is_some() && msg["id"].as_str() == pending.as_deref() {
                         server.repo = checkout(&msg);
                         pending = None;
+                        for request in waiting.drain(..) {
+                            if let Some(reply) = server.answer(&request) {
+                                writeln!(out, "{reply}")?;
+                            }
+                        }
+                        out.flush()?;
                     }
                     None
                 } else {

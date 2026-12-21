@@ -57,8 +57,8 @@ def add_servers(data, agent, entries, owned):
 
 def codex_servers(entries, owned):
     if not shutil.which("codex"):
-        print("kyb: codex unavailable, rerun setup after installing Codex")
-        return
+        print("kyb: Codex CLI unavailable. Hooks installed only with a local binary. Rerun setup for trust and MCP.")
+        return False
 
     def run(*args):
         return subprocess.run(["codex", "mcp", *args], cwd=HOME, check=True, capture_output=True, timeout=25).stdout
@@ -83,3 +83,4 @@ def codex_servers(entries, owned):
         else:
             run("add", key, "--url", data["url"])
         owned[key] = fingerprint(settings(current()[key]))
+    return True

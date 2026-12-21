@@ -115,15 +115,20 @@ def check(tmp):
     # Simulate a repository with a prior project hook. The global command must defer to it.
     local = root / ".codex/hooks.json"
     local.parent.mkdir()
+    custom = root / "custom"
+    custom.symlink_to(EXE)
     local.write_text(json.dumps({"hooks": {
-        "UserPromptSubmit": [{"hooks": [{"command": "'/bin/custom' journal hook codex UserPromptSubmit"}]}],
-        "PostToolUse": [{"matcher": "^Edit$", "hooks": [{"command": "'/bin/custom' journal hook codex PostToolUse"}]}],
+        "UserPromptSubmit": [{"hooks": [{"command": f"'{custom}' journal hook codex UserPromptSubmit"}]}],
+        "PostToolUse": [{"matcher": "^Edit$", "hooks": [{"command": f"'{custom}' journal hook codex PostToolUse"}]}],
     }}))
     data = json.dumps(dict(cwd=str(root), session_id="overlap", prompt="duplicatequartz"))
     run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
     assert not rpc(env, root, "journal_search", {"q": "duplicatequartz"})
     run(env, root, EXE, "journal", "hook", "codex", "UserPromptSubmit", data=data)
     assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 1
+    custom.unlink()
+    run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
+    assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 2
     read = json.dumps(dict(cwd=str(root), session_id="overlap", tool_name="Read", tool_response="filteredprism"))
     run(env, root, EXE, "journal", "global-hook", "codex", "PostToolUse", data=read)
     assert rpc(env, root, "journal_search", {"q": "filteredprism"})
@@ -154,7 +159,7 @@ def check(tmp):
     messages = [
         {"id": 1, "method": "initialize", "params": {"capabilities": {"roots": {"listChanged": True}}}},
         {"method": "notifications/initialized"},
-        {"id": "kyb-roots-1", "result": {"roots": [{"uri": root.as_uri()}]}}, query,
+        query, {"id": "kyb-roots-1", "result": {"roots": [{"uri": root.as_uri()}]}},
         {"method": "notifications/roots/list_changed"},
         {"id": "kyb-roots-2", "result": {"roots": [{"uri": root.as_uri()}, {"uri": home.as_uri()}]}},
         {**query, "id": 3},

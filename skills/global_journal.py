@@ -183,7 +183,8 @@ def setup(agent, directory, config, servers, exe, url):
         before = read(state)
         owned = json.loads(before or b"{}")
         if agent == "codex":
-            codex_servers(entries, owned)
+            if not codex_servers(entries, owned):
+                return
         else:
             if agent == "claude":
                 servers = directory / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"

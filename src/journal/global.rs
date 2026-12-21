@@ -126,7 +126,16 @@ pub(super) fn should_record(agent: &str, event: &str, payload: &Value) -> bool {
                 }
                 o.get("command")
                     .and_then(Value::as_str)
-                    .is_some_and(|cmd| cmd.starts_with('\'') && cmd.ends_with(suffix))
+                    .and_then(|cmd| cmd.strip_prefix('\'')?.strip_suffix(suffix))
+                    .is_some_and(|exe| {
+                        let path = std::path::PathBuf::from(exe.replace(r"'\''", "'"));
+                        path.is_absolute()
+                            && path.canonicalize().ok().is_some_and(|canonical| {
+                                std::env::current_exe()
+                                    .and_then(|p| p.canonicalize())
+                                    .is_ok_and(|current| canonical == current)
+                            })
+                    })
                     || o.get("hooks").is_some_and(|h| contains(h, suffix, tool))
             }
             Value::Array(a) => a.iter().any(|h| contains(h, suffix, tool)),
