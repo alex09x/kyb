@@ -110,9 +110,9 @@ jobs:
       - *setup-mitts
       - *mitts-fallback
       - run: mitts --version
-      - name: Cache the embedding model
+      - name: Restore the embedding model
         id: model-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: model
           key: bge-base-en-v1.5-int8-Xenova-bge-base-en-v1.5-4d6cd88
@@ -124,6 +124,13 @@ jobs:
       # below the floors in src/search_eval.rs
       - name: Search quality on the committed evaluation
         run: mitts test --locked search_eval --nocapture
+      - name: Save the verified embedding model on main
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: model
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
 
   # The installer from this checkout, run for real on clean runners:
   #   Linux amd64 and arm64 -> Docker; macOS -> Homebrew; macOS forced native -> the
@@ -206,7 +213,6 @@ jobs:
       - run: mitts --version
       - name: Build macOS binary
         run: mitts build --release --locked
-      - *save-mitts
       - name: Test local journal hooks against the bundled model
         run: |
           bash scripts/journal-model.sh target/journal-model --fetch
@@ -254,6 +260,7 @@ jobs:
         run: KYB_TEST_SERVER=./target/release/kyb-server bash scripts/test-context-push.sh
       - name: Exercise CLI exit codes
         run: KYB_SERVER=./target/release/kyb-server bash scripts/test-cli-exit-codes.sh
+      - *save-mitts
 
   # Tag builds only. Branch and PR runs are untouched by this job.
   #
