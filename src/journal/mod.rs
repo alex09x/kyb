@@ -21,6 +21,7 @@ mod codex_trust;
 pub mod commands;
 #[cfg(unix)]
 mod daemon;
+mod derived;
 mod editor_hooks;
 mod fast;
 pub mod git;
@@ -64,6 +65,8 @@ mod tests_review;
 mod tests_round2;
 #[cfg(test)]
 mod tests_scope;
+#[cfg(test)]
+mod tests_scale;
 
 use anyhow::{anyhow, bail, Result};
 use git::Repo;

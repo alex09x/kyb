@@ -71,7 +71,8 @@ pub(super) fn claim(db: &Connection, now: i64) -> Result<bool> {
 /// From a hook: start `gc` in the background when the last run is a week old. The hook never
 /// waits for it; the claim is one conditional update, so concurrent hooks start it once.
 pub fn maybe_gc(repo: &Repo) -> Result<()> {
-    let db = index::connect(repo)?;
+    // Stop hooks should never run the one-time read-index bootstrap.
+    let db = index::connect_within(repo, std::time::Duration::from_secs(1))?;
     if !claim(&db, chrono::Utc::now().timestamp())? {
         return Ok(());
     }
