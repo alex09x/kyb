@@ -19,11 +19,10 @@ RUN mkdir -p /model \
        | sha256sum -c -
 
 # --- build ---
-# Built with Mitts (https://github.com/alex09x/mitts), installed at a pinned
-# version from its verified release binary.
+# Install the latest stable Mitts release from the official installer.
 FROM rust:1-trixie AS builder
-ARG MITTS_VERSION=0.5.12
-RUN curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION="v${MITTS_VERSION}" sh
+RUN curl -fsSL --retry 3 https://mittsbuild.com/install.sh -o /tmp/mitts-install.sh \
+    && sh /tmp/mitts-install.sh && mitts --version
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 # build.rs assembles the web UI from src/web at compile time; without it there is no OUT_DIR

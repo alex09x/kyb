@@ -10,7 +10,21 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # Tags still run. Keep executable installers, site scripts and packaged skills in CI.
+    paths-ignore: &documentation
+      - README.md
+      - CITATION.cff
+      - 'docs/**/*.md'
+      - 'docs/**/*.html'
+      - 'docs/**/*.png'
+      - 'docs/**/*.gif'
+      - 'docs/**/*.svg'
+      - docs/robots.txt
+      - docs/sitemap.xml
+      - 'plugins/**/README.md'
+      - 'plugins/**/PRIVACY.md'
   pull_request:
+    paths-ignore: *documentation
   workflow_dispatch:
 
 permissions:
@@ -61,20 +75,29 @@ jobs:
       - name: Check deployment script syntax
         run: bash -n scripts/deploy.sh
       - uses: dtolnay/rust-toolchain@stable
-      # Builds and tests go through Mitts (https://github.com/alex09x/mitts).
-      # No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.5.12
+      # v0 tracks the setup action. Leaving version unset selects stable Mitts.
+      - &setup-mitts
+        uses: alex09x/mitts@v0
         id: mitts
-        # a failed release download (GitHub answering 504) is not a failed build:
-        # fall back to the official Mitts installer
         continue-on-error: true
         with:
-          version: v0.5.12
-          cache: 'false'
-      - name: Install Mitts via installer when the action download failed
+          cache: 'true'
+          cache-key: kyb-tests
+      - &mitts-fallback
+        name: Retry with the official installer if setup fails
         if: steps.mitts.outcome == 'failure'
-        run: curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION=v0.5.12 sh
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 https://mittsbuild.com/install.sh -o "$RUNNER_TEMP/mitts-install.sh"
+          MITTS_INSTALL_ROOT="$HOME/.local" sh "$RUNNER_TEMP/mitts-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: mitts --version
       - run: mitts test --locked -c
+      # Save once for the two Linux jobs. PRs only restore trusted caches.
+      - &save-mitts
+        uses: alex09x/mitts/save@v0
+        if: success() && steps.mitts.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
 
   # The golden-vector test skips when no model is present, which would make it a
   # gate that never fires. This job gives it one - cached, so the 120 MB download
@@ -84,22 +107,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Builds and tests go through Mitts (https://github.com/alex09x/mitts).
-      # No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.5.12
-        id: mitts
-        # a failed release download (GitHub answering 504) is not a failed build:
-        # fall back to the official Mitts installer
-        continue-on-error: true
-        with:
-          version: v0.5.12
-          cache: 'false'
-      - name: Install Mitts via installer when the action download failed
-        if: steps.mitts.outcome == 'failure'
-        run: curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION=v0.5.12 sh
-      - name: Cache the embedding model
+      - *setup-mitts
+      - *mitts-fallback
+      - run: mitts --version
+      - name: Restore the embedding model
         id: model-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: model
           key: bge-base-en-v1.5-int8-Xenova-bge-base-en-v1.5-4d6cd88
@@ -111,6 +124,13 @@ jobs:
       # below the floors in src/search_eval.rs
       - name: Search quality on the committed evaluation
         run: mitts test --locked search_eval --nocapture
+      - name: Save the verified embedding model on main
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: model
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
 
   # The installer from this checkout, run for real on clean runners:
   #   Linux amd64 and arm64 -> Docker; macOS -> Homebrew; macOS forced native -> the
@@ -181,19 +201,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Builds and tests go through Mitts (https://github.com/alex09x/mitts).
-      # No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.5.12
+      # Both macOS builds use the same release profile and deployment target.
+      - &setup-mitts-macos
+        uses: alex09x/mitts@v0
         id: mitts
-        # a failed release download (GitHub answering 504) is not a failed build:
-        # fall back to the official Mitts installer
         continue-on-error: true
         with:
-          version: v0.5.12
-          cache: 'false'
-      - name: Install Mitts via installer when the action download failed
-        if: steps.mitts.outcome == 'failure'
-        run: curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION=v0.5.12 sh
+          cache: 'true'
+          cache-key: kyb-release
+      - *mitts-fallback
+      - run: mitts --version
       - name: Build macOS binary
         run: mitts build --release --locked
       - name: Test local journal hooks against the bundled model
@@ -243,6 +260,7 @@ jobs:
         run: KYB_TEST_SERVER=./target/release/kyb-server bash scripts/test-context-push.sh
       - name: Exercise CLI exit codes
         run: KYB_SERVER=./target/release/kyb-server bash scripts/test-cli-exit-codes.sh
+      - *save-mitts
 
   # Tag builds only. Branch and PR runs are untouched by this job.
   #
@@ -273,19 +291,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Builds and tests go through Mitts (https://github.com/alex09x/mitts).
-      # No build cache is restored: every run compiles from scratch.
-      - uses: alex09x/mitts@v0.5.12
-        id: mitts
-        # a failed release download (GitHub answering 504) is not a failed build:
-        # fall back to the official Mitts installer
-        continue-on-error: true
-        with:
-          version: v0.5.12
-          cache: 'false'
-      - name: Install Mitts via installer when the action download failed
-        if: steps.mitts.outcome == 'failure'
-        run: curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION=v0.5.12 sh
+      - *setup-mitts-macos
+      - *mitts-fallback
+      - run: mitts --version
 
       - name: Assert Apple Silicon runner
         run: |
