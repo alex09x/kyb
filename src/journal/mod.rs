@@ -126,7 +126,6 @@ fn hook(rest: &[String], global: bool) {
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
         let mut payload: Value = serde_json::from_str(&input)?;
-        let original = event;
         if global && agent == "copilot" && !payload["cwd"].as_str().is_some_and(|s| std::path::Path::new(s).is_absolute()) {
             return Ok(());
         }
@@ -145,7 +144,7 @@ fn hook(rest: &[String], global: bool) {
         } else {
             (agent, event, payload)
         };
-        if global && !global::should_record(agent, original, &payload) {
+        if global && !payload["cwd"].as_str().is_some_and(|s| std::path::Path::new(s).is_absolute()) {
             return Ok(());
         }
         // A cancelled turn or missing transcript still ends a turn for GC.
@@ -153,7 +152,7 @@ fn hook(rest: &[String], global: bool) {
             || !matches!(agent, "pi" | "antigravity" | "opencode" | "cursor" | "copilot")
             || payload["last_assistant_message"].is_string()
         {
-            capture::record(agent, event, &payload)?;
+            global::record(agent, event, &payload, global)?;
         }
         if event == "Stop" {
             let cwd = payload["cwd"].as_str().unwrap_or(".");

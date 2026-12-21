@@ -199,11 +199,11 @@ def stable_binary(exe):
     """Keep hook commands, trust hashes and MCP registrations stable across upgrades."""
     if not exe:
         return ""
-    target = Path(exe).resolve(strict=True)
+    target = Path(exe).absolute()
     link = HOME / ".local/libexec/kyb-agents/kyb-server"
     if link.parent.is_symlink() or (link.exists() and not link.is_symlink()):
         raise ValueError("refusing to overwrite a custom journal executable")
-    if target == link.resolve():
+    if target == link or (link.is_symlink() and Path(os.readlink(link)) == target):
         return str(link)
     link.parent.mkdir(parents=True, exist_ok=True)
     tmp = link.with_name(uuid.uuid4().hex)

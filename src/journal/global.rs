@@ -78,69 +78,69 @@ pub(super) fn gemini<'a>(event: &'a str, p: &mut Value) -> Option<&'a str> {
     }
 }
 
-/// Globally registered commands run even outside Git. Select only an explicit
-/// directory from the client. Do not run any command from the project's config.
-pub(super) fn should_record(agent: &str, event: &str, payload: &Value) -> bool {
-    let Some(cwd) = payload["cwd"].as_str().filter(|s| Path::new(s).is_absolute()) else {
-        return false;
-    };
-    let Ok(repo) = Repo::find(Path::new(cwd)) else { return false };
-    if repo.common.join("kyb/no-capture").exists() {
-        return false;
+/// Pair deliveries from different hook scopes only after one has actually written.
+/// A disabled, stale or untrusted project hook must never suppress the global one.
+/// The receipts contain no payloads and are bounded per checkout.
+pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) -> Result<()> {
+    let cwd = payload["cwd"].as_str().unwrap_or(".");
+    if global && !Path::new(cwd).is_absolute() {
+        return Ok(());
     }
-    let agent = if agent == "omp" { "pi" } else { agent };
-    let Ok(file) = agent_hooks::file(agent) else { return true };
-    let path = repo.top.join(file);
-    if !path.is_file() || path.is_symlink() {
-        return true;
+    let repo = Repo::find(Path::new(cwd))?;
+    if global && repo.common.join("kyb/no-capture").exists() {
+        return Ok(());
     }
-    let Ok(text) = std::fs::read_to_string(path) else { return true };
-    if matches!(agent, "pi" | "opencode") {
-        return !text.split_once('\n').is_some_and(|(header, js)| {
-            header == format!("// kyb-journal generated sha256={:x}", Sha256::digest(js.as_bytes()))
-                && js.contains(&format!("[\"journal\", \"hook\", \"{agent}\""))
-        });
+    let family = if agent == "omp" { "pi" } else { agent };
+    let file = agent_hooks::file(family).ok().map(|f| repo.top.join(f));
+    let write = || super::capture::record(agent, event, payload);
+    if file.is_none_or(|p| !p.is_file()) {
+        write()?;
+        return Ok(());
     }
-    let Ok(cfg) = serde_json::from_str::<Value>(&text) else {
-        return true;
-    };
-    let group = if agent == "antigravity" {
-        &cfg["kyb-journal"]
-    } else {
-        &cfg["hooks"]
-    };
-    if group["enabled"] == false || cfg["disableAllHooks"] == true {
-        return true;
-    }
-    let suffix = format!("' journal hook {agent} {event}");
-    fn contains(v: &Value, suffix: &str, tool: &str) -> bool {
-        match v {
-            Value::Object(o) => {
-                if v["enabled"] == false || v["disabled"] == true {
-                    return false;
-                }
-                if let Some(pattern) = v["matcher"].as_str() {
-                    if !matches!(pattern, "" | "*" | ".*") && !regex::Regex::new(pattern).is_ok_and(|r| r.is_match(tool)) {
-                        return false;
-                    }
-                }
-                o.get("command")
-                    .and_then(Value::as_str)
-                    .and_then(|cmd| cmd.strip_prefix('\'')?.strip_suffix(suffix))
-                    .is_some_and(|exe| {
-                        let path = std::path::PathBuf::from(exe.replace(r"'\''", "'"));
-                        path.is_absolute()
-                            && path.canonicalize().ok().is_some_and(|canonical| {
-                                std::env::current_exe()
-                                    .and_then(|p| p.canonicalize())
-                                    .is_ok_and(|current| canonical == current)
-                            })
-                    })
-                    || o.get("hooks").is_some_and(|h| contains(h, suffix, tool))
-            }
-            Value::Array(a) => a.iter().any(|h| contains(h, suffix, tool)),
-            _ => false,
+    let dir = repo.common.join("kyb");
+    let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&(family, event, &repo.top, payload))?));
+    let scope = if global { "global" } else { "project" };
+    let now = std::time::SystemTime::now();
+    let receipt = || -> Result<std::fs::File> {
+        std::fs::create_dir_all(&dir)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
+        let lock = opts.open(dir.join(format!("delivery-{}", &key[..1])))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = lock.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                bail!("invalid journal receipt file");
+            }
+        }
+        lock.lock()?;
+        Ok(lock)
+    };
+    let Ok(mut file) = receipt() else {
+        write()?;
+        return Ok(());
+    };
+    use std::io::{Read, Seek, Write};
+    let mut buf = String::new();
+    let _ = (&mut file).take(65536).read_to_string(&mut buf);
+    let mut receipts: Vec<(String, String, std::time::SystemTime)> = serde_json::from_str(&buf).unwrap_or_default();
+    receipts.retain(|(_, _, at)| now.duration_since(*at).unwrap_or_default().as_secs() < 15);
+    if let Some(i) = receipts.iter().position(|(id, who, _)| id == &key && who != scope) {
+        receipts.swap_remove(i);
+    } else if write()?.is_some() {
+        if receipts.len() >= 128 {
+            receipts.remove(0);
+        }
+        receipts.push((key, scope.to_owned(), std::time::SystemTime::now()));
     }
-    !contains(&group[event], &suffix, payload["tool_name"].as_str().unwrap_or_default())
+    file.rewind()?;
+    file.set_len(0)?;
+    file.write_all(&serde_json::to_vec(&receipts)?)?;
+    Ok(())
 }

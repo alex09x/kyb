@@ -212,10 +212,36 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
     let mut pending = None;
     let mut waiting = Vec::<Value>::new();
     let mut serial = 0_u64;
-    let stdin = std::io::stdin();
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut deadline = std::time::Instant::now();
     let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line?;
+    loop {
+        let line = if pending.is_some() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(line) => line?,
+                Err(_) => {
+                    pending = None;
+                    for request in waiting.drain(..) {
+                        let error =
+                            json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"Workspace discovery timed out"}});
+                        writeln!(out, "{error}")?;
+                    }
+                    out.flush()?;
+                    continue;
+                }
+            }
+        } else {
+            let Ok(line) = rx.recv() else { break };
+            line?
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -239,10 +265,18 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
                     serial += 1;
                     let id = format!("kyb-roots-{serial}");
                     pending = Some(id.clone());
+                    deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                     Some(json!({"jsonrpc":"2.0","id":id,"method":"roots/list"}))
-                } else if method == "tools/call" && pending.is_some() && waiting.len() < 32 {
-                    waiting.push(msg);
+                } else if method == "notifications/cancelled" {
+                    waiting.retain(|q| q["id"] != msg["params"]["requestId"]);
                     None
+                } else if method == "tools/call" && pending.is_some() {
+                    if waiting.len() >= 32 {
+                        Some(json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":"Workspace discovery queue full"}}))
+                    } else {
+                        waiting.push(msg);
+                        None
+                    }
                 } else if method.is_empty() {
                     if pending.is_some() && msg["id"].as_str() == pending.as_deref() {
                         server.repo = checkout(&msg);

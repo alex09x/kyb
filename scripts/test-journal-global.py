@@ -123,7 +123,7 @@ def check(tmp):
     }}))
     data = json.dumps(dict(cwd=str(root), session_id="overlap", prompt="duplicatequartz"))
     run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
-    assert not rpc(env, root, "journal_search", {"q": "duplicatequartz"})
+    assert rpc(env, root, "journal_search", {"q": "duplicatequartz"})
     run(env, root, EXE, "journal", "hook", "codex", "UserPromptSubmit", data=data)
     assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 1
     custom.unlink()
@@ -170,6 +170,11 @@ def check(tmp):
     assert replies[1]["method"] == replies[3]["method"] == "roots/list"
     assert json.loads(replies[2]["result"]["content"][0]["text"])
     assert replies[4]["result"]["isError"]
+    messages = [*messages[:2], *[{**query, "id": i} for i in range(10, 43)],
+                {"method": "notifications/cancelled", "params": {"requestId": 11}}]
+    wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
+    errors = run(env, home, transport["command"], *transport["args"], data=wire).stdout.splitlines()[2:]
+    assert len(errors) == 32 and all("error" in json.loads(r) and json.loads(r)["id"] != 11 for r in errors)
     print("global setup: repeat install, profiles, new events, MCP, scope and duplicate checks passed")
 
 
