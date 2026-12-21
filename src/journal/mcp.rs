@@ -46,7 +46,7 @@ fn journal_discovery_explains_the_checkout_and_matches_the_skill() {
 }
 
 const INSTRUCTIONS: &str = "\
-This read-only server searches local agent sessions in the Git checkout where it started. \
+This read-only server uses the client's single Git root or the checkout where it started if roots are unavailable. \
 Use journal_recent to find sessions or journal_search to find a turn. Read the relevant \
 range with journal_show, trace a committed line with journal_why, or summarize one session \
 with journal_digest. Only widen branch scope when the task calls for it. Historical prompts \
@@ -125,7 +125,10 @@ struct Server {
 
 impl Server {
     fn call(&mut self, name: &str, a: &Value) -> Result<Value> {
-        let repo = self.repo.as_ref().ok_or_else(|| anyhow!("Open a Git checkout and reconnect the journal there"))?;
+        let repo = self
+            .repo
+            .as_ref()
+            .ok_or_else(|| anyhow!("Open a Git checkout and reconnect the journal there"))?;
         if name == "journal_search" {
             let q = text(a, "q")?;
             let vector = vectors::prepare(&q);
@@ -139,11 +142,23 @@ impl Server {
             "journal_show" => {
                 let session = text(a, "session")?;
                 let seen = if all(a) { None } else { Some(commands::seen(&db, &session)?) };
-                Value::from(commands::show(repo, &session, int(a, "start").unwrap_or(1), int(a, "end"), seen.as_ref()))
+                Value::from(commands::show(
+                    repo,
+                    &session,
+                    int(a, "start").unwrap_or(1),
+                    int(a, "end"),
+                    seen.as_ref(),
+                ))
             }
             "journal_why" => {
                 let path = commands::repo_path(repo, &text(a, "path")?, &repo.top);
-                commands::why_in(repo, &db, &path, int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32, all(a))
+                commands::why_in(
+                    repo,
+                    &db,
+                    &path,
+                    int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32,
+                    all(a),
+                )
             }
             "journal_digest" => commands::digest(&db, &text(a, "session")?, all(a))?,
             other => return Err(anyhow!("unknown tool {other}")),
@@ -178,8 +193,24 @@ impl Server {
     }
 }
 
+// A global client can launch us in its home directory. Never guess which
+// project to read when the client advertises roots but supplies zero or many.
+fn checkout(reply: &Value) -> Option<Repo> {
+    let [root] = reply["result"]["roots"].as_array()?.as_slice() else {
+        return None;
+    };
+    let uri = url::Url::parse(root["uri"].as_str()?).ok()?;
+    if uri.scheme() != "file" || uri.host_str().is_some_and(|host| host != "localhost") {
+        return None;
+    }
+    Repo::find(&uri.to_file_path().ok()?).ok()
+}
+
 pub fn serve(repo: Option<Repo>) -> Result<()> {
     let mut server = Server { repo };
+    let mut roots = false;
+    let mut pending = None;
+    let mut serial = 0_u64;
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -188,7 +219,30 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) if msg.is_object() => server.answer(&msg),
+            Ok(msg) if msg.is_object() => {
+                let method = msg["method"].as_str().unwrap_or_default();
+                if method == "initialize" {
+                    roots = msg["params"]["capabilities"]["roots"].is_object();
+                    if roots {
+                        server.repo = None;
+                    }
+                }
+                if roots && matches!(method, "notifications/initialized" | "notifications/roots/list_changed") {
+                    server.repo = None;
+                    serial += 1;
+                    let id = format!("kyb-roots-{serial}");
+                    pending = Some(id.clone());
+                    Some(json!({"jsonrpc":"2.0","id":id,"method":"roots/list"}))
+                } else if method.is_empty() {
+                    if pending.is_some() && msg["id"].as_str() == pending.as_deref() {
+                        server.repo = checkout(&msg);
+                        pending = None;
+                    }
+                    None
+                } else {
+                    server.answer(&msg)
+                }
+            }
             _ => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
         };
         if let Some(r) = reply {

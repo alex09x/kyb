@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from trust_codex import codex_hooks
+from journal_mcp import add_servers, codex_servers, server_configs
 
 HOME = Path.home()
 XDG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
@@ -163,54 +164,6 @@ def hooks(data, agent, template):
             entries.append(wanted)
 
 
-def server_configs(agent, exe, url):
-    entries = {}
-    if exe:
-        entries["kyb-journal"] = {"command": exe, "args": ["journal", "mcp"]}
-    if url:
-        entries["kyb"] = {"url": url}
-    if agent == "opencode":
-        if exe:
-            entries["kyb-journal"] = {"type": "local", "command": [exe, "journal", "mcp"]}
-        if url:
-            entries["kyb"]["type"] = "remote"
-    if agent in ("muse", "copilot"):
-        if exe:
-            entries["kyb-journal"]["type"] = "stdio" if agent == "muse" else "local"
-        if url:
-            entries["kyb"]["type"] = "streamable-http" if agent == "muse" else "http"
-    if url and agent == "gemini":
-        entries["kyb"]["type"] = "http"
-    if url and agent == "antigravity":
-        entries["kyb"] = {"serverUrl": url}
-    if url and agent == "qwen":
-        entries["kyb"] = {"httpUrl": url}
-    return entries
-
-
-def add_servers(data, agent, entries):
-    servers = data.setdefault("mcp" if agent == "opencode" else "mcpServers", {})
-    for key, config in entries.items():
-        if key in servers and servers[key] != config:
-            print(f"kyb: keeping existing {agent} MCP settings for {key}")
-        servers.setdefault(key, config)
-
-
-def codex_servers(entries):
-    if not shutil.which("codex"):
-        print("kyb: codex unavailable, run the installer after installing Codex")
-        return
-    def run(*args):
-        return subprocess.run(["codex", "mcp", *args], cwd=HOME, check=True, capture_output=True, timeout=25).stdout
-    names = {item["name"] for item in json.loads(run("list", "--json"))}
-    for key, data in entries.items():
-        if key not in names:
-            if "command" in data:
-                run("add", key, "--", data["command"], *data["args"])
-            else:
-                run("add", key, "--url", data["url"])
-
-
 def setup(agent, directory, config, servers, exe, url):
     if exe:
         template = subprocess.run([exe, "journal", "global-template", agent, exe],
@@ -225,14 +178,19 @@ def setup(agent, directory, config, servers, exe, url):
                 codex_hooks(directory, commands)
     entries = server_configs(agent, exe, url)
     if entries:
+        tag = hashlib.sha256(str(directory).encode()).hexdigest()[:16]
+        state = HOME / ".config/kyb/managed" / f"{agent}-{tag}.json"
+        before = read(state)
+        owned = json.loads(before or b"{}")
         if agent == "codex":
-            codex_servers(entries)
+            codex_servers(entries, owned)
         else:
             if agent == "claude":
                 servers = directory / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"
                 for name, entry in entries.items():
                     entry["type"] = "http" if name == "kyb" else "stdio"
-            configure(servers, lambda d: add_servers(d, agent, entries))
+            configure(servers, lambda d: add_servers(d, agent, entries, owned))
+        replace(state, before, json.dumps(owned, sort_keys=True).encode())
     print(f"kyb: {agent} " + ("global hook, " if exe else "") + ", ".join(entries))
 
 

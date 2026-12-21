@@ -86,6 +86,10 @@ def check(tmp):
             assert entries["kyb"] == other["mcpServers"]["kyb"] and "existing" in entries
     for rel in EXTENSIONS:
         assert b'"global-hook"' in first[rel] and b"__KYB_EXECUTABLE__" not in first[rel]
+    env["KYB_SERVER"] = "localhost"
+    changed = install()
+    assert json.loads(changed[".claude.json"])["mcpServers"]["kyb"]["url"] == "http://localhost:1/mcp"
+    assert json.loads(changed[SERVERS["qwen"]])["mcpServers"]["kyb"] == other["mcpServers"]["kyb"]
     assert rpc(env, home) is None
     root = tmp / "unrelated"
     run(env, tmp, "git", "init", "-q", root)
@@ -144,6 +148,23 @@ def check(tmp):
         run(env, root, shutil.which("node"), "--input-type=module", "-e", js, str(home / ext), name)
         assert rpc(env, root, "journal_search", {"q": "globaltest"+name}), name
     assert not run(env, root, "git", "ls-files").stdout
+    # Launch the installed entry from outside Git, as an editor may do.
+    transport = json.loads(changed[".claude.json"])["mcpServers"]["kyb-journal"]
+    query = {"id": 2, "method": "tools/call", "params": {"name": "journal_recent", "arguments": {}}}
+    messages = [
+        {"id": 1, "method": "initialize", "params": {"capabilities": {"roots": {"listChanged": True}}}},
+        {"method": "notifications/initialized"},
+        {"id": "kyb-roots-1", "result": {"roots": [{"uri": root.as_uri()}]}}, query,
+        {"method": "notifications/roots/list_changed"},
+        {"id": "kyb-roots-2", "result": {"roots": [{"uri": root.as_uri()}, {"uri": home.as_uri()}]}},
+        {**query, "id": 3},
+    ]
+    wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
+    output = run(env, home, transport["command"], *transport["args"], data=wire).stdout
+    replies = [json.loads(line) for line in output.splitlines()]
+    assert replies[1]["method"] == replies[3]["method"] == "roots/list"
+    assert json.loads(replies[2]["result"]["content"][0]["text"])
+    assert replies[4]["result"]["isError"]
     print("global setup: repeat install, profiles, new events, MCP, scope and duplicate checks passed")
 
 
