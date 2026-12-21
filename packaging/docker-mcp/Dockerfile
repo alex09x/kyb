@@ -36,10 +36,10 @@ RUN mkdir -p /model \
     && printf '%s  %s\n' "${MODEL_SHA256}" /model/model.onnx "${TOKENIZER_SHA256}" /model/tokenizer.json \
        | sha256sum -c -
 
-# --- build, with Mitts (https://github.com/alex09x/mitts) at a pinned version ---
+# Install the latest stable Mitts release from the official installer.
 FROM rust:1-trixie AS builder
-ARG MITTS_VERSION=0.5.12
-RUN curl -fsSL https://mittsbuild.com/install.sh | MITTS_VERSION="v${MITTS_VERSION}" sh
+RUN curl -fsSL --retry 3 https://mittsbuild.com/install.sh -o /tmp/mitts-install.sh \
+    && sh /tmp/mitts-install.sh && mitts --version
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
