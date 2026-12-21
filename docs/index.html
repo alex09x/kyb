@@ -36,7 +36,7 @@
 
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
-{"@type":"SoftwareApplication","name":"KYB — Know Your Business","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Docker","description":"Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.","url":"https://kybmemory.com/","softwareVersion":"0.10.4","license":"https://opensource.org/licenses/MIT","programmingLanguage":"Rust","author":{"@type":"Person","@id":"https://prod.codes/about/#person","name":"Alexander Panasenko","url":"https://prod.codes/about/","sameAs":["https://github.com/alex09x"]},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"codeRepository":"https://github.com/alex09x/kyb","@id":"https://kybmemory.com/#app","isBasedOn":{"@id":"https://github.com/alex09x/kyb#code"}},
+{"@type":"SoftwareApplication","name":"KYB — Know Your Business","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Docker","description":"Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.","url":"https://kybmemory.com/","softwareVersion":"0.10.5","license":"https://opensource.org/licenses/MIT","programmingLanguage":"Rust","author":{"@type":"Person","@id":"https://prod.codes/about/#person","name":"Alexander Panasenko","url":"https://prod.codes/about/","sameAs":["https://github.com/alex09x"]},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"codeRepository":"https://github.com/alex09x/kyb","@id":"https://kybmemory.com/#app","isBasedOn":{"@id":"https://github.com/alex09x/kyb#code"}},
 {"@type":"SoftwareSourceCode","@id":"https://github.com/alex09x/kyb#code","name":"KYB — Know Your Business","codeRepository":"https://github.com/alex09x/kyb","programmingLanguage":"Rust","license":"https://opensource.org/licenses/MIT","author":{"@id":"https://prod.codes/about/#person"}},
 {"@type":"WebSite","name":"KYB","url":"https://kybmemory.com/","description":"Search local coding agent sessions in one Git repository without a KYB server. Share verified decisions, tasks and incident reports across machines with the optional server.","author":{"@id":"https://prod.codes/about/#person"}},
 {"@type":"FAQPage","mainEntity":[
@@ -44,7 +44,7 @@
 {"@type":"Question","name":"Does KYB need a database?","acceptedAnswer":{"@type":"Answer","text":"The local journal uses Git and an embedded SQLite index. The shared service stores Markdown in Git and rebuilds its Tantivy index from that history. Neither requires a separate database server."}},
 {"@type":"Question","name":"How does KYB search work?","acceptedAnswer":{"@type":"Answer","text":"The local journal combines word search with on-device multilingual embeddings from Granite on Apple Silicon. The shared server uses BM25 and BGE to search English entries. Both support text search without a model."}},
 {"@type":"Question","name":"Which AI agents does KYB support?","acceptedAnswer":{"@type":"Answer","text":"The local journal supports hooks for Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot. It offers MCP tools over stdio. The shared service exposes its own MCP tools over HTTP."}},
-{"@type":"Question","name":"How do I install KYB?","acceptedAnswer":{"@type":"Answer","text":"For local use on an Apple Silicon Mac, run brew install alex09x/apps/kyb and then kyb journal install inside a trusted Git repository. To set up the shared service, follow the server installation instructions on this page."}}]}]}
+{"@type":"Question","name":"How do I install KYB?","acceptedAnswer":{"@type":"Answer","text":"For local use on an Apple Silicon Mac, install alex09x/apps/kyb with Homebrew and run the bundled agent installer for global hooks and local MCP. To set up the shared service, follow the server installation instructions on this page."}}]}]}
 </script>
 
 <style>
@@ -169,7 +169,7 @@
       <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">tests</span><span style="padding: 4px 9px; background: oklch(0.40 0.09 150); color: var(--text);">704 passed · v0.10.3</span></span>
       <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">search</span><span style="padding: 4px 9px; background: var(--panel2); color: var(--text);">server · ~7–9ms LAN</span></span>
       <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">rust</span><span style="padding: 4px 9px; background: var(--panel2); color: var(--text);">edition 2021</span></span>
-      <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">release</span><span style="padding: 4px 9px; background: oklch(0.40 0.09 300); color: var(--text);">v0.10.4 · brew · docker · mitts</span></span>
+      <span style="display: inline-flex; font-family: 'IBM Plex Mono'; font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border);"><span style="padding: 4px 9px; background: var(--bg2); color: var(--muted);">release</span><span style="padding: 4px 9px; background: oklch(0.40 0.09 300); color: var(--text);">v0.10.5 · brew · docker · mitts</span></span>
     </div>
 
     <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
@@ -498,23 +498,23 @@
     <p style="font-size: 18px; color: var(--muted); max-width: 66ch; margin: 0 0 28px;">An agent changed the retry delay yesterday. Open the project today and search for the reason, even if you’ve switched agents. The journal keeps prompts, replies, tool calls and edits reported by your project hooks.</p>
     <div class="journal-example">
       <div>
-        <h3><span>01</span> &nbsp; Set up a trusted Git project</h3>
-        <p>On an Apple Silicon Mac with Homebrew, run these commands inside the repository. The second installs hooks and starts importing earlier Claude Code and Codex sessions for this checkout.</p>
+        <h3><span>01</span> &nbsp; Set up your agents</h3>
+        <p>On Apple Silicon, the second command configures detected agents across Git checkouts. New conversations stay on this Mac. Earlier sessions are left alone.</p>
         <pre tabindex="0" aria-label="Local journal setup"><code>brew install alex09x/apps/kyb
-kyb journal install</code></pre>
+bash "$(brew --prefix kyb)/share/kyb/skills/install.sh"</code></pre>
       </div>
       <div>
         <h3><span>02</span> &nbsp; Find a conversation</h3>
-        <p>Reload your agent and follow its trust prompts. After a session, list recent work or look up a phrase you used. A new journal can be empty while earlier sessions import.</p>
+        <p>Reload your agent and follow its trust prompts. After a session, list recent work or look up a phrase you used. Your journal starts with the first recorded event.</p>
         <pre tabindex="0" aria-label="Local journal search"><code>kyb journal recent
 kyb journal search "retry delay"</code></pre>
       </div>
     </div>
-    <p style="color: var(--muted); font-size: 15px; margin: 0 0 30px;">Already have the CLI and host binary? Start with <code>kyb journal install</code>. <a href="https://github.com/alex09x/kyb/blob/main/docs/install.md#local-journal-only">Other installation options</a> · <a href="https://github.com/alex09x/kyb#journal-model">Model setup</a></p>
+    <p style="color: var(--muted); font-size: 15px; margin: 0 0 30px;">Use <code>kyb journal install</code> inside a trusted checkout only for Git hooks and import of past Claude Code and Codex sessions. <a href="https://github.com/alex09x/kyb/blob/main/docs/install.md#local-journal-only">Other installation options</a> · <a href="https://github.com/alex09x/kyb#journal-model">Model setup</a></p>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start;">
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
         <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Nine supported clients</h3>
-        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">KYB detects Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code, OpenCode, Cursor and GitHub Copilot. For local MCP tools, run <code>kyb journal mcp</code> over stdio in the checkout. The shared server has a separate <a href="#mcp">HTTP endpoint</a>.</p>
+        <p style="margin: 0; color: var(--muted); font-size: 15px; text-wrap: pretty;">KYB supports Claude Code, Codex, Qwen Code, Antigravity, Gemini CLI, Pi, Oh My Pi, Muse Code, OpenCode, Cursor and Copilot CLI. For local MCP tools, run <code>kyb journal mcp</code> over stdio in the checkout. The shared server has a separate <a href="#mcp">HTTP endpoint</a>.</p>
       </div>
       <div style="border-radius: 14px; border: 1px solid var(--border); background: var(--panel); padding: 22px 24px;">
         <h3 style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 16px; margin: 0 0 10px;">Follow a change across branches</h3>
@@ -536,7 +536,7 @@ kyb journal search "retry delay"</code></pre>
     <div style="border-radius: 18px; border: 1px solid var(--border); background: oklch(0.185 0.014 260 / 0.5); padding: 40px 34px;">
       <div style="font-family: 'IBM Plex Mono'; font-size: 13px; color: var(--accent); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;">// The agent skill</div>
       <h2 style="font-family: 'Space Grotesk'; font-weight: 700; font-size: clamp(26px, 3.6vw, 36px); letter-spacing: -0.02em; margin: 0 0 12px;">What your coding agent learns at install time</h2>
-      <p style="font-size: 17px; color: var(--muted); max-width: 64ch; margin: 0 0 28px; text-wrap: pretty;">The installer adds a guide to the four clients below. It explains when to search this checkout, when to ask the shared server and which actions write data. <a href="https://github.com/alex09x/kyb/blob/main/skills/kyb/SKILL.md">Read the installed skill</a>. The <a href="#journal">nine project hook integrations</a> are configured separately.</p>
+      <p style="font-size: 17px; color: var(--muted); max-width: 64ch; margin: 0 0 28px; text-wrap: pretty;">The installer adds a shared skill and updates the four instruction files below. It explains when to search this checkout, when to ask the shared server and which actions write data. <a href="https://github.com/alex09x/kyb/blob/main/skills/kyb/SKILL.md">Read the installed skill</a>. With a host binary it also sets up <a href="#journal">global capture</a> for new events.</p>
 
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 26px;">
         <div style="border-radius: 12px; border: 1px solid var(--border); background: var(--bg); padding: 18px;">
@@ -777,7 +777,7 @@ kyb journal search "retry delay"</code></pre>
           <span style="font-family: 'Space Grotesk'; font-weight: 600; font-size: 15px;">Docker</span>
         </div>
         <pre role="region" tabindex="0" aria-label="Docker installation commands" style="margin: 0; padding: 20px; font-family: 'IBM Plex Mono'; font-size: 13.5px; line-height: 1.85; color: var(--text); background: var(--bg); overflow-x: auto;"><span style="display:block;"><span style="color: var(--good);">$</span> curl -fsSLO https://kybmemory.com/docker-compose.yml</span><span style="display:block;"><span style="color: var(--good);">$</span> KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d</span><span style="display:block;"><span style="color: var(--faint);"># ghcr.io/alex09x/kyb, linux/amd64 + arm64</span></span></pre>
-        <div style="padding: 14px 18px; background: var(--bg2); color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--border);">The server only; the model is baked into the image, so the container has no network dependency at runtime. Pin a release with <span style="font-family: 'IBM Plex Mono'; font-size: 12.5px;">KYB_VERSION=v0.10.4</span>; settings are listed in the <a href="/docker-compose.yml" style="color: var(--muted); text-decoration: underline;">compose file</a>.</div>
+        <div style="padding: 14px 18px; background: var(--bg2); color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--border);">The server only; the model is baked into the image, so the container has no network dependency at runtime. Pin a release with <span style="font-family: 'IBM Plex Mono'; font-size: 12.5px;">KYB_VERSION=v0.10.5</span>; settings are listed in the <a href="/docker-compose.yml" style="color: var(--muted); text-decoration: underline;">compose file</a>.</div>
       </div>
 
       <div style="border-radius: 14px; border: 1px solid var(--border); overflow: hidden;">

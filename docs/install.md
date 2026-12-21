@@ -27,13 +27,14 @@ On Linux with a Rust toolchain and Mitts, install the host binary with
 search. For multilingual search, follow the [model setup instructions](https://github.com/alex09x/kyb#journal-model).
 A server inside Docker cannot serve as the host executable for repository hooks.
 
-Before enabling capture, tell the user that this writes Git hooks and client settings
-and starts a background import of earlier Claude Code and Codex transcripts for this
-checkout. Enable it only in a trusted project where capture is wanted. Preserve existing
-hooks. If the installer reports a conflict, stop and report the affected path.
+The agent installer configures new-event capture in Git checkouts across this user
+account. It also installs the skill and registers local MCP. With Homebrew, run
+`bash "$(brew --prefix kyb)/share/kyb/skills/install.sh"`. From source, run
+`bash skills/install.sh` with the current host binary on PATH. Earlier conversations
+are left alone. To also install Git hooks and import past Claude Code and Codex
+transcripts for one trusted project, explicitly run `kyb journal install` there.
 
 ```bash
-kyb journal install
 kyb journal recent
 ```
 
@@ -78,6 +79,11 @@ curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client KYB_SERVER=<host> 
 
 Depending on the selected mode, the installer can update the following locations.
 
+- User hooks and MCP settings for existing Claude Code, Codex, Antigravity, Qwen Code,
+  Gemini CLI, Muse Code, Pi, Oh My Pi, OpenCode, Cursor and Copilot CLI profiles.
+  A compatible host binary enables capture of new events across Git checkouts.
+  The shared MCP endpoint is registered when a server is configured.
+- The shared skill catalog in `~/.agents/skills/kyb`.
 - `~/.local/bin/kyb` and `~/.local/bin/kyb-hook`;
 - the client helper and model under `~/.local/libexec/kyb-journal` on Apple Silicon;
 - `~/.config/kyb/host`;

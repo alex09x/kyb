@@ -65,7 +65,7 @@ pub(super) fn defaults() -> Vec<String> {
     agents
 }
 
-fn file(agent: &str) -> Result<&'static str> {
+pub(super) fn file(agent: &str) -> Result<&'static str> {
     match agent {
         "claude" => Ok(".claude/settings.local.json"),
         "codex" => Ok(".codex/hooks.json"),

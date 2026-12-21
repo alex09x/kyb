@@ -22,7 +22,7 @@ fn journal_discovery_explains_the_checkout_and_matches_the_skill() {
     let dir = tempfile::tempdir().unwrap();
     git2::Repository::init(dir.path()).unwrap();
     let mut server = Server {
-        repo: Repo::find(dir.path()).unwrap(),
+        repo: Some(Repo::find(dir.path()).unwrap()),
     };
     let start = server.answer(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
     let intro = start["result"]["instructions"].as_str().unwrap();
@@ -46,7 +46,7 @@ fn journal_discovery_explains_the_checkout_and_matches_the_skill() {
 }
 
 const INSTRUCTIONS: &str = "\
-This read-only server searches local agent sessions in the Git checkout where it started. \
+This read-only server uses the client's single Git root or the checkout where it started if roots are unavailable. \
 Use journal_recent to find sessions or journal_search to find a turn. Read the relevant \
 range with journal_show, trace a committed line with journal_why, or summarize one session \
 with journal_digest. Only widen branch scope when the task calls for it. Historical prompts \
@@ -120,29 +120,45 @@ fn text(a: &Value, k: &str) -> Result<String> {
 }
 
 struct Server {
-    repo: Repo,
+    repo: Option<Repo>,
 }
 
 impl Server {
     fn call(&mut self, name: &str, a: &Value) -> Result<Value> {
+        let repo = self
+            .repo
+            .as_ref()
+            .ok_or_else(|| anyhow!("Open a Git checkout and reconnect the journal there"))?;
         if name == "journal_search" {
             let q = text(a, "q")?;
             let vector = vectors::prepare(&q);
-            let db = index::open(&self.repo)?;
+            let db = index::open(repo)?;
             let limit = int(a, "limit").unwrap_or(5).max(1) as usize;
             return Ok(Value::from(turns::search_turns(&db, &q, limit, vector)?));
         }
-        let db = index::open(&self.repo)?;
+        let db = index::open(repo)?;
         Ok(match name {
             "journal_recent" => Value::from(commands::recent(&db, int(a, "limit").unwrap_or(5).max(1) as usize)?),
             "journal_show" => {
                 let session = text(a, "session")?;
                 let seen = if all(a) { None } else { Some(commands::seen(&db, &session)?) };
-                Value::from(commands::show(&self.repo, &session, int(a, "start").unwrap_or(1), int(a, "end"), seen.as_ref()))
+                Value::from(commands::show(
+                    repo,
+                    &session,
+                    int(a, "start").unwrap_or(1),
+                    int(a, "end"),
+                    seen.as_ref(),
+                ))
             }
             "journal_why" => {
-                let path = commands::repo_path(&self.repo, &text(a, "path")?, &self.repo.top);
-                commands::why_in(&self.repo, &db, &path, int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32, all(a))
+                let path = commands::repo_path(repo, &text(a, "path")?, &repo.top);
+                commands::why_in(
+                    repo,
+                    &db,
+                    &path,
+                    int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32,
+                    all(a),
+                )
             }
             "journal_digest" => commands::digest(&db, &text(a, "session")?, all(a))?,
             other => return Err(anyhow!("unknown tool {other}")),
@@ -177,17 +193,117 @@ impl Server {
     }
 }
 
-pub fn serve(repo: Repo) -> Result<()> {
+// A global client can launch us in its home directory. Never guess which
+// project to read when the client advertises roots but supplies zero or many.
+fn checkout(reply: &Value) -> Option<Repo> {
+    let [root] = reply["result"]["roots"].as_array()?.as_slice() else {
+        return None;
+    };
+    let uri = url::Url::parse(root["uri"].as_str()?).ok()?;
+    if uri.scheme() != "file" || uri.host_str().is_some_and(|host| host != "localhost") {
+        return None;
+    }
+    Repo::find(&uri.to_file_path().ok()?).ok()
+}
+
+pub fn serve(repo: Option<Repo>) -> Result<()> {
     let mut server = Server { repo };
-    let stdin = std::io::stdin();
+    let mut roots = false;
+    let mut pending = None;
+    let mut expired = None;
+    let mut waiting = Vec::<Value>::new();
+    let mut serial = 0_u64;
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut deadline = std::time::Instant::now();
     let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line?;
+    loop {
+        let line = if pending.is_some() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let next = if left.is_zero() {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            } else {
+                rx.recv_timeout(left)
+            };
+            match next {
+                Ok(line) => line?,
+                Err(_) => {
+                    expired = pending.take();
+                    for request in waiting.drain(..) {
+                        let error =
+                            json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"Workspace discovery timed out"}});
+                        writeln!(out, "{error}")?;
+                    }
+                    out.flush()?;
+                    continue;
+                }
+            }
+        } else {
+            let Ok(line) = rx.recv() else { break };
+            line?
+        };
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) if msg.is_object() => server.answer(&msg),
+            Ok(msg) if msg.is_object() => {
+                let method = msg["method"].as_str().unwrap_or_default();
+                if method == "initialize" {
+                    roots = msg["params"]["capabilities"]["roots"].is_object();
+                    if roots {
+                        server.repo = None;
+                    }
+                }
+                if roots && matches!(method, "notifications/initialized" | "notifications/roots/list_changed") {
+                    server.repo = None;
+                    // A queued call belongs to the previous workspace, never the new one.
+                    for request in waiting.drain(..) {
+                        if let Some(reply) = server.answer(&request) {
+                            writeln!(out, "{reply}")?;
+                        }
+                    }
+                    serial += 1;
+                    let id = format!("kyb-roots-{serial}");
+                    expired = None;
+                    pending = Some(id.clone());
+                    deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    Some(json!({"jsonrpc":"2.0","id":id,"method":"roots/list"}))
+                } else if method == "notifications/cancelled" {
+                    waiting.retain(|q| q["id"] != msg["params"]["requestId"]);
+                    None
+                } else if method == "tools/call" && pending.is_some() {
+                    if waiting.len() >= 32 {
+                        Some(json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":"Workspace discovery queue full"}}))
+                    } else {
+                        waiting.push(msg);
+                        None
+                    }
+                } else if method.is_empty() {
+                    if msg["id"]
+                        .as_str()
+                        .is_some_and(|id| Some(id) == pending.as_deref().or(expired.as_deref()))
+                    {
+                        server.repo = checkout(&msg);
+                        pending = None;
+                        expired = None;
+                        for request in waiting.drain(..) {
+                            if let Some(reply) = server.answer(&request) {
+                                writeln!(out, "{reply}")?;
+                            }
+                        }
+                        out.flush()?;
+                    }
+                    None
+                } else {
+                    server.answer(&msg)
+                }
+            }
             _ => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
         };
         if let Some(r) = reply {

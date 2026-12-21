@@ -1631,6 +1631,9 @@ print(json.dumps(req))' "$key" "$how" "$sha")"
     # The journal is local: kyb-server runs it in this repository and no request reaches the server.
     self="$(readlink -f "$0" 2>/dev/null || echo "$0")"
     server="$(dirname "$self")/kyb-server"
+    managed="$(dirname "$self")/../libexec/kyb-agents/kyb-server"
+    # The installer chooses the compatible binary for the CLI, global hooks and MCP together.
+    if [ -x "$managed" ]; then server="$managed"; fi
     companion="$(dirname "$self")/../libexec/kyb-journal/bin/kyb-server"
     if [ ! -x "$server" ] && [ -x "$companion" ]; then
       server="$companion"

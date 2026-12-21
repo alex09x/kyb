@@ -1,6 +1,6 @@
 [package]
 name = "knowyourbusiness"
-version = "0.10.4"
+version = "0.10.5"
 edition = "2021"
 authors = ["Alexander Panasenko"]
 description = "Git-backed, searchable knowledge base and incident tracker for AI agent fleets"
@@ -35,6 +35,7 @@ tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 ndarray = "0.17"
 # /mcp replays a tool call through the same Router that serves the public API
 tower = { version = "0.5", features = ["util"] }
+url = "2"
 # the local session journal's index (`kyb-server journal`): SQLite with FTS5, built in
 rusqlite = { version = "0.32", features = ["bundled"] }
 

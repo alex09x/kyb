@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# KYB (Know Your Business) — local journal integration
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
+"""Exercise the installed user profiles with no real account, API or existing Git journal."""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = Path(__file__).resolve().parents[1]
+EXE = Path(sys.argv[1]).resolve()
+HOOKS = {
+    "claude": ".claude/settings.json", "codex": ".codex/hooks.json",
+    "qwen": ".qwen/settings.json", "gemini": ".gemini/settings.json",
+    "antigravity": ".gemini/config/hooks.json", "muse": ".config/muse/settings.json",
+    "copilot": ".copilot/hooks/kyb-journal.json", "cursor": ".cursor/hooks.json",
+}
+SERVERS = {**HOOKS, "claude": ".claude.json", "antigravity": ".gemini/config/mcp_config.json",
+           "pi": ".pi/agent/mcp.json", "omp": ".omp/agent/mcp.json", "opencode": ".config/opencode/opencode.json",
+           "cursor": ".cursor/mcp.json", "copilot": ".copilot/mcp-config.json"}
+EXTENSIONS = [".pi/agent/extensions/kyb-journal-global.ts", ".omp/agent/extensions/kyb-journal-global.ts",
+              ".config/opencode/plugins/kyb-journal-global.ts"]
+
+
+def run(env, cwd, *args, data="", check=True):
+    return subprocess.run(args, input=data, env=env, cwd=cwd, text=True, check=check, capture_output=True, timeout=60)
+
+
+def rpc(env, root, tool="journal_recent", args=None):
+    calls = [("initialize", {}), ("tools/list", {}), ("tools/call", {"name": tool, "arguments": args or {}})]
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n" for i, (m, p) in enumerate(calls))
+    messages = run(env, root, EXE, "journal", "mcp", data=wire).stdout.splitlines()
+    init, tools, result = [json.loads(m)["result"] for m in messages]
+    assert init["serverInfo"]["name"] == "kyb-journal" and len(tools["tools"]) == 5
+    if result.get("isError"):
+        assert "Git checkout" in result["content"][0]["text"]
+        return None
+    return json.loads(result["content"][0]["text"])
+
+
+def check(tmp):
+    home = tmp / "agent's home"
+    home.mkdir()
+    # Use a controlled path. Never let fixture setup edit the operator's credentials.
+    env = dict(HOME=str(home), KYB_SERVER="127.0.0.1", KYB_PORT="1", PATH="/usr/bin:/bin",
+               KYB_JOURNAL_BINARY=str(EXE), KYB_JOURNAL_IDLE_SECS="1", KYB_JOURNAL_MODEL=str(tmp / "missing"))
+    for rel in [".claude", ".codex", ".qwen", ".gemini/config", ".config/muse", ".copilot", ".cursor",
+                ".pi/agent", ".omp/agent", ".config/opencode"]:
+        (home / rel).mkdir(parents=True)
+    (home / ".gemini/settings.json").write_text("{}")
+    old = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}
+    (home / HOOKS["codex"]).write_text(json.dumps(old))
+    other = {"mcpServers": {"kyb": {"httpUrl": "http://example.invalid/mcp"}, "existing": {}}}
+    (home / SERVERS["qwen"]).write_text(json.dumps(other))
+    def install():
+        result = run(env, home, "bash", REPO / "skills/install.sh", check=False)
+        assert result.returncode == 0, result.stderr
+        return {f: (home / f).read_bytes() for f in set(HOOKS.values()) | set(SERVERS.values()) | set(EXTENSIONS)}
+    first = install()
+    managed = home / ".local/libexec/kyb-agents/kyb-server"
+    assert managed.samefile(EXE)
+    env.pop("KYB_SERVER")
+    env["KYB_JOURNAL_BINARY"] = "/usr/bin/false"
+    moved = home / ".local/libexec/kyb-journal/bin/kyb-server"
+    moved.parent.mkdir(parents=True)
+    shutil.copy2(EXE, moved)
+    assert first == install() and managed.samefile(moved)
+    assert run(env, home, home / ".local/bin/kyb", "journal", "help").returncode == 0
+    assert json.loads(first[HOOKS["codex"]])["hooks"]["Stop"][0] == old["hooks"]["Stop"][0]
+    assert (home / ".agents/skills/kyb/references/journal.md").is_file()
+    for agent, rel in SERVERS.items():
+        if agent == "codex":  # the real Codex CLI is intentionally absent here
+            continue
+        entries = json.loads(first[rel])["mcp" if agent == "opencode" else "mcpServers"]
+        assert "kyb-journal" in entries and "kyb" in entries
+        assert str(managed) in json.dumps(entries["kyb-journal"])
+        if agent == "qwen":
+            assert entries["kyb"] == other["mcpServers"]["kyb"] and "existing" in entries
+    for rel in EXTENSIONS:
+        assert b'"global-hook"' in first[rel] and b"__KYB_EXECUTABLE__" not in first[rel]
+    env["KYB_SERVER"] = "localhost"
+    changed = install()
+    assert json.loads(changed[".claude.json"])["mcpServers"]["kyb"]["url"] == "http://localhost:1/mcp"
+    assert json.loads(changed[SERVERS["qwen"]])["mcpServers"]["kyb"] == other["mcpServers"]["kyb"]
+    assert rpc(env, home) is None
+    root = tmp / "unrelated"
+    run(env, tmp, "git", "init", "-q", root)
+    run(env, root, "git", "-c", "user.email=test@example.org", "-c", "user.name=Test", "commit", "--allow-empty", "-qm", "start")
+    assert rpc(env, root) == []
+    for agent, rel in HOOKS.items():
+        event = {"gemini": "BeforeAgent", "antigravity": "PreInvocation", "cursor": "beforeSubmitPrompt"}.get(agent, "UserPromptSubmit")
+        config = json.loads(first[rel])
+        handlers = config["kyb-journal-global" if agent == "antigravity" else "hooks"][event]
+        group, = handlers
+        cmd = group.get("hooks", [group])[0]["command"]
+        assert shlex.split(cmd) == [str(managed), "journal", "global-hook", agent, event]
+        payload = dict(cwd=str(root), session_id=agent, prompt="example prism"+agent)
+        if agent == "cursor":
+            payload.update(conversation_id=agent, workspace_roots=[str(root)])
+        if agent == "antigravity":
+            payload = dict(workspacePaths=[str(root)], invocationNum=0, conversationId=agent, lastUserInput=payload["prompt"])
+        run(env, home, *shlex.split(cmd), data=json.dumps(payload))
+        assert agent in str(rpc(env, root, "journal_search", {"q": "prism"+agent})), agent
+    assert not (root / ".codex").exists()
+    assert not (root / ".git/hooks/post-commit").exists()
+    assert not (home / ".git").exists()
+    disabled = tmp / "disabled"
+    run(env, tmp, "git", "init", "-q", disabled)
+    store = disabled / ".git/kyb"
+    store.mkdir()
+    (store / "no-capture").touch()
+    run(env, home, EXE, "journal", "global-hook", "codex", "Stop",
+        data=json.dumps(dict(cwd=str(disabled), session_id="test", last_assistant_message="sample")))
+    assert list(store.iterdir()) == [store / "no-capture"]
+    # Simulate a repository with a prior project hook. The global command must defer to it.
+    local = root / ".codex/hooks.json"
+    local.parent.mkdir()
+    custom = root / "custom"
+    custom.symlink_to(EXE)
+    local.write_text(json.dumps({"hooks": {
+        "UserPromptSubmit": [{"hooks": [{"command": f"'{custom}' journal hook codex UserPromptSubmit"}]}],
+        "PostToolUse": [{"matcher": "^Edit$", "hooks": [{"command": f"'{custom}' journal hook codex PostToolUse"}]}],
+    }}))
+    data = json.dumps(dict(cwd=str(root), session_id="overlap", turn_id="turn-1", prompt="duplicatequartz"))
+    run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
+    assert rpc(env, root, "journal_search", {"q": "duplicatequartz"})
+    run(env, root, EXE, "journal", "hook", "codex", "UserPromptSubmit", data=data)
+    assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 1
+    custom.unlink()
+    data = data.replace("turn-1", "turn-2")
+    run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
+    assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 2
+    read = json.dumps(dict(cwd=str(root), session_id="overlap", tool_name="Read", tool_response="filteredprism"))
+    run(env, root, EXE, "journal", "global-hook", "codex", "PostToolUse", data=read)
+    assert rpc(env, root, "journal_search", {"q": "filteredprism"})
+    bad = json.dumps(dict(session_id="unknown", prompt="misroutedprism"))
+    run(env, root, EXE, "journal", "global-hook", "copilot", "UserPromptSubmit", data=bad)
+    assert not rpc(env, root, "journal_search", {"q": "misroutedprism"})
+    js = """
+        import {readFile} from "node:fs/promises";
+        const [file, id] = process.argv.slice(1);
+        const plugin = (await import("data:text/javascript;base64," + (await readFile(file)).toString("base64"))).default;
+        const cwd = process.cwd(), text = "globaltest" + id, handlers = {};
+        const hook = (key, fn) => { handlers[key] = fn; };
+        if (id === "opencode") {
+            await plugin.setup({location:{directory:cwd}, session:{hook}, tool:{hook}, event:{async *subscribe(){}}});
+            await handlers.prompt({sessionID:id,prompt:{text}});
+        } else {
+            plugin({on:hook});
+            await handlers.input({text}, {cwd,sessionManager:{getSessionId:()=>id}});
+        }
+    """
+    for ext, name in zip(EXTENSIONS, ("pi", "omp", "opencode")):
+        run(env, root, shutil.which("node"), "--input-type=module", "-e", js, str(home / ext), name)
+        assert rpc(env, root, "journal_search", {"q": "globaltest"+name}), name
+    pi = root / ".pi/extensions/kyb-journal.ts"
+    pi.parent.mkdir(parents=True)
+    pi.touch()
+    for n in range(2):
+        for scope in ("hook", "global-hook"):
+            run(env, root, EXE, "journal", scope, "pi", "UserPromptSubmit",
+                data=json.dumps(dict(cwd=str(root), session_id="paired", prompt="identical", event_id=str(n))))
+    assert next(s for s in rpc(env, root, args={"limit": 30}) if s["session"] == "paired")["events"] == 2
+    assert not run(env, root, "git", "ls-files").stdout
+    # Launch the installed entry from outside Git, as an editor may do.
+    transport = json.loads(changed[".claude.json"])["mcpServers"]["kyb-journal"]
+    query = {"id": 2, "method": "tools/call", "params": {"name": "journal_recent", "arguments": {}}}
+    messages = [
+        {"id": 1, "method": "initialize", "params": {"capabilities": {"roots": {"listChanged": True}}}},
+        {"method": "notifications/initialized"},
+        query, {"id": "kyb-roots-1", "result": {"roots": [{"uri": root.as_uri()}]}},
+        {"method": "notifications/roots/list_changed"},
+        {"id": "kyb-roots-2", "result": {"roots": [{"uri": root.as_uri()}, {"uri": home.as_uri()}]}},
+        {**query, "id": 3},
+    ]
+    wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
+    output = run(env, home, transport["command"], *transport["args"], data=wire).stdout
+    replies = [json.loads(line) for line in output.splitlines()]
+    assert replies[1]["method"] == replies[3]["method"] == "roots/list"
+    assert json.loads(replies[2]["result"]["content"][0]["text"])
+    assert replies[4]["result"]["isError"]
+    messages = [*messages[:2], *[{**query, "id": i} for i in range(10, 43)],
+                {"method": "notifications/cancelled", "params": {"requestId": 11}}]
+    wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
+    errors = run(env, home, transport["command"], *transport["args"], data=wire).stdout.splitlines()[2:]
+    assert len(errors) == 32 and all("error" in json.loads(r) and json.loads(r)["id"] != 11 for r in errors)
+    print("global setup: repeat install, profiles, new events, MCP, scope and duplicate checks passed")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    check(Path(tmp).resolve())

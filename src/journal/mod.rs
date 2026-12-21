@@ -24,6 +24,7 @@ mod daemon;
 mod editor_hooks;
 mod fast;
 pub mod git;
+mod global;
 mod history;
 pub mod index;
 pub mod install;
@@ -116,7 +117,7 @@ fn log_failure(e: &anyhow::Error) {
     }
 }
 
-fn hook(rest: &[String]) {
+fn hook(rest: &[String], global: bool) {
     let run = || -> Result<()> {
         let (agent, event) = match rest {
             [a, e, ..] => (a.as_str(), e.as_str()),
@@ -124,25 +125,39 @@ fn hook(rest: &[String]) {
         };
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
-        let payload: Value = serde_json::from_str(&input)?;
+        let mut payload: Value = serde_json::from_str(&input)?;
+        if global && agent == "copilot" && !payload["cwd"].as_str().is_some_and(|s| std::path::Path::new(s).is_absolute()) {
+            return Ok(());
+        }
         if agent == "claude" && editor_hooks::foreign_claude_event(&payload) {
             return Ok(());
         }
-        let (agent, event, payload) = if matches!(agent, "antigravity" | "agy") {
-            let Some((name, normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
+        let (agent, event, payload) = if agent == "gemini" {
+            let Some(name) = global::gemini(event, &mut payload) else { return Ok(()) };
+            (agent, name, payload)
+        } else if matches!(agent, "antigravity" | "agy") {
+            let Some((name, mut normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
+            global::copy_identity(&payload, &mut normalized);
             ("antigravity", name, normalized)
         } else if matches!(agent, "cursor" | "copilot") {
-            let Some((name, normalized)) = editor_hooks::normalize(agent, event, &payload) else { return Ok(()) };
+            let Some((name, mut normalized)) = editor_hooks::normalize(agent, event, &payload) else { return Ok(()) };
+            global::copy_identity(&payload, &mut normalized);
             (agent, name, normalized)
         } else {
             (agent, event, payload)
         };
+        if global {
+            let Some(cwd) = payload["cwd"].as_str().filter(|s| std::path::Path::new(s).is_absolute()) else { return Ok(()) };
+            if Repo::find(std::path::Path::new(cwd))?.common.join("kyb/no-capture").exists() {
+                return Ok(());
+            }
+        }
         // A cancelled turn or missing transcript still ends a turn for GC.
         if event != "Stop"
-            || !matches!(agent, "pi" | "antigravity" | "opencode" | "cursor" | "copilot")
+            || !matches!(agent, "pi" | "omp" | "antigravity" | "opencode" | "cursor" | "copilot")
             || payload["last_assistant_message"].is_string()
         {
-            capture::record(agent, event, &payload)?;
+            global::record(agent, event, &payload, global)?;
         }
         if event == "Stop" {
             let cwd = payload["cwd"].as_str().unwrap_or(".");
@@ -172,14 +187,21 @@ pub fn cli(args: &[String]) -> Result<i32> {
         backfill::run()?;
         return Ok(0);
     }
-    if cmd == "hook" {
-        hook(rest); // never breaks the agent
+    if cmd == "global-template" {
+        let [agent, exe] = rest else { bail!("expected agent and absolute executable path") };
+        print!("{}", global::template(agent, exe)?);
+        return Ok(0);
+    }
+    if matches!(cmd.as_str(), "hook" | "global-hook") {
+        hook(rest, cmd == "global-hook"); // never breaks the agent
         if rest.first().is_some_and(|a| a == "cursor") {
             if rest.get(1).is_some_and(|e| e == "beforeSubmitPrompt") {
                 println!("{}", serde_json::json!({"continue":true}));
             } else {
                 println!("{{}}");
             }
+        } else if rest.first().is_some_and(|a| a == "gemini") {
+            println!("{{}}");
         } else if rest.first().is_some_and(|a| matches!(a.as_str(), "antigravity" | "agy")) {
             // No input edits, permission decisions, or continuation requests.
             if rest.get(1).is_some_and(|e| e == "Stop") {
@@ -195,6 +217,10 @@ pub fn cli(args: &[String]) -> Result<i32> {
         return Ok(0);
     }
     let cwd = std::env::current_dir()?;
+    if cmd == "mcp" {
+        mcp::serve(Repo::find(&cwd).ok())?;
+        return Ok(0);
+    }
     let repo = Repo::find(&cwd)?;
     match cmd.as_str() {
         "link" => {
@@ -323,7 +349,6 @@ pub fn cli(args: &[String]) -> Result<i32> {
                 println!("{line}");
             }
         }
-        "mcp" => mcp::serve(repo)?,
         other => {
             eprintln!("unknown journal command {other}\n{USAGE}");
             return Ok(2);
