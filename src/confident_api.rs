@@ -53,9 +53,10 @@ fn kind_of(explicit: Option<&str>, gist: &str) -> Result<String, Reply> {
     }
 }
 
-async fn query_vector(st: &AppState, gist: &str) -> Option<Vec<f32>> {
-    match st.semantic.as_ref()?.embed_query(gist).await {
-        Ok(v) => Some(v),
+async fn query_vector(st: &AppState, gist: &str) -> Option<(Vec<f32>, f32)> {
+    let sem = st.semantic.as_ref()?;
+    match sem.embed_query(gist).await {
+        Ok(v) => Some((v, sem.same_topic)),
         Err(e) => {
             eprintln!("kyb: confident check falls back to words: {e:#}");
             None
@@ -65,14 +66,11 @@ async fn query_vector(st: &AppState, gist: &str) -> Option<Vec<f32>> {
 
 async fn run_check(st: &AppState, q: &Query<'_>) -> Check {
     let qvec = query_vector(st, q.gist).await;
-    st.confident.check(q, qvec.as_deref())
+    st.confident.check(q, qvec.as_ref().map(|(v, floor)| (v.as_slice(), *floor)))
 }
 
 /// At most this many lessons ride along with a check.
 const LESSONS_IN_CHECK: usize = 3;
-/// How close in meaning a lesson must be to the step to be shown (bge-base-en-v1.5
-/// cosine; the same bar as a precedent in confident_index).
-const LESSON_SIMILARITY: f32 = 0.62;
 /// How many of the closest entries are looked through for lessons.
 const LESSON_WINDOW: usize = 150;
 
@@ -88,7 +86,7 @@ async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
         // keeps runbooks and service notes on a common topic from crowding a lesson out.
         match sem.search(gist, LESSON_WINDOW).await {
             Ok(scored) => {
-                for (key, _) in scored.into_iter().filter(|(_, s)| *s >= LESSON_SIMILARITY) {
+                for (key, _) in scored.into_iter().filter(|(_, s)| *s >= sem.same_topic) {
                     if found.len() >= LESSONS_IN_CHECK {
                         break;
                     }

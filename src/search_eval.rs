@@ -22,10 +22,18 @@
 //! CI job that has the model runs it, and the floors at the end turn a drop in
 //! quality into a failed build:
 //!     KYB_MODEL=<dir with model.onnx and tokenizer.json> scripts/eval-search.sh
+//!
+//! languages_eval asks the same thirty questions in fourteen languages of the English base
+//! grown by base-more.jsonl, with the model in KYB_MULTILINGUAL_MODEL
+//! (scripts/multilingual-model.sh). A question whose expected key is `-` has no answer in
+//! the base: it is left out of the scores, and only the similarity of its nearest entry is
+//! printed, next to that of the answerable ones.
 
 use crate::api_tests::call;
-use crate::{auth, build_app, build_state_with, config, embed, exact_match, index};
-use axum::http::StatusCode;
+use crate::{
+    auth, build_app, build_state_with, config, embed, exact_match, index, model, rebuild_vectors,
+    store,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -37,6 +45,26 @@ const CANDIDATES: usize = 24;
 /// Measured 61 and 81 of 85 with the pinned bge-base-en-v1.5 int8 model; the
 /// margin absorbs int8 arithmetic differing slightly between CPUs.
 const FLOOR: (usize, usize) = (59, 78);
+/// What each language must keep of its thirty questions in recall@5: three
+/// below the worse of two runs of the pinned Arctic model. The runs differ by a question or
+/// two, because an int8 vector depends slightly on the batch it was computed in.
+const LANGUAGE_FLOORS: [(&str, usize); 15] = [
+    ("en", 23),
+    ("ru", 17),
+    ("fr", 22),
+    ("de", 23),
+    ("es", 22),
+    ("pt", 21),
+    ("it", 22),
+    ("pl", 18),
+    ("tr", 9),
+    ("zh", 17),
+    ("ja", 16),
+    ("ko", 17),
+    ("ar", 18),
+    ("hi", 16),
+    ("mixed", 14),
+];
 
 struct Question {
     kind: String,
@@ -94,39 +122,94 @@ impl Tally {
     }
 }
 
+/// The model directory `var` names, or `fallback` in the repository; None without a model there.
+fn model_in(var: &str, fallback: &str) -> Option<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let model = std::env::var(var).unwrap_or_else(|_| root.join(fallback).display().to_string());
+    if Path::new(&model).join("model.onnx").is_file() {
+        return Some(model);
+    }
+    eprintln!("skipped, no model.onnx in {model} (set {var})");
+    None
+}
+
 #[tokio::test]
 async fn search_eval() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let model =
-        std::env::var("KYB_MODEL").unwrap_or_else(|_| root.join("model").display().to_string());
-    if !Path::new(&model).join("model.onnx").is_file() {
-        eprintln!("search_eval: skipped, no model.onnx in {model} (set KYB_MODEL)");
+    let Some(model) = model_in("KYB_MODEL", "model") else {
         return;
-    }
+    };
+    let shipped = evaluate(&model, &["base.jsonl"], "questions.tsv").await;
+    let (top1, at5, n) = shipped.get("all");
+    assert!(
+        top1 >= FLOOR.0 && at5 >= FLOOR.1,
+        "search got worse on eval/search: top-1 {top1}/{n}, recall@{TOP} {at5}/{n}, floors {FLOOR:?}"
+    );
+    let (exact_first, _, exact_n) = shipped.get("exact");
+    assert_eq!(
+        exact_first, exact_n,
+        "a query naming a key or a whole title must put that entry first"
+    );
+}
+
+/// A question in any of these languages finds the English entry that answers it.
+#[tokio::test]
+async fn languages_eval() {
+    let Some(model) = model_in("KYB_MULTILINGUAL_MODEL", "multilingual-model") else {
+        return;
+    };
+    let bases = ["base.jsonl", "base-more.jsonl"];
+    let shipped = evaluate(&model, &bases, "questions-languages.tsv").await;
+    let low: Vec<String> = LANGUAGE_FLOORS
+        .iter()
+        .filter(|(kind, floor)| shipped.get(kind).1 < *floor)
+        .map(|(kind, floor)| format!("{kind} {} (floor {floor})", shipped.cell(kind)))
+        .collect();
+    assert!(
+        low.is_empty(),
+        "recall@{TOP} below the floor: {}",
+        low.join(", ")
+    );
+}
+
+/// Asks every question of a fresh server over `bases`, prints the tables and returns the
+/// scores of the search as shipped.
+async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/search");
     let data = tempfile::tempdir().unwrap();
     let idx = tempfile::tempdir().unwrap();
     let cfg = config::Config {
         data_dir: data.path().to_path_buf(),
         index_dir: idx.path().to_path_buf(),
         audit_path: idx.path().join("audit.jsonl"),
-        model_dir: model.clone().into(),
+        model_dir: model.into(),
         addr: String::new(),
     };
-    let st = build_state_with(&cfg, auth::Auth::off()).unwrap();
-    let sem = st.semantic.as_ref().expect("the model must load");
-    let app = build_app(st.clone());
-
-    // the base, written the way agents write it, so every entry is embedded
-    let base = std::fs::read_to_string(root.join("eval/search/base.jsonl")).unwrap();
+    // the base is in the canon before the server starts, which then embeds all of it
+    let store = store::Store::open(data.path()).unwrap();
+    let base: String = bases
+        .iter()
+        .map(|b| std::fs::read_to_string(dir.join(b)).unwrap())
+        .collect();
     let mut titles: Vec<(String, String)> = vec![];
     for line in base.lines().filter(|l| !l.trim().is_empty()) {
-        let entry: Value = serde_json::from_str(line).unwrap();
-        let (status, v) = call(&app, "POST", "/knowledge", Some(entry.clone())).await;
-        assert_eq!(status, StatusCode::OK, "{v}");
-        let key = entry["key"].as_str().unwrap().to_string();
-        titles.push((key, entry["title"].as_str().unwrap().to_string()));
+        let v: Value = serde_json::from_str(line).unwrap();
+        let text = |field: &str| v[field].as_str().unwrap().to_string();
+        let entry = model::Entry {
+            key: text("key"),
+            title: text("title"),
+            body: text("body"),
+            tags: serde_json::from_value(v["tags"].clone()).unwrap(),
+            ..Default::default()
+        };
+        entry.validate().unwrap();
+        titles.push((entry.key.clone(), entry.title.clone()));
+        store.upsert(entry, "2026-12-21").unwrap();
     }
-    let qs = questions(&root.join("eval/search/questions.tsv"));
+    let st = build_state_with(&cfg, auth::Auth::off()).unwrap();
+    rebuild_vectors(&st).await;
+    let sem = st.semantic.as_ref().expect("the model must load");
+    let app = build_app(st.clone());
+    let qs = questions(&dir.join(file));
 
     let keys_of = |v: &Value| -> Vec<String> {
         let hits = v["hits"].as_array().unwrap();
@@ -134,12 +217,11 @@ async fn search_eval() {
             .map(|h| h["key"].as_str().unwrap().to_string())
             .collect()
     };
-    let enc = |q: &str| {
-        q.replace('%', "%25")
-            .replace(' ', "%20")
-            .replace('&', "%26")
-            .replace('?', "%3F")
-    };
+    let enc = |q: &str| -> String { q.bytes().map(|b| format!("%{b:02X}")).collect() };
+
+    // the similarity of the nearest entry by kind of question, and the vector side's time
+    let mut nearest: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut took: Vec<f32> = vec![];
 
     let (mut lexical, mut vector, mut shipped) =
         (Tally::default(), Tally::default(), Tally::default());
@@ -151,6 +233,13 @@ async fn search_eval() {
     let mut sweep: BTreeMap<(u32, u32), Tally> = BTreeMap::new();
     let mut misses: Vec<String> = vec![];
     for q in &qs {
+        let asked = std::time::Instant::now();
+        let near = sem.search(&q.text, CANDIDATES).await.unwrap();
+        took.push(asked.elapsed().as_secs_f32() * 1000.0);
+        nearest.entry(q.kind.clone()).or_default().push(near[0].1);
+        if q.want == ["-"] {
+            continue;
+        }
         let lexical_uri = format!("/search?q={}&limit={TOP}&semantic=false", enc(&q.text));
         let (_, v) = call(&app, "GET", &lexical_uri, None).await;
         lexical.add(&q.kind, &keys_of(&v), &q.want);
@@ -172,7 +261,6 @@ async fn search_eval() {
                 got.join(" ")
             ));
         }
-        let near = sem.search(&q.text, CANDIDATES).await.unwrap();
         let near_keys: Vec<String> = near.iter().map(|(k, _)| k.clone()).collect();
         vector.add(&q.kind, &near_keys, &q.want);
 
@@ -210,17 +298,18 @@ async fn search_eval() {
         }
     }
 
-    let kinds = ["paraphrase", "keyword", "exact", "all"];
+    let kinds: Vec<&str> = shipped.0.keys().map(String::as_str).collect();
+    let line = |name: &str, cells: Vec<String>| {
+        let cells: String = cells.iter().map(|c| format!(" {c:>14}")).collect();
+        println!("{name:<20}{cells}");
+    };
     println!(
         "\neval/search: {} entries, {} questions, model {model}",
         titles.len(),
         qs.len()
     );
     println!("each cell: top-1 / recall@{TOP} of questions\n");
-    println!(
-        "{:<20} {:>14} {:>14} {:>14} {:>14}",
-        "", kinds[0], kinds[1], kinds[2], kinds[3]
-    );
+    line("", kinds.iter().map(|k| k.to_string()).collect());
     let rows = [
         ("lexical (BM25)", &lexical),
         ("vector", &vector),
@@ -228,8 +317,7 @@ async fn search_eval() {
         ("fused, as shipped", &shipped),
     ];
     for (name, t) in rows {
-        let [a, b, c, d] = kinds.map(|k| t.cell(k));
-        println!("{name:<20} {a:>14} {b:>14} {c:>14} {d:>14}");
+        line(name, kinds.iter().map(|k| t.cell(k)).collect());
     }
     println!(
         "shipped: k={} weight={} (+ exact key or title first)",
@@ -258,14 +346,22 @@ async fn search_eval() {
         }
     }
 
-    let (top1, at5, n) = shipped.get("all");
-    assert!(
-        top1 >= FLOOR.0 && at5 >= FLOOR.1,
-        "search got worse on eval/search: top-1 {top1}/{n}, recall@{TOP} {at5}/{n}, floors {FLOOR:?}"
+    let at = |v: &[f32], p: f32| v[((v.len() - 1) as f32 * p).round() as usize];
+    println!("\nsimilarity of the nearest entry, p10 / p50 / p90:");
+    for (kind, sims) in &mut nearest {
+        sims.sort_by(f32::total_cmp);
+        println!(
+            "  {kind:<14} {:.3} {:.3} {:.3}",
+            at(sims, 0.1),
+            at(sims, 0.5),
+            at(sims, 0.9)
+        );
+    }
+    took.sort_by(f32::total_cmp);
+    println!(
+        "vector search, ms: p50 {:.1} p95 {:.1}",
+        at(&took, 0.5),
+        at(&took, 0.95)
     );
-    let (exact_first, _, exact_n) = shipped.get("exact");
-    assert_eq!(
-        exact_first, exact_n,
-        "a query naming a key or a whole title must put that entry first"
-    );
+    shipped
 }
