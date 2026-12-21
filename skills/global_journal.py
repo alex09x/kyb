@@ -204,7 +204,17 @@ def stable_binary(exe):
     link = HOME / ".local/libexec/kyb-agents/kyb-server"
     if link.parent.is_symlink() or (link.exists() and not link.is_symlink()):
         raise ValueError("refusing to overwrite a custom journal executable")
-    if target == link or (link.is_symlink() and target.resolve(strict=True) == link.resolve()):
+    path = target
+    for _ in range(40):
+        path = path.parent.resolve() / path.name
+        if path == link.parent.resolve() / link.name:
+            return str(link)
+        if not path.is_symlink():
+            break
+        path = path.parent / os.readlink(path)
+    else:
+        raise ValueError("journal executable link chain is too deep")
+    if link.is_symlink() and Path(os.readlink(link)) == target:
         return str(link)
     link.parent.mkdir(parents=True, exist_ok=True)
     tmp = link.with_name(uuid.uuid4().hex)

@@ -50,7 +50,8 @@ server_bin=""
 for candidate in "${KYB_JOURNAL_BINARY:-}" "$HOME/.local/bin/kyb-server" \
                  "$HOME/.local/libexec/kyb-journal/bin/kyb-server" "$(dirname "$cli_bin")/kyb-server" \
                  "$(command -v kyb-server || true)" "$HOME/.local/libexec/kyb-agents/kyb-server"; do
-  if [[ "$candidate" == /* && -f "$candidate" && -x "$candidate" ]] &&
+  if [[ -n "$candidate" && "$candidate" != /* ]]; then candidate="$PWD/$candidate"; fi
+  if [[ -f "$candidate" && -x "$candidate" ]] &&
      "$candidate" journal global-template codex "$candidate" 2>/dev/null | grep -q 'global-hook codex'; then
     server_bin="$candidate"
     break

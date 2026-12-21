@@ -144,8 +144,11 @@ fn hook(rest: &[String], global: bool) {
         } else {
             (agent, event, payload)
         };
-        if global && !payload["cwd"].as_str().is_some_and(|s| std::path::Path::new(s).is_absolute()) {
-            return Ok(());
+        if global {
+            let Some(cwd) = payload["cwd"].as_str().filter(|s| std::path::Path::new(s).is_absolute()) else { return Ok(()) };
+            if Repo::find(std::path::Path::new(cwd))?.common.join("kyb/no-capture").exists() {
+                return Ok(());
+            }
         }
         // A cancelled turn or missing transcript still ends a turn for GC.
         if event != "Stop"

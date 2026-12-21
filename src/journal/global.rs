@@ -87,9 +87,6 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
         return Ok(());
     }
     let repo = Repo::find(Path::new(cwd))?;
-    if global && repo.common.join("kyb/no-capture").exists() {
-        return Ok(());
-    }
     let family = if agent == "omp" { "pi" } else { agent };
     let file = agent_hooks::file(family).ok().map(|f| repo.top.join(f));
     let write = || super::capture::record(agent, event, payload);
@@ -113,7 +110,15 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
         .and_then(|s| std::fs::metadata(s).ok())
         .filter(|m| m.is_file() && m.len() > 0)
         .map(|m| m.len());
-    if occurrence.is_none() && offset.is_none() {
+    // The two JS extensions receive the same event in the same host process.
+    // Pair only opposite handlers in that process, within one dispatch window.
+    #[cfg(unix)]
+    let extension_host = matches!(family, "pi" | "opencode")
+        .then(|| unsafe { libc::getppid() })
+        .filter(|pid| *pid > 1);
+    #[cfg(not(unix))]
+    let extension_host = None::<i32>;
+    if occurrence.is_none() && offset.is_none() && extension_host.is_none() {
         write()?;
         return Ok(());
     }
@@ -124,6 +129,7 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
             event,
             &repo.top,
             payload,
+            extension_host,
             occurrence.is_none().then_some(offset)
         ))?)
     );
@@ -158,7 +164,8 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
     let mut buf = String::new();
     let _ = (&mut file).take(65536).read_to_string(&mut buf);
     let mut receipts: Vec<(String, String, std::time::SystemTime)> = serde_json::from_str(&buf).unwrap_or_default();
-    receipts.retain(|(_, _, at)| now.duration_since(*at).unwrap_or_default().as_secs() < 15);
+    let window = if extension_host.is_some() { 2 } else { 15 };
+    receipts.retain(|(_, _, at)| now.duration_since(*at).unwrap_or_default().as_secs() < window);
     if let Some(i) = receipts.iter().position(|(id, who, _)| id == &key && who != scope) {
         receipts.swap_remove(i);
     } else if write()?.is_some() {

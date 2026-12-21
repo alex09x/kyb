@@ -112,6 +112,14 @@ def check(tmp):
     assert not (root / ".codex").exists()
     assert not (root / ".git/hooks/post-commit").exists()
     assert not (home / ".git").exists()
+    disabled = tmp / "disabled"
+    run(env, tmp, "git", "init", "-q", disabled)
+    store = disabled / ".git/kyb"
+    store.mkdir()
+    (store / "no-capture").touch()
+    run(env, home, EXE, "journal", "global-hook", "codex", "Stop",
+        data=json.dumps(dict(cwd=str(disabled), session_id="test", last_assistant_message="sample")))
+    assert list(store.iterdir()) == [store / "no-capture"]
     # Simulate a repository with a prior project hook. The global command must defer to it.
     local = root / ".codex/hooks.json"
     local.parent.mkdir()
@@ -153,6 +161,14 @@ def check(tmp):
     for ext, name in zip(EXTENSIONS, ("pi", "omp", "opencode")):
         run(env, root, shutil.which("node"), "--input-type=module", "-e", js, str(home / ext), name)
         assert rpc(env, root, "journal_search", {"q": "globaltest"+name}), name
+    pi = root / ".pi/extensions/kyb-journal.ts"
+    pi.parent.mkdir(parents=True)
+    pi.touch()
+    for _ in range(2):
+        for scope in ("hook", "global-hook"):
+            run(env, root, EXE, "journal", scope, "pi", "UserPromptSubmit",
+                data=json.dumps(dict(cwd=str(root), session_id="paired", prompt="identical")))
+    assert next(s for s in rpc(env, root, args={"limit": 30}) if s["session"] == "paired")["events"] == 2
     assert not run(env, root, "git", "ls-files").stdout
     # Launch the installed entry from outside Git, as an editor may do.
     transport = json.loads(changed[".claude.json"])["mcpServers"]["kyb-journal"]
