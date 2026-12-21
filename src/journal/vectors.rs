@@ -29,8 +29,11 @@ const SEARCH_BUDGET: Duration = Duration::from_secs(5);
 
 pub(super) fn model_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/kyb/model"));
+    // macOS can return the user-level launcher symlink. The packaged model
+    // lives under the binary's installation prefix, including a Homebrew Cellar.
     let share = std::env::current_exe()
         .ok()
+        .and_then(|exe| exe.canonicalize().ok())
         .and_then(|exe| Some(exe.parent()?.parent()?.join("share/kyb")));
     let bundled = share.as_ref().map(|p| p.join("granite-97m-r2-int8"));
     let legacy = share.map(|p| p.join("bge-base-en-v1.5-int8"));
