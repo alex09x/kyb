@@ -51,8 +51,17 @@ for candidate in "${KYB_JOURNAL_BINARY:-}" "$HOME/.local/bin/kyb-server" \
                  "$HOME/.local/libexec/kyb-journal/bin/kyb-server" "$(dirname "$cli_bin")/kyb-server" \
                  "$(command -v kyb-server || true)" "$HOME/.local/libexec/kyb-agents/kyb-server"; do
   if [[ -n "$candidate" && "$candidate" != /* ]]; then candidate="$PWD/$candidate"; fi
-  if [[ -f "$candidate" && -x "$candidate" ]] &&
-     "$candidate" journal global-template codex "$candidate" 2>/dev/null | grep -q 'global-hook codex'; then
+  if [[ -f "$candidate" && -x "$candidate" ]] && python3 - "$candidate" <<'PY'
+import subprocess, sys
+exe = sys.argv[1]
+try:
+    result = subprocess.run([exe, "journal", "global-template", "codex", exe],
+                            capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
+except (OSError, subprocess.TimeoutExpired):
+    sys.exit(1)
+sys.exit(0 if result.returncode == 0 and b"global-hook codex" in result.stdout else 1)
+PY
+  then
     server_bin="$candidate"
     break
   fi

@@ -6,6 +6,16 @@
 // SPDX-License-Identifier: MIT
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+
+// Global and project extensions may receive the same event object. Share its
+// ID, never the text. Two submissions with identical text remain distinct.
+function dispatchID(event) {
+    const slot = Symbol.for("kyb.journal.event.ids");
+    const ids = globalThis[slot] ??= new WeakMap();
+    if (!ids.has(event)) ids.set(event, randomUUID());
+    return ids.get(event);
+}
 
 const executable = "__KYB_EXECUTABLE__";
 
@@ -73,7 +83,7 @@ async function setup(context) {
     const registrations = await Promise.all([
         context.session.hook("prompt", async ({ sessionID, prompt }) => {
             const said = typeof prompt?.text === "string" ? prompt.text : "";
-            if (said.trim()) await append(sessionID, "UserPromptSubmit", { prompt: said });
+            if (said.trim()) await append(sessionID, "UserPromptSubmit", { prompt: said, event_id: prompt.id ?? dispatchID(prompt) });
         }),
         context.tool.hook("execute.after", async call => {
             const failed = call.status === "error";
@@ -114,7 +124,7 @@ async function setup(context) {
             if (event.type !== "session.execution.succeeded") continue;
             const answer = [...turn.parts].sort(([a], [b]) => a - b).map(([, part]) => part).join("\n");
             // queued, not awaited: a slow write must not hold up the events of other sessions
-            const write = append(data.sessionID, "Stop", answer.trim() ? { last_assistant_message: answer } : {});
+            const write = append(data.sessionID, "Stop", answer.trim() ? { last_assistant_message: answer, event_id: event.id ?? dispatchID(event) } : {});
             writes.add(write);
             write.finally(() => writes.delete(write));
         }
@@ -141,7 +151,7 @@ async function legacy({ directory }) {
     }
     function submit(id, turn, prompt) {
         if (prompt.trim() && !turn.pending) {
-            turn.pending = append(id, "UserPromptSubmit", { prompt });
+            turn.pending = append(id, "UserPromptSubmit", { prompt, event_id: turn.user ?? dispatchID(turn) });
             turn.prompts.clear();
         }
         return turn.pending;
@@ -213,7 +223,7 @@ async function legacy({ directory }) {
                 if (turn.assistant && !turn.done) return;
                 active.delete(id);
                 const answer = [...turn.parts.values()].join("\n");
-                await append(id, "Stop", answer.trim() ? { last_assistant_message: answer } : {});
+                await append(id, "Stop", answer.trim() ? { last_assistant_message: answer, event_id: turn.assistant ?? dispatchID(event) } : {});
             }
         }
     };

@@ -164,10 +164,10 @@ def check(tmp):
     pi = root / ".pi/extensions/kyb-journal.ts"
     pi.parent.mkdir(parents=True)
     pi.touch()
-    for _ in range(2):
+    for n in range(2):
         for scope in ("hook", "global-hook"):
             run(env, root, EXE, "journal", scope, "pi", "UserPromptSubmit",
-                data=json.dumps(dict(cwd=str(root), session_id="paired", prompt="identical")))
+                data=json.dumps(dict(cwd=str(root), session_id="paired", prompt="identical", event_id=str(n))))
     assert next(s for s in rpc(env, root, args={"limit": 30}) if s["session"] == "paired")["events"] == 2
     assert not run(env, root, "git", "ls-files").stdout
     # Launch the installed entry from outside Git, as an editor may do.
