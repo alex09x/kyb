@@ -238,6 +238,8 @@ pub(super) enum Repair<'a> {
 }
 
 pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Query, until: Instant) -> Result<bool> {
+    // Bulk imports and detached workers may be the first reader after upgrade.
+    super::derived::ensure(db)?;
     let before = current(db)?;
     if matches!(policy, Repair::Pinned(Some(stamp)) if Some(stamp) != before.as_deref()) {
         return Ok(false);
@@ -245,9 +247,9 @@ pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Q
     let (filters, mut args) = filter.filters();
     let pending = {
         let mut st = db.prepare(&format!(
-            "SELECT c.id,e.text,c.start,c.end FROM chunks c JOIN events e ON e.rowid=c.event
-             LEFT JOIN vectors v ON v.chunk=c.id WHERE v.chunk IS NULL AND e.cold=0 AND e.text!=''
-             {filters} ORDER BY c.id DESC LIMIT ?"
+            "SELECT c.id,e.text,c.start,c.end FROM journal_pending p
+             CROSS JOIN chunks c ON c.id=p.chunk CROSS JOIN events e ON e.rowid=c.event
+             WHERE e.cold=0 AND e.text!='' {filters} ORDER BY p.chunk DESC LIMIT ?"
         ))?;
         args.push(rusqlite::types::Value::Integer((BATCH + 1) as i64));
         let rows = st.query_map(rusqlite::params_from_iter(args), |r| {

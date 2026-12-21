@@ -125,6 +125,39 @@ fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<(Hit, 
     Ok(rows)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Match {
+    score: f32,
+    event: i64,
+    start: i64,
+    at: i64,
+}
+
+impl Match {
+    fn ahead(self, other: Self) -> bool {
+        self.score > other.score || (self.score == other.score && self.at > other.at)
+    }
+}
+
+/// Maintain a stable top N of distinct events. A single long event can own
+/// arbitrarily many of the highest-scoring chunks, so a fixed chunk cut is unsafe.
+/// With a full list the common path only compares against the last winner.
+fn consider(best: &mut Vec<Match>, candidate: Match, n: usize) {
+    if n == 0 || (best.len() == n && !candidate.ahead(best[n - 1])) {
+        return;
+    }
+    if let Some(i) = best.iter().position(|item| item.event == candidate.event) {
+        if !candidate.ahead(best[i]) {
+            return;
+        }
+        best.remove(i);
+    } else if best.len() == n {
+        best.pop();
+    }
+    let pos = best.partition_point(|item| !candidate.ahead(*item));
+    best.insert(pos, candidate);
+}
+
 /// The events whose chunks are nearest to `query`. Scoring and reading the winners happen in
 /// the caller's read transaction: a rebuild in between reuses event rowids, and the pair read
 /// back must be the pair that was scored.
@@ -136,25 +169,67 @@ fn semantic(db: &Connection, q: &Query, query: &[f32], n: usize) -> Result<Vec<H
          WHERE length(v.vec) > 0{filters}"
     );
     let mut st = db.prepare(&sql)?;
-    let mut scored: Vec<(f32, i64, i64, i64)> = st
-        .query_map(params_from_iter(args), |r| {
-            let vec: Vec<u8> = r.get(3)?;
-            Ok((dot_q(query, &vec), r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.3.cmp(&a.3)));
-    let mut seen = std::collections::HashSet::new();
-    let mut st = db.prepare(&format!("{HIT_SQL} FROM events e JOIN chunks c ON c.event = e.rowid WHERE e.rowid = ?1 AND c.start = ?2"))?;
-    let mut out = vec![];
-    for (_, event, start, _) in scored {
-        if out.len() >= n {
-            break;
-        }
-        if seen.insert(event) {
-            out.extend(st.query_row(params![event, start], hit_of).ok());
+    let mut scored = Vec::new();
+    let mut rows = st.query(params_from_iter(args))?;
+    while let Some(row) = rows.next()? {
+        let score = dot_q(query, row.get_ref(3)?.as_blob()?);
+        let item = Match {
+            score,
+            event: row.get(0)?,
+            start: row.get(1)?,
+            at: row.get(2)?,
+        };
+        // Large explicit CLI limits would make sorted insertion quadratic.
+        if n > 128 {
+            scored.push(item);
+        } else {
+            consider(&mut scored, item, n);
         }
     }
+    if n > 128 {
+        scored.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.at.cmp(&a.at))
+        });
+        let mut seen = std::collections::HashSet::new();
+        scored.retain(|m| seen.insert(m.event));
+        scored.truncate(n);
+    }
+    let mut st = db.prepare(&format!(
+        "{HIT_SQL} FROM events e JOIN chunks c ON c.event = e.rowid WHERE e.rowid = ?1 AND c.start = ?2"
+    ))?;
+    let mut out = vec![];
+    for item in scored {
+        out.push(st.query_row(params![item.event, item.start], hit_of)?);
+    }
     Ok(out)
+}
+
+#[test]
+fn semantic_top_matches_stable_sort_for_repeated_events_and_ties() {
+    let mut input = Vec::new();
+    for i in 0..2400 {
+        let event = if i < 700 { 1 } else { i * 17 % 101 };
+        input.push(Match {
+            score: ((i * 23) % 19) as f32,
+            event,
+            start: i,
+            at: event % 5,
+        });
+    }
+    let mut expected = input.clone();
+    expected.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.at.cmp(&a.at)));
+    let mut seen = std::collections::HashSet::new();
+    expected.retain(|item| seen.insert(item.event));
+    for n in [0, 1, 5, 24, 32, 120] {
+        let mut best = Vec::new();
+        for item in &input {
+            consider(&mut best, *item, n);
+        }
+        assert_eq!(best, expected[..n.min(expected.len())]);
+    }
 }
 
 fn latest(db: &Connection, q: &Query, n: usize) -> Result<Vec<Hit>> {
@@ -165,7 +240,9 @@ fn latest(db: &Connection, q: &Query, n: usize) -> Result<Vec<Hit>> {
     );
     args.push(rusqlite::types::Value::Integer(n as i64));
     let mut st = db.prepare(&sql)?;
-    let rows = st.query_map(params_from_iter(args), hit_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = st
+        .query_map(params_from_iter(args), hit_of)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
@@ -184,8 +261,14 @@ pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vect
     let read = || -> Result<(Scored, Vec<Hit>)> {
         let lex = lexical(db, &query, &fts, budget)?;
         // vectors of another model (a search with another one ran meanwhile) are not compared
-        let current: Option<String> = db.query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0)).ok();
-        let sem = if current.as_deref() == Some(stamp.as_str()) { semantic(db, &query, &qvec, budget)? } else { vec![] };
+        let current: Option<String> = db
+            .query_row("SELECT value FROM meta WHERE key = 'embedding'", [], |r| r.get(0))
+            .ok();
+        let sem = if current.as_deref() == Some(stamp.as_str()) {
+            semantic(db, &query, &qvec, budget)?
+        } else {
+            vec![]
+        };
         Ok((lex, sem))
     };
     let got = read();

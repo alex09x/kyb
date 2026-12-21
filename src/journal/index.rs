@@ -29,7 +29,7 @@ pub use super::query::parse_query;
 pub const CHUNK_CHARS: usize = 1200;
 const OVERLAP_CHARS: usize = 150;
 
-const SCHEMA: &str = "
+pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
   commit_sha TEXT PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, type TEXT NOT NULL,
   agent TEXT, at INTEGER NOT NULL, head TEXT, branch TEXT, files TEXT NOT NULL DEFAULT '[]',
@@ -48,7 +48,11 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 pub fn connect(repo: &Repo) -> Result<Connection> {
-    connect_within(repo, Duration::from_secs(10))
+    let db = connect_within(repo, Duration::from_secs(10))?;
+    // A capture hook uses connect_within directly and never pays the one-time
+    // cost of upgrading an existing journal before its Git append.
+    super::derived::ensure(&db)?;
+    Ok(db)
 }
 
 /// `connect`, waiting at most `wait` for a writer that holds the index. A hook passes a short
@@ -286,10 +290,9 @@ pub fn catch_up(repo: &Repo, db: &Connection) -> Result<()> {
     // a writer killed between its git append and its index write leaves no mark, only a gap:
     // event numbers run 1, 2, 3... in each session, so fewer indexed events than the highest
     // number means one is missing, and that session is checked whole
-    // SQLite returns the bare column commit_sha from the row holding the
-    // sole MAX. Read before Git so an append in between is only ever ahead.
+    // Read before Git so an append in between is only ever ahead.
     let mut indexed: std::collections::HashMap<String, (String, i64, i64)> = {
-        let mut st = db.prepare("SELECT session,commit_sha,MAX(seq),COUNT(*) FROM events GROUP BY session")?;
+        let mut st = db.prepare(super::derived::TIPS)?;
         let rows = st.query_map([], |r| Ok((Repo::ref_for(&r.get::<_, String>(0)?), (r.get(1)?, r.get(2)?, r.get(3)?))))?;
         rows.collect::<rusqlite::Result<_>>()?
     };

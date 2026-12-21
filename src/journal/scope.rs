@@ -24,6 +24,7 @@ use super::link::Span;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 const DATE_SLACK_S: i64 = 30 * 86400;
 
@@ -40,7 +41,11 @@ pub fn default_branch(repo: &Repo) -> String {
         return b.to_string();
     }
     for b in ["main", "master"] {
-        if !repo.git(&["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")]).trim().is_empty() {
+        if !repo
+            .git(&["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")])
+            .trim()
+            .is_empty()
+        {
             return b.to_string();
         }
     }
@@ -64,6 +69,32 @@ pub(super) fn born(repo: &Repo) -> Option<(i64, String)> {
     Some((at.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()?, sha.to_string()))
 }
 
+// Only retain immutable ancestry, never the session visibility decision. The
+// default branch, fork time and linked spans are read afresh on every open.
+#[derive(PartialEq)]
+struct Walk {
+    common: std::path::PathBuf,
+    head: String,
+    candidates: Vec<String>,
+}
+
+static LAST_WALK: Mutex<Option<(Walk, HashSet<String>)>> = Mutex::new(None);
+
+fn cacheable(repo: &Repo) -> bool {
+    // In these repositories ancestry can change without HEAD moving.
+    if ["shallow", "info/grafts"]
+        .iter()
+        .any(|f| repo.common.join(f).try_exists().unwrap_or(true))
+        || ["GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"]
+            .iter()
+            .any(|k| std::env::var_os(k).is_some())
+    {
+        return false;
+    }
+    repo.git_checked(&["for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/"])
+        .is_ok_and(|s| s.trim().is_empty())
+}
+
 /// The commits among `shas` that `head`'s history holds. The walk goes back only to a month
 /// before the oldest of them, so a long project history is not read whole; the month is
 /// slack for commit dates that go backwards (skewed clocks, rewritten history).
@@ -71,22 +102,49 @@ pub fn reachable(repo: &Repo, head: &str, shas: &[String]) -> HashSet<String> {
     if shas.is_empty() {
         return HashSet::new();
     }
+    if shas.len() == 1 && shas[0] == head {
+        return HashSet::from([head.to_owned()]);
+    }
+    let key = cacheable(repo).then(|| Walk {
+        common: repo.common.clone(),
+        head: head.to_owned(),
+        candidates: shas.to_vec(),
+    });
+    if let Some(key) = &key {
+        if let Some((_, reach)) = LAST_WALK.lock().unwrap().as_ref().filter(|(old, _)| old == key) {
+            return reach.clone();
+        }
+    }
     // gc removes the commits of a deleted, unmerged branch: those are not in any history
-    let check = repo.git_input(&["cat-file", "--batch-check=%(objectname) %(objecttype)"], &(shas.join("\n") + "\n"));
+    let check = repo.git_input(
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        &(shas.join("\n") + "\n"),
+    );
     let existing: Vec<&str> = check.lines().filter_map(|l| l.strip_suffix(" commit")).collect();
     if existing.is_empty() {
         return HashSet::new();
     }
     let dates = repo.git_input(&["log", "--no-walk", "--stdin", "--format=%ct"], &(existing.join("\n") + "\n"));
-    let Some(oldest) = dates.lines().filter_map(|l| l.trim().parse::<i64>().ok()).min() else { return HashSet::new() };
-    let wanted: HashSet<&str> = existing.into_iter().collect();
+    let Some(oldest) = dates.lines().filter_map(|l| l.trim().parse::<i64>().ok()).min() else {
+        return HashSet::new();
+    };
+    let wanted: HashSet<&str> = existing.iter().copied().collect();
     // `--since-as-filter` walks past an old commit to newer ones behind it (a skewed clock);
     // plain `--since` stops there, and is only the fallback for a git older than 2.37
     let since = oldest - DATE_SLACK_S;
-    let list = repo
-        .git_checked(&["rev-list", &format!("--since-as-filter={since}"), head])
-        .unwrap_or_else(|_| repo.git(&["rev-list", &format!("--since={since}"), head]));
-    list.lines().filter(|c| wanted.contains(c)).map(String::from).collect()
+    let Ok(list) = repo.git_checked(&["rev-list", &format!("--since-as-filter={since}"), head]) else {
+        return repo
+            .git(&["rev-list", &format!("--since={since}"), head])
+            .lines()
+            .filter(|c| wanted.contains(c))
+            .map(String::from)
+            .collect();
+    };
+    let reach: HashSet<_> = list.lines().filter(|c| wanted.contains(c)).map(String::from).collect();
+    if let Some(key) = key.filter(|_| existing.len() == shas.len() && dates.lines().count() == shas.len()) {
+        *LAST_WALK.lock().unwrap() = Some((key, reach.clone()));
+    }
+    reach
 }
 
 /// Fill this connection's scope tables for the current checkout. A branch with no commit yet
@@ -105,8 +163,8 @@ pub fn prepare(repo: &Repo, db: &Connection) -> Result<()> {
         vec![]
     } else {
         let mut st = db.prepare(
-            "SELECT DISTINCT head FROM events WHERE COALESCE(head, '') != ''
-               AND (type = 'commit' OR COALESCE(branch, '') = ?1 OR (worktree = ?2 AND COALESCE(branch, '') = ''))",
+            "SELECT DISTINCT head FROM journal_heads
+               WHERE linked=1 OR branch=?1 OR (worktree=?2 AND branch='') ORDER BY head",
         )?;
         let rows = st.query_map(params![main, worktree], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
@@ -148,12 +206,17 @@ fn merged_spans(repo: &Repo, db: &Connection) -> Result<Vec<(String, Span)>> {
     Ok(rows
         .into_iter()
         .flat_map(|(sha, session)| {
-            let fast = journal.as_ref().and_then(|j| git2::Oid::from_str(&sha).ok().and_then(|o| super::fast::event(j, o)));
+            let fast = journal
+                .as_ref()
+                .and_then(|j| git2::Oid::from_str(&sha).ok().and_then(|o| super::fast::event(j, o)));
             // a store libgit2 cannot read (sha256) through git itself
             let ev: Option<serde_json::Value> =
                 fast.or_else(|| serde_json::from_str(&repo.jgit_soft(&["cat-file", "blob", &format!("{sha}:event.json")])).ok());
             // an event nobody can read shows nothing of its session but the commit event itself
-            ev.map(|e| Span::all(&e["data"])).unwrap_or_default().into_iter().map(move |s| (session.clone(), s))
+            ev.map(|e| Span::all(&e["data"]))
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |s| (session.clone(), s))
         })
         .collect())
 }
