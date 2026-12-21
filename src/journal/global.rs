@@ -10,6 +10,7 @@
 use super::{agent_hooks, git::Repo, install};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// Render from the same definitions as a project install, without touching a checkout.
@@ -95,7 +96,10 @@ pub(super) fn should_record(agent: &str, event: &str, payload: &Value) -> bool {
     }
     let Ok(text) = std::fs::read_to_string(path) else { return true };
     if matches!(agent, "pi" | "opencode") {
-        return !text.starts_with("// kyb-journal generated sha256=");
+        return !text.split_once('\n').is_some_and(|(header, js)| {
+            header == format!("// kyb-journal generated sha256={:x}", Sha256::digest(js.as_bytes()))
+                && js.contains(&format!("[\"journal\", \"hook\", \"{agent}\""))
+        });
     }
     let Ok(cfg) = serde_json::from_str::<Value>(&text) else {
         return true;
@@ -105,19 +109,29 @@ pub(super) fn should_record(agent: &str, event: &str, payload: &Value) -> bool {
     } else {
         &cfg["hooks"]
     };
-    if group["enabled"] == false {
-        return false;
+    if group["enabled"] == false || cfg["disableAllHooks"] == true {
+        return true;
     }
-    let suffix = format!("kyb-server' journal hook {agent} {event}");
-    fn contains(v: &Value, suffix: &str) -> bool {
+    let suffix = format!("' journal hook {agent} {event}");
+    fn contains(v: &Value, suffix: &str, tool: &str) -> bool {
         match v {
             Value::Object(o) => {
-                o.get("command").and_then(Value::as_str).is_some_and(|cmd| cmd.ends_with(suffix))
-                    || o.get("hooks").is_some_and(|h| contains(h, suffix))
+                if v["enabled"] == false || v["disabled"] == true {
+                    return false;
+                }
+                if let Some(pattern) = v["matcher"].as_str() {
+                    if !matches!(pattern, "" | "*" | ".*") && !regex::Regex::new(pattern).is_ok_and(|r| r.is_match(tool)) {
+                        return false;
+                    }
+                }
+                o.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| cmd.starts_with('\'') && cmd.ends_with(suffix))
+                    || o.get("hooks").is_some_and(|h| contains(h, suffix, tool))
             }
-            Value::Array(a) => a.iter().any(|h| contains(h, suffix)),
+            Value::Array(a) => a.iter().any(|h| contains(h, suffix, tool)),
             _ => false,
         }
     }
-    !contains(&group[event], &suffix)
+    !contains(&group[event], &suffix, payload["tool_name"].as_str().unwrap_or_default())
 }

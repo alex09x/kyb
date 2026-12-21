@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,8 +71,8 @@ def check(tmp):
     env["KYB_JOURNAL_BINARY"] = "/usr/bin/false"
     moved = home / ".local/libexec/kyb-journal/bin/kyb-server"
     moved.parent.mkdir(parents=True)
-    moved.symlink_to(EXE)
-    assert first == install() and managed.samefile(EXE)
+    shutil.copy2(EXE, moved)
+    assert first == install() and managed.samefile(moved)
     assert run(env, home, home / ".local/bin/kyb", "journal", "help").returncode == 0
     assert json.loads(first[HOOKS["codex"]])["hooks"]["Stop"][0] == old["hooks"]["Stop"][0]
     assert (home / ".agents/skills/kyb/references/journal.md").is_file()
@@ -110,13 +111,38 @@ def check(tmp):
     # Simulate a repository with a prior project hook. The global command must defer to it.
     local = root / ".codex/hooks.json"
     local.parent.mkdir()
-    local.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [
-        {"command": "'/bin/kyb-server' journal hook codex UserPromptSubmit"}]}]}}))
+    local.write_text(json.dumps({"hooks": {
+        "UserPromptSubmit": [{"hooks": [{"command": "'/bin/custom' journal hook codex UserPromptSubmit"}]}],
+        "PostToolUse": [{"matcher": "^Edit$", "hooks": [{"command": "'/bin/custom' journal hook codex PostToolUse"}]}],
+    }}))
     data = json.dumps(dict(cwd=str(root), session_id="overlap", prompt="duplicatequartz"))
     run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
     assert not rpc(env, root, "journal_search", {"q": "duplicatequartz"})
     run(env, root, EXE, "journal", "hook", "codex", "UserPromptSubmit", data=data)
     assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 1
+    read = json.dumps(dict(cwd=str(root), session_id="overlap", tool_name="Read", tool_response="filteredprism"))
+    run(env, root, EXE, "journal", "global-hook", "codex", "PostToolUse", data=read)
+    assert rpc(env, root, "journal_search", {"q": "filteredprism"})
+    bad = json.dumps(dict(session_id="unknown", prompt="misroutedprism"))
+    run(env, root, EXE, "journal", "global-hook", "copilot", "UserPromptSubmit", data=bad)
+    assert not rpc(env, root, "journal_search", {"q": "misroutedprism"})
+    js = """
+        import {readFile} from "node:fs/promises";
+        const [file, id] = process.argv.slice(1);
+        const plugin = (await import("data:text/javascript;base64," + (await readFile(file)).toString("base64"))).default;
+        const cwd = process.cwd(), text = "globaltest" + id, handlers = {};
+        const hook = (key, fn) => { handlers[key] = fn; };
+        if (id === "opencode") {
+            await plugin.setup({location:{directory:cwd}, session:{hook}, tool:{hook}, event:{async *subscribe(){}}});
+            await handlers.prompt({sessionID:id,prompt:{text}});
+        } else {
+            plugin({on:hook});
+            await handlers.input({text}, {cwd,sessionManager:{getSessionId:()=>id}});
+        }
+    """
+    for ext, name in zip(EXTENSIONS, ("pi", "omp", "opencode")):
+        run(env, root, shutil.which("node"), "--input-type=module", "-e", js, str(home / ext), name)
+        assert rpc(env, root, "journal_search", {"q": "globaltest"+name}), name
     assert not run(env, root, "git", "ls-files").stdout
     print("global setup: repeat install, profiles, new events, MCP, scope and duplicate checks passed")
 

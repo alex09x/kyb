@@ -16,6 +16,12 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 unset QWEN_HOME QWEN_PROJECT_DIR KYB_AGENT KYB_SESSION KYB_WORKSPACE
 unset CODEX_HOME CLAUDE_CONFIG_DIR XDG_CONFIG_HOME PI_CODING_AGENT_DIR COPILOT_HOME CURSOR_CONFIG_DIR OPENCODE_CONFIG_DIR
 unset KYB_SERVER KYB_JOURNAL_BINARY
+mkdir "$TEST_ROOT/tools"
+for name in codex kyb-server; do
+  printf '#!/bin/sh\nexit 1\n' > "$TEST_ROOT/tools/$name"
+  chmod +x "$TEST_ROOT/tools/$name"
+done
+export PATH="$TEST_ROOT/tools:$PATH"
 
 make_home() {
   local home="$1"

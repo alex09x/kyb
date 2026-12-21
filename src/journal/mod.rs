@@ -127,6 +127,9 @@ fn hook(rest: &[String], global: bool) {
         std::io::stdin().read_to_string(&mut input)?;
         let mut payload: Value = serde_json::from_str(&input)?;
         let original = event;
+        if global && agent == "copilot" && !payload["cwd"].as_str().is_some_and(|s| std::path::Path::new(s).is_absolute()) {
+            return Ok(());
+        }
         if agent == "claude" && editor_hooks::foreign_claude_event(&payload) {
             return Ok(());
         }
