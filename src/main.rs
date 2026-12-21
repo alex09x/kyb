@@ -603,10 +603,16 @@ async fn locked_write(st: &Arc<AppState>, build: impl FnOnce(&AppState) -> Built
         _ => None,
     };
     drop(w);
-    if let (Some(sem), Some((ticket, entry))) = (st.semantic.as_ref(), pending) {
-        if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
-            eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
-        }
+    if let Some((ticket, entry)) = pending {
+        // a task of its own: a client that hangs up must not leave the entry without vectors
+        let st = st.clone();
+        let _ = tokio::spawn(async move {
+            let Some(sem) = st.semantic.as_ref() else { return };
+            if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
+                eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
+            }
+        })
+        .await;
     }
     reply
 }
@@ -2138,7 +2144,8 @@ async fn reindex(State(st): St) -> Reply {
         Err(e) => err500(e),
         Ok((heads, hist)) => {
             if let Some(job) = vector_job {
-                finish_vector_rebuild(&st, job).await;
+                // a task of its own: a client that hangs up must not leave entries without vectors
+                let _ = tokio::spawn(async move { finish_vector_rebuild(&st, job).await }).await;
             }
             (StatusCode::OK, Json(json!({"ok": true, "head_docs": heads, "history_docs": hist})))
         }
