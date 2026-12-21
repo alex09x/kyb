@@ -162,9 +162,6 @@ fn retired(st: &AppState, r: RetireReq) -> Built {
     Ok((entry, json!({ "retired": how, "target": target })))
 }
 
-/// How close in meaning a new lesson must be to a retired one to be named
-/// (bge-base-en-v1.5 cosine, the bar `confident check` uses for lessons).
-const RETIRED_SIMILARITY: f32 = 0.62;
 /// How many of the closest entries are looked through.
 const RETIRED_WINDOW: usize = 150;
 /// At most this many retired lessons are named.
@@ -188,7 +185,7 @@ pub async fn retired_like(st: &AppState, key: &str, title: &str, answer: &mut Va
             Ok(scored) => keys.extend(
                 scored
                     .into_iter()
-                    .filter(|(k, s)| *s >= RETIRED_SIMILARITY && k != key)
+                    .filter(|(k, s)| *s >= sem.same_topic &&k != key)
                     .map(|(k, _)| k),
             ),
             Err(e) => eprintln!("kyb: retired lessons for {key} looked up by key only: {e:#}"),

@@ -331,7 +331,7 @@ KYB_PUBLISH_ADDR=10.0.0.10 docker compose up -d
 | `KYB_AUTH_FILE` | `./auth.json` (Docker: `/data/auth.json`) | the token book; keep it on persistent storage beside the data, never inside `kyb-data` |
 | `KYB_ANON` | *(unset)* | `read`: with `KYB_AUTH=required`, callers without a token may read (a public demo) |
 | `KYB_PUBLISH_ADDR` | `127.0.0.1` | Docker Compose host interface; set one exact private IP for remote clients |
-| `KYB_MODEL` | *(unset)* | dir with `model.onnx` + `tokenizer.json`; absent = lexical-only |
+| `KYB_MODEL` | *(unset)* | dir with `model.onnx` + `tokenizer.json`; absent = lexical-only. For questions in other languages see [Search quality](#questions-in-other-languages) |
 | `KYB_AUDIT` | `audit.jsonl` | JSONL request log |
 | `TZ` | `UTC` (Docker Compose) | the server's time zone, e.g. `America/Los_Angeles`: whose "today" the deadline block uses for a caller that sends no `X-KYB-Today` (the CLI always sends its own) |
 
@@ -677,6 +677,38 @@ say little about another, so score your own before drawing conclusions about it.
 
 bge-base-en-v1.5 ships in the Docker image (`MODEL_REPO` build arg to swap). Without a model on
 disk the service degrades to lexical-only by design.
+
+### Questions in other languages
+
+Entries are written in English, and the server refuses text in other scripts. Questions can come
+in other languages if you give the server a multilingual model:
+
+```bash
+scripts/multilingual-model.sh "$HOME/kyb-arctic" --fetch   # 311 MB, checked against pinned SHA-256
+KYB_MODEL="$HOME/kyb-arctic" kyb-server
+```
+
+This is Snowflake's
+[arctic-embed-m-v2.0](https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0) (int8,
+Apache-2.0). Granite R2, the journal's model, works here too: point `KYB_MODEL` at a directory
+filled by `scripts/journal-model.sh`. The server recognises both by the files' content and
+prepares queries the way each model expects. After a switch, in either direction, it computes all
+vectors again at the next start; the entries themselves do not change.
+
+`eval/search/questions-languages.tsv` asks the same thirty questions in English and thirteen other
+languages (Arabic, Chinese, French, German, Hindi, Italian, Japanese, Korean, Polish, Portuguese,
+Russian, Spanish and Turkish) over 150 English entries. The table shows how often the right entry
+was among the first five, measured 2026-12-21 with the search as shipped:
+
+| model | 85 English questions | 390 in other languages |
+|---|:---:|:---:|
+| bge-base-en-v1.5 (default) | 81 | 46 |
+| Granite R2 97M | 69 | 253 |
+| arctic-embed-m-v2.0 | 77 | 278 |
+
+Turkish was the weakest language with Arctic, 12 of 30. The translations were written for this
+test by a language model and no native speaker has checked them. CI runs the Arctic column and
+fails when a language drops below its floor in `src/search_eval.rs`.
 
 ---
 

@@ -118,12 +118,28 @@ jobs:
           key: bge-base-en-v1.5-int8-Xenova-bge-base-en-v1.5-4d6cd88
       - name: Fetch and verify the embedding model
         run: bash scripts/server-model.sh model --fetch
+      - name: Restore the multilingual model
+        id: multilingual-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: multilingual-model
+          key: arctic-embed-m-v2.0-int8-95c2741
+      - name: Fetch and verify the multilingual model
+        run: bash scripts/multilingual-model.sh multilingual-model --fetch
       - name: The embedding pipeline still produces the recorded vector
         run: mitts test --locked golden_vector --nocapture
       # eval/search: fails when top-1 or recall@5 of the shipped search drops
-      # below the floors in src/search_eval.rs
+      # below the floors in src/search_eval.rs, over all or, with the multilingual
+      # model, in any one language
       - name: Search quality on the committed evaluation
         run: mitts test --locked search_eval --nocapture
+      - name: Save the verified multilingual model on main
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.multilingual-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: multilingual-model
+          key: ${{ steps.multilingual-cache.outputs.cache-primary-key }}
       - name: Save the verified embedding model on main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.model-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

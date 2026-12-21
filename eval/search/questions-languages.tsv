@@ -1,0 +1,458 @@
+# The same thirty questions in every language, asked of the English entries of base.jsonl and
+# base-more.jsonl. kind (language)	question	expected keys (any one counts)
+en	where do customer purchases get stored	orders-api-architecture
+en	what happens if the main database machine dies	postgres-primary
+en	how far back can we restore the database	postgres-backups
+en	why do clients get too many requests errors	gateway-rate-limits
+en	how do we know our books match the bank	ledger-reconciliation
+en	who gets woken up at night when something breaks	on-call-rotation,monitoring-stack
+en	what to do when a server runs out of space	disk-full-runbook
+en	can I release on a friday evening	deploy-freeze
+en	where should passwords be kept	secrets-management
+en	how do engineers log into the machines	ssh-access
+en	how to turn a feature on for some customers without a release	feature-flags
+en	how long do we keep logs	log-retention
+en	why does an updated product photo still show the old picture	cdn
+en	a customer wants their account erased	customer-data-deletion
+en	where do staff give a customer their money back	admin-screen
+en	what time zone do scheduled jobs use	cron-conventions
+en	where can I try a change before it reaches customers	staging-environment
+en	how do I run the whole system on my laptop	local-dev-setup
+en	how long does a customer have to send a product back	returns-policy
+en	how do we catch stolen cards	fraud-checks
+en	what does a newcomer do in the first days on the engineering team	engineer-onboarding
+en	how is sales tax worked out	tax-calculation
+en	how do parcels get their address stickers	shipping-labels
+en	how do discount codes work	promo-codes
+en	where do we see which step of a request was slow	tracing
+en	how do we take away access when someone quits	offboarding-access
+en	how do customers get a message on their phone	push-notifications
+en	what do we do if the whole data center is lost	disaster-recovery
+en	who has to approve a change to the code	code-review
+en	why does the shop show the wrong currency	currency-rates
+ru	где хранятся покупки клиентов	orders-api-architecture
+ru	что будет, если умрёт главная машина с базой данных	postgres-primary
+ru	насколько далеко назад можно восстановить базу данных	postgres-backups
+ru	почему клиенты получают ошибки о слишком большом числе запросов	gateway-rate-limits
+ru	как мы узнаём, что наш учёт сходится с банком	ledger-reconciliation
+ru	кого будят ночью, когда что-то ломается	on-call-rotation,monitoring-stack
+ru	что делать, когда на сервере кончилось место	disk-full-runbook
+ru	можно ли выпускать релиз в пятницу вечером	deploy-freeze
+ru	где нужно хранить пароли	secrets-management
+ru	как инженеры заходят на машины	ssh-access
+ru	как включить функцию части клиентов без релиза	feature-flags
+ru	сколько мы храним логи	log-retention
+ru	почему обновлённое фото товара всё ещё показывает старую картинку	cdn
+ru	клиент хочет, чтобы его аккаунт удалили	customer-data-deletion
+ru	где сотрудники возвращают клиенту деньги	admin-screen
+ru	в каком часовом поясе работают задания по расписанию	cron-conventions
+ru	где попробовать изменение до того, как его увидят клиенты	staging-environment
+ru	как запустить всю систему на своём ноутбуке	local-dev-setup
+ru	сколько времени есть у покупателя, чтобы вернуть товар	returns-policy
+ru	как мы ловим украденные карты	fraud-checks
+ru	что делает новичок в первые дни в команде разработки	engineer-onboarding
+ru	как рассчитывается налог с продаж	tax-calculation
+ru	откуда на посылках берутся наклейки с адресом	shipping-labels
+ru	как работают коды на скидку	promo-codes
+ru	где посмотреть, какой шаг запроса был медленным	tracing
+ru	как мы отбираем доступ, когда человек увольняется	offboarding-access
+ru	как клиенты получают сообщение на телефон	push-notifications
+ru	что мы делаем, если потерян весь дата-центр	disaster-recovery
+ru	кто должен одобрить изменение в коде	code-review
+ru	почему магазин показывает не ту валюту	currency-rates
+fr	où sont enregistrés les achats des clients	orders-api-architecture
+fr	que se passe-t-il si la machine principale de la base de données tombe en panne	postgres-primary
+fr	jusqu'à quand peut-on remonter pour restaurer la base de données	postgres-backups
+fr	pourquoi les clients reçoivent-ils des erreurs de trop de requêtes	gateway-rate-limits
+fr	comment savons-nous que nos comptes correspondent à ceux de la banque	ledger-reconciliation
+fr	qui est réveillé la nuit quand quelque chose casse	on-call-rotation,monitoring-stack
+fr	que faire quand un serveur n'a plus d'espace disque	disk-full-runbook
+fr	puis-je mettre en production un vendredi soir	deploy-freeze
+fr	où faut-il conserver les mots de passe	secrets-management
+fr	comment les ingénieurs se connectent-ils aux machines	ssh-access
+fr	comment activer une fonction pour certains clients sans nouvelle version	feature-flags
+fr	combien de temps gardons-nous les journaux	log-retention
+fr	pourquoi la photo d'un produit mise à jour affiche-t-elle encore l'ancienne image	cdn
+fr	un client veut que son compte soit effacé	customer-data-deletion
+fr	où le personnel rembourse-t-il un client	admin-screen
+fr	quel fuseau horaire utilisent les tâches planifiées	cron-conventions
+fr	où puis-je essayer un changement avant qu'il n'arrive chez les clients	staging-environment
+fr	comment lancer tout le système sur mon ordinateur portable	local-dev-setup
+fr	combien de temps un client a-t-il pour renvoyer un produit	returns-policy
+fr	comment repérons-nous les cartes volées	fraud-checks
+fr	que fait un nouveau venu les premiers jours dans l'équipe technique	engineer-onboarding
+fr	comment la taxe de vente est-elle calculée	tax-calculation
+fr	comment les colis reçoivent-ils leur étiquette d'adresse	shipping-labels
+fr	comment fonctionnent les codes de réduction	promo-codes
+fr	où voit-on quelle étape d'une requête a été lente	tracing
+fr	comment retirons-nous les accès quand quelqu'un démissionne	offboarding-access
+fr	comment les clients reçoivent-ils un message sur leur téléphone	push-notifications
+fr	que faisons-nous si tout le centre de données est perdu	disaster-recovery
+fr	qui doit approuver une modification du code	code-review
+fr	pourquoi la boutique affiche-t-elle la mauvaise devise	currency-rates
+de	wo werden die Einkäufe der Kunden gespeichert	orders-api-architecture
+de	was passiert, wenn der Hauptrechner der Datenbank ausfällt	postgres-primary
+de	wie weit zurück können wir die Datenbank wiederherstellen	postgres-backups
+de	warum bekommen Clients Fehler wegen zu vieler Anfragen	gateway-rate-limits
+de	woher wissen wir, dass unsere Bücher mit der Bank übereinstimmen	ledger-reconciliation
+de	wer wird nachts geweckt, wenn etwas kaputtgeht	on-call-rotation,monitoring-stack
+de	was tun, wenn auf einem Server der Speicherplatz ausgeht	disk-full-runbook
+de	darf ich am Freitagabend ein Release ausrollen	deploy-freeze
+de	wo sollen Passwörter aufbewahrt werden	secrets-management
+de	wie melden sich Ingenieure auf den Rechnern an	ssh-access
+de	wie schalte ich eine Funktion für einige Kunden ohne Release ein	feature-flags
+de	wie lange bewahren wir Logs auf	log-retention
+de	warum zeigt ein aktualisiertes Produktfoto noch das alte Bild	cdn
+de	ein Kunde möchte sein Konto löschen lassen	customer-data-deletion
+de	wo zahlen Mitarbeiter einem Kunden sein Geld zurück	admin-screen
+de	welche Zeitzone verwenden geplante Aufgaben	cron-conventions
+de	wo kann ich eine Änderung ausprobieren, bevor Kunden sie sehen	staging-environment
+de	wie starte ich das ganze System auf meinem Laptop	local-dev-setup
+de	wie lange hat ein Kunde Zeit, ein Produkt zurückzuschicken	returns-policy
+de	wie erkennen wir gestohlene Karten	fraud-checks
+de	was macht ein Neuling in den ersten Tagen im Entwicklerteam	engineer-onboarding
+de	wie wird die Umsatzsteuer berechnet	tax-calculation
+de	wie bekommen Pakete ihre Adressaufkleber	shipping-labels
+de	wie funktionieren Rabattcodes	promo-codes
+de	wo sehen wir, welcher Schritt einer Anfrage langsam war	tracing
+de	wie entziehen wir den Zugang, wenn jemand kündigt	offboarding-access
+de	wie bekommen Kunden eine Nachricht auf ihr Telefon	push-notifications
+de	was tun wir, wenn das ganze Rechenzentrum verloren geht	disaster-recovery
+de	wer muss eine Codeänderung genehmigen	code-review
+de	warum zeigt der Shop die falsche Währung	currency-rates
+es	dónde se guardan las compras de los clientes	orders-api-architecture
+es	qué pasa si muere la máquina principal de la base de datos	postgres-primary
+es	hasta cuándo podemos restaurar la base de datos hacia atrás	postgres-backups
+es	por qué los clientes reciben errores de demasiadas solicitudes	gateway-rate-limits
+es	cómo sabemos que nuestras cuentas coinciden con el banco	ledger-reconciliation
+es	a quién despiertan de noche cuando algo se rompe	on-call-rotation,monitoring-stack
+es	qué hacer cuando un servidor se queda sin espacio	disk-full-runbook
+es	puedo publicar una versión un viernes por la noche	deploy-freeze
+es	dónde se deben guardar las contraseñas	secrets-management
+es	cómo entran los ingenieros en las máquinas	ssh-access
+es	cómo activar una función para algunos clientes sin publicar una versión	feature-flags
+es	cuánto tiempo guardamos los registros	log-retention
+es	por qué la foto actualizada de un producto sigue mostrando la imagen antigua	cdn
+es	un cliente quiere que se borre su cuenta	customer-data-deletion
+es	dónde devuelve el personal el dinero a un cliente	admin-screen
+es	qué zona horaria usan las tareas programadas	cron-conventions
+es	dónde puedo probar un cambio antes de que llegue a los clientes	staging-environment
+es	cómo ejecuto todo el sistema en mi portátil	local-dev-setup
+es	cuánto tiempo tiene un cliente para devolver un producto	returns-policy
+es	cómo detectamos las tarjetas robadas	fraud-checks
+es	qué hace un recién llegado en los primeros días en el equipo de ingeniería	engineer-onboarding
+es	cómo se calcula el impuesto sobre las ventas	tax-calculation
+es	cómo reciben los paquetes su etiqueta de dirección	shipping-labels
+es	cómo funcionan los códigos de descuento	promo-codes
+es	dónde vemos qué paso de una petición fue lento	tracing
+es	cómo quitamos el acceso cuando alguien renuncia	offboarding-access
+es	cómo reciben los clientes un mensaje en su teléfono	push-notifications
+es	qué hacemos si se pierde todo el centro de datos	disaster-recovery
+es	quién tiene que aprobar un cambio en el código	code-review
+es	por qué la tienda muestra la moneda equivocada	currency-rates
+pt	onde ficam guardadas as compras dos clientes	orders-api-architecture
+pt	o que acontece se a máquina principal do banco de dados morrer	postgres-primary
+pt	até quando podemos restaurar o banco de dados para trás	postgres-backups
+pt	por que os clientes recebem erros de excesso de requisições	gateway-rate-limits
+pt	como sabemos que nossas contas batem com o banco	ledger-reconciliation
+pt	quem é acordado à noite quando algo quebra	on-call-rotation,monitoring-stack
+pt	o que fazer quando um servidor fica sem espaço	disk-full-runbook
+pt	posso lançar uma versão na sexta-feira à noite	deploy-freeze
+pt	onde as senhas devem ser guardadas	secrets-management
+pt	como os engenheiros entram nas máquinas	ssh-access
+pt	como ligar um recurso para alguns clientes sem lançar uma versão	feature-flags
+pt	por quanto tempo guardamos os logs	log-retention
+pt	por que a foto atualizada de um produto ainda mostra a imagem antiga	cdn
+pt	um cliente quer que sua conta seja apagada	customer-data-deletion
+pt	onde a equipe devolve o dinheiro a um cliente	admin-screen
+pt	que fuso horário as tarefas agendadas usam	cron-conventions
+pt	onde posso testar uma mudança antes que chegue aos clientes	staging-environment
+pt	como rodo o sistema inteiro no meu notebook	local-dev-setup
+pt	quanto tempo um cliente tem para devolver um produto	returns-policy
+pt	como pegamos cartões roubados	fraud-checks
+pt	o que um novato faz nos primeiros dias na equipe de engenharia	engineer-onboarding
+pt	como o imposto sobre vendas é calculado	tax-calculation
+pt	como as encomendas recebem a etiqueta de endereço	shipping-labels
+pt	como funcionam os códigos de desconto	promo-codes
+pt	onde vemos qual etapa de uma requisição foi lenta	tracing
+pt	como retiramos o acesso quando alguém pede demissão	offboarding-access
+pt	como os clientes recebem uma mensagem no celular	push-notifications
+pt	o que fazemos se todo o data center for perdido	disaster-recovery
+pt	quem precisa aprovar uma mudança no código	code-review
+pt	por que a loja mostra a moeda errada	currency-rates
+it	dove vengono salvati gli acquisti dei clienti	orders-api-architecture
+it	cosa succede se muore la macchina principale del database	postgres-primary
+it	fino a quando possiamo ripristinare il database all'indietro	postgres-backups
+it	perché i client ricevono errori di troppe richieste	gateway-rate-limits
+it	come sappiamo che i nostri conti corrispondono alla banca	ledger-reconciliation
+it	chi viene svegliato di notte quando qualcosa si rompe	on-call-rotation,monitoring-stack
+it	cosa fare quando un server finisce lo spazio	disk-full-runbook
+it	posso rilasciare di venerdì sera	deploy-freeze
+it	dove vanno conservate le password	secrets-management
+it	come accedono gli ingegneri alle macchine	ssh-access
+it	come attivare una funzione per alcuni clienti senza un rilascio	feature-flags
+it	per quanto tempo conserviamo i log	log-retention
+it	perché la foto aggiornata di un prodotto mostra ancora la vecchia immagine	cdn
+it	un cliente vuole che il suo account sia cancellato	customer-data-deletion
+it	dove il personale restituisce i soldi a un cliente	admin-screen
+it	quale fuso orario usano le attività pianificate	cron-conventions
+it	dove posso provare una modifica prima che arrivi ai clienti	staging-environment
+it	come avvio l'intero sistema sul mio portatile	local-dev-setup
+it	quanto tempo ha un cliente per rispedire un prodotto	returns-policy
+it	come scopriamo le carte rubate	fraud-checks
+it	cosa fa un nuovo arrivato nei primi giorni nel team di ingegneria	engineer-onboarding
+it	come si calcola l'imposta sulle vendite	tax-calculation
+it	come ricevono i pacchi l'etichetta con l'indirizzo	shipping-labels
+it	come funzionano i codici sconto	promo-codes
+it	dove vediamo quale passaggio di una richiesta è stato lento	tracing
+it	come togliamo l'accesso quando qualcuno si licenzia	offboarding-access
+it	come ricevono i clienti un messaggio sul telefono	push-notifications
+it	cosa facciamo se si perde l'intero data center	disaster-recovery
+it	chi deve approvare una modifica al codice	code-review
+it	perché il negozio mostra la valuta sbagliata	currency-rates
+pl	gdzie są przechowywane zakupy klientów	orders-api-architecture
+pl	co się stanie, jeśli padnie główna maszyna bazy danych	postgres-primary
+pl	jak daleko wstecz możemy odtworzyć bazę danych	postgres-backups
+pl	dlaczego klienci dostają błędy o zbyt wielu żądaniach	gateway-rate-limits
+pl	skąd wiemy, że nasze księgi zgadzają się z bankiem	ledger-reconciliation
+pl	kogo budzą w nocy, gdy coś się zepsuje	on-call-rotation,monitoring-stack
+pl	co zrobić, gdy na serwerze skończy się miejsce	disk-full-runbook
+pl	czy mogę wydać wersję w piątek wieczorem	deploy-freeze
+pl	gdzie należy trzymać hasła	secrets-management
+pl	jak inżynierowie logują się na maszyny	ssh-access
+pl	jak włączyć funkcję części klientów bez wydania	feature-flags
+pl	jak długo trzymamy logi	log-retention
+pl	dlaczego zaktualizowane zdjęcie produktu nadal pokazuje stary obraz	cdn
+pl	klient chce, aby usunięto jego konto	customer-data-deletion
+pl	gdzie pracownicy zwracają klientowi pieniądze	admin-screen
+pl	jakiej strefy czasowej używają zaplanowane zadania	cron-conventions
+pl	gdzie mogę wypróbować zmianę, zanim trafi do klientów	staging-environment
+pl	jak uruchomić cały system na moim laptopie	local-dev-setup
+pl	ile czasu ma klient na odesłanie produktu	returns-policy
+pl	jak wykrywamy skradzione karty	fraud-checks
+pl	co robi nowa osoba w pierwszych dniach w zespole inżynierów	engineer-onboarding
+pl	jak obliczany jest podatek od sprzedaży	tax-calculation
+pl	skąd paczki mają naklejki z adresem	shipping-labels
+pl	jak działają kody rabatowe	promo-codes
+pl	gdzie widać, który krok żądania był wolny	tracing
+pl	jak odbieramy dostęp, gdy ktoś odchodzi z pracy	offboarding-access
+pl	jak klienci dostają wiadomość na telefon	push-notifications
+pl	co robimy, jeśli stracimy całe centrum danych	disaster-recovery
+pl	kto musi zatwierdzić zmianę w kodzie	code-review
+pl	dlaczego sklep pokazuje złą walutę	currency-rates
+tr	müşterilerin satın aldıkları nerede saklanıyor	orders-api-architecture
+tr	ana veritabanı makinesi ölürse ne olur	postgres-primary
+tr	veritabanını ne kadar geriye dönük geri yükleyebiliriz	postgres-backups
+tr	istemciler neden çok fazla istek hatası alıyor	gateway-rate-limits
+tr	defterlerimizin bankayla uyuştuğunu nasıl biliyoruz	ledger-reconciliation
+tr	bir şey bozulduğunda gece kim uyandırılır	on-call-rotation,monitoring-stack
+tr	bir sunucuda yer kalmadığında ne yapmalı	disk-full-runbook
+tr	cuma akşamı sürüm çıkarabilir miyim	deploy-freeze
+tr	parolalar nerede tutulmalı	secrets-management
+tr	mühendisler makinelere nasıl giriş yapıyor	ssh-access
+tr	sürüm çıkarmadan bir özellik bazı müşteriler için nasıl açılır	feature-flags
+tr	günlükleri ne kadar süre saklıyoruz	log-retention
+tr	güncellenen ürün fotoğrafı neden hâlâ eski resmi gösteriyor	cdn
+tr	bir müşteri hesabının silinmesini istiyor	customer-data-deletion
+tr	çalışanlar müşteriye parasını nerede iade ediyor	admin-screen
+tr	zamanlanmış işler hangi saat dilimini kullanıyor	cron-conventions
+tr	bir değişikliği müşterilere ulaşmadan önce nerede deneyebilirim	staging-environment
+tr	tüm sistemi dizüstü bilgisayarımda nasıl çalıştırırım	local-dev-setup
+tr	müşterinin bir ürünü geri göndermek için ne kadar süresi var	returns-policy
+tr	çalıntı kartları nasıl yakalıyoruz	fraud-checks
+tr	yeni gelen biri mühendislik ekibinde ilk günlerde ne yapar	engineer-onboarding
+tr	satış vergisi nasıl hesaplanıyor	tax-calculation
+tr	kargolar adres etiketlerini nasıl alıyor	shipping-labels
+tr	indirim kodları nasıl çalışıyor	promo-codes
+tr	bir isteğin hangi adımının yavaş olduğunu nerede görürüz	tracing
+tr	biri işten ayrıldığında erişimini nasıl kaldırıyoruz	offboarding-access
+tr	müşteriler telefonlarına nasıl mesaj alıyor	push-notifications
+tr	tüm veri merkezi kaybedilirse ne yaparız	disaster-recovery
+tr	koddaki bir değişikliği kim onaylamalı	code-review
+tr	mağaza neden yanlış para birimini gösteriyor	currency-rates
+zh	客户的购买记录存储在哪里	orders-api-architecture
+zh	如果主数据库机器宕机会怎样	postgres-primary
+zh	数据库最早可以恢复到多久以前	postgres-backups
+zh	为什么客户端会收到请求过多的错误	gateway-rate-limits
+zh	我们如何知道账目与银行一致	ledger-reconciliation
+zh	夜里出故障时会叫醒谁	on-call-rotation,monitoring-stack
+zh	服务器磁盘空间用完了怎么办	disk-full-runbook
+zh	可以在周五晚上发布吗	deploy-freeze
+zh	密码应该保存在哪里	secrets-management
+zh	工程师如何登录机器	ssh-access
+zh	如何不发布版本就为部分客户开启功能	feature-flags
+zh	日志保留多长时间	log-retention
+zh	为什么更新后的商品照片仍显示旧图片	cdn
+zh	客户希望删除自己的账户	customer-data-deletion
+zh	员工在哪里把钱退给客户	admin-screen
+zh	定时任务使用哪个时区	cron-conventions
+zh	在到达客户之前可以在哪里试用更改	staging-environment
+zh	如何在我的笔记本电脑上运行整个系统	local-dev-setup
+zh	客户有多长时间可以退回商品	returns-policy
+zh	我们如何发现被盗的银行卡	fraud-checks
+zh	新人在工程团队的头几天做什么	engineer-onboarding
+zh	销售税是如何计算的	tax-calculation
+zh	包裹的地址标签是怎么来的	shipping-labels
+zh	折扣码是如何使用的	promo-codes
+zh	在哪里可以看到请求的哪一步很慢	tracing
+zh	有人离职时我们如何收回访问权限	offboarding-access
+zh	客户如何在手机上收到消息	push-notifications
+zh	如果整个数据中心都没了我们怎么办	disaster-recovery
+zh	谁必须批准代码更改	code-review
+zh	为什么商店显示错误的货币	currency-rates
+ja	顧客の購入データはどこに保存されますか	orders-api-architecture
+ja	メインのデータベースのマシンが落ちたらどうなりますか	postgres-primary
+ja	データベースはどのくらい前まで復元できますか	postgres-backups
+ja	なぜクライアントにリクエスト過多のエラーが出るのですか	gateway-rate-limits
+ja	帳簿が銀行と一致していることはどうやって分かりますか	ledger-reconciliation
+ja	何かが壊れたとき夜中に起こされるのは誰ですか	on-call-rotation,monitoring-stack
+ja	サーバーの空き容量がなくなったらどうすればよいですか	disk-full-runbook
+ja	金曜の夜にリリースしてもよいですか	deploy-freeze
+ja	パスワードはどこに保管すべきですか	secrets-management
+ja	エンジニアはどうやってマシンにログインしますか	ssh-access
+ja	リリースせずに一部の顧客だけ機能を有効にするには	feature-flags
+ja	ログはどのくらいの期間保存しますか	log-retention
+ja	更新した商品写真がまだ古い画像のままなのはなぜですか	cdn
+ja	顧客が自分のアカウントの削除を希望しています	customer-data-deletion
+ja	スタッフはどこで顧客に返金しますか	admin-screen
+ja	定期ジョブはどのタイムゾーンを使いますか	cron-conventions
+ja	顧客に届く前に変更を試せる場所はどこですか	staging-environment
+ja	自分のノートパソコンでシステム全体を動かすには	local-dev-setup
+ja	顧客はいつまで商品を返品できますか	returns-policy
+ja	盗まれたカードをどうやって見つけますか	fraud-checks
+ja	新しく入った人は開発チームで最初の数日に何をしますか	engineer-onboarding
+ja	売上税はどのように計算されますか	tax-calculation
+ja	荷物の宛名ラベルはどうやって作られますか	shipping-labels
+ja	割引コードはどのように機能しますか	promo-codes
+ja	リクエストのどの段階が遅かったかはどこで見られますか	tracing
+ja	誰かが退職したときアクセス権をどうやって取り消しますか	offboarding-access
+ja	顧客はどうやって携帯電話にメッセージを受け取りますか	push-notifications
+ja	データセンター全体が失われたらどうしますか	disaster-recovery
+ja	コードの変更は誰が承認する必要がありますか	code-review
+ja	なぜショップに間違った通貨が表示されるのですか	currency-rates
+ko	고객의 구매 내역은 어디에 저장되나요	orders-api-architecture
+ko	주 데이터베이스 장비가 죽으면 어떻게 되나요	postgres-primary
+ko	데이터베이스를 얼마나 이전 시점까지 복원할 수 있나요	postgres-backups
+ko	클라이언트가 왜 요청이 너무 많다는 오류를 받나요	gateway-rate-limits
+ko	우리 장부가 은행과 일치하는지 어떻게 알 수 있나요	ledger-reconciliation
+ko	무언가 고장 나면 밤에 누가 깨나요	on-call-rotation,monitoring-stack
+ko	서버 공간이 부족해지면 어떻게 해야 하나요	disk-full-runbook
+ko	금요일 저녁에 배포해도 되나요	deploy-freeze
+ko	비밀번호는 어디에 보관해야 하나요	secrets-management
+ko	엔지니어는 장비에 어떻게 로그인하나요	ssh-access
+ko	배포 없이 일부 고객에게만 기능을 켜려면	feature-flags
+ko	로그를 얼마나 오래 보관하나요	log-retention
+ko	업데이트한 상품 사진이 왜 아직 옛날 그림으로 보이나요	cdn
+ko	고객이 자기 계정을 삭제해 달라고 합니다	customer-data-deletion
+ko	직원은 어디에서 고객에게 돈을 돌려주나요	admin-screen
+ko	예약 작업은 어떤 시간대를 사용하나요	cron-conventions
+ko	고객에게 나가기 전에 변경 사항을 어디서 시험해 볼 수 있나요	staging-environment
+ko	내 노트북에서 전체 시스템을 어떻게 실행하나요	local-dev-setup
+ko	고객은 상품을 언제까지 반품할 수 있나요	returns-policy
+ko	도난 카드를 어떻게 잡아내나요	fraud-checks
+ko	신입은 개발팀에서 처음 며칠 동안 무엇을 하나요	engineer-onboarding
+ko	판매세는 어떻게 계산되나요	tax-calculation
+ko	택배 주소 라벨은 어떻게 만들어지나요	shipping-labels
+ko	할인 코드는 어떻게 작동하나요	promo-codes
+ko	요청의 어느 단계가 느렸는지 어디서 볼 수 있나요	tracing
+ko	누군가 퇴사하면 접근 권한을 어떻게 회수하나요	offboarding-access
+ko	고객은 휴대폰으로 메시지를 어떻게 받나요	push-notifications
+ko	데이터 센터 전체를 잃으면 어떻게 하나요	disaster-recovery
+ko	코드 변경은 누가 승인해야 하나요	code-review
+ko	상점에 왜 잘못된 통화가 표시되나요	currency-rates
+ar	أين تُحفظ مشتريات العملاء	orders-api-architecture
+ar	ماذا يحدث إذا تعطل جهاز قاعدة البيانات الرئيسي	postgres-primary
+ar	إلى أي وقت سابق يمكننا استعادة قاعدة البيانات	postgres-backups
+ar	لماذا يتلقى العملاء أخطاء كثرة الطلبات	gateway-rate-limits
+ar	كيف نعرف أن دفاترنا مطابقة للبنك	ledger-reconciliation
+ar	من يتم إيقاظه ليلاً عندما يتعطل شيء ما	on-call-rotation,monitoring-stack
+ar	ماذا نفعل عندما تنفد مساحة الخادم	disk-full-runbook
+ar	هل يمكنني إطلاق إصدار مساء الجمعة	deploy-freeze
+ar	أين يجب حفظ كلمات المرور	secrets-management
+ar	كيف يدخل المهندسون إلى الأجهزة	ssh-access
+ar	كيف نفعّل ميزة لبعض العملاء دون إصدار جديد	feature-flags
+ar	كم من الوقت نحتفظ بالسجلات	log-retention
+ar	لماذا لا تزال صورة المنتج المحدثة تعرض الصورة القديمة	cdn
+ar	عميل يريد حذف حسابه	customer-data-deletion
+ar	أين يعيد الموظفون المال إلى العميل	admin-screen
+ar	ما المنطقة الزمنية التي تستخدمها المهام المجدولة	cron-conventions
+ar	أين يمكنني تجربة تغيير قبل أن يصل إلى العملاء	staging-environment
+ar	كيف أشغّل النظام بأكمله على حاسوبي المحمول	local-dev-setup
+ar	كم من الوقت لدى العميل لإرجاع المنتج	returns-policy
+ar	كيف نكتشف البطاقات المسروقة	fraud-checks
+ar	ماذا يفعل الموظف الجديد في أيامه الأولى في فريق الهندسة	engineer-onboarding
+ar	كيف تُحسب ضريبة المبيعات	tax-calculation
+ar	كيف تحصل الطرود على ملصقات العناوين	shipping-labels
+ar	كيف تعمل رموز الخصم	promo-codes
+ar	أين نرى أي خطوة من الطلب كانت بطيئة	tracing
+ar	كيف نسحب صلاحيات الوصول عندما يستقيل شخص ما	offboarding-access
+ar	كيف يتلقى العملاء رسالة على هواتفهم	push-notifications
+ar	ماذا نفعل إذا فقدنا مركز البيانات بأكمله	disaster-recovery
+ar	من يجب أن يوافق على تغيير في الكود	code-review
+ar	لماذا يعرض المتجر عملة خاطئة	currency-rates
+hi	ग्राहकों की खरीदारी कहाँ सहेजी जाती है	orders-api-architecture
+hi	अगर मुख्य डेटाबेस मशीन बंद हो जाए तो क्या होगा	postgres-primary
+hi	हम डेटाबेस को कितना पीछे तक बहाल कर सकते हैं	postgres-backups
+hi	क्लाइंट को बहुत अधिक अनुरोध की त्रुटि क्यों मिलती है	gateway-rate-limits
+hi	हमें कैसे पता चलता है कि हमारा हिसाब बैंक से मेल खाता है	ledger-reconciliation
+hi	कुछ खराब होने पर रात में किसे जगाया जाता है	on-call-rotation,monitoring-stack
+hi	जब सर्वर में जगह खत्म हो जाए तो क्या करें	disk-full-runbook
+hi	क्या मैं शुक्रवार शाम को रिलीज़ कर सकता हूँ	deploy-freeze
+hi	पासवर्ड कहाँ रखने चाहिए	secrets-management
+hi	इंजीनियर मशीनों में लॉगिन कैसे करते हैं	ssh-access
+hi	बिना रिलीज़ के कुछ ग्राहकों के लिए सुविधा कैसे चालू करें	feature-flags
+hi	हम लॉग कितने समय तक रखते हैं	log-retention
+hi	अपडेट की गई उत्पाद फोटो अब भी पुरानी तस्वीर क्यों दिखाती है	cdn
+hi	एक ग्राहक अपना खाता मिटवाना चाहता है	customer-data-deletion
+hi	कर्मचारी ग्राहक को पैसे कहाँ से लौटाते हैं	admin-screen
+hi	निर्धारित कार्य किस समय क्षेत्र का उपयोग करते हैं	cron-conventions
+hi	ग्राहकों तक पहुँचने से पहले मैं बदलाव कहाँ आज़मा सकता हूँ	staging-environment
+hi	मैं पूरा सिस्टम अपने लैपटॉप पर कैसे चलाऊँ	local-dev-setup
+hi	ग्राहक के पास उत्पाद वापस भेजने के लिए कितना समय है	returns-policy
+hi	हम चोरी हुए कार्ड कैसे पकड़ते हैं	fraud-checks
+hi	नया व्यक्ति इंजीनियरिंग टीम में पहले कुछ दिनों में क्या करता है	engineer-onboarding
+hi	बिक्री कर की गणना कैसे होती है	tax-calculation
+hi	पार्सल पर पते के लेबल कैसे आते हैं	shipping-labels
+hi	छूट कोड कैसे काम करते हैं	promo-codes
+hi	हम कहाँ देखें कि अनुरोध का कौन सा चरण धीमा था	tracing
+hi	जब कोई नौकरी छोड़ता है तो हम पहुँच कैसे हटाते हैं	offboarding-access
+hi	ग्राहकों को फोन पर संदेश कैसे मिलता है	push-notifications
+hi	अगर पूरा डेटा सेंटर खो जाए तो हम क्या करते हैं	disaster-recovery
+hi	कोड में बदलाव को किसे मंज़ूरी देनी होती है	code-review
+hi	दुकान गलत मुद्रा क्यों दिखाती है	currency-rates
+mixed	где лежит Caddyfile и кто его правит	gateway-config,gateway-rate-limits
+mixed	сколько pgBackRest хранит копии	postgres-backups
+mixed	куда попадают сообщения из dead-letter queue	refunds-worker
+mixed	на каком порту RabbitMQ management	message-queue
+mixed	кто пишет Parquet по ночам	nightly-export
+mixed	куда Alertmanager шлёт уведомления	monitoring-stack
+mixed	на чём собран сайт, это Hugo?	static-site
+mixed	как запустить OpenSearch reindex после сбоя	search-service
+mixed	когда делать pg_ctl promote	postgres-primary
+mixed	сколько дней логи живут в Loki	log-retention
+mixed	почему PgBouncer работает в transaction mode	pgbouncer
+mixed	мы переносим Postgres через logical replication?	postgres-upgrade
+mixed	что делает make dev	local-dev-setup
+mixed	что лежит в fernhill-assets	image-pipeline,object-store
+mixed	как найти poison message в очереди	queue-backlog-runbook
+mixed	vault sealed, у кого key holders	vault-unseal
+none	what is the parental leave policy	-
+none	which visa do new hires need	-
+none	how do we book a meeting room	-
+none	what is the dress code for the office party	-
+none	who won the chess tournament	-
+none	how much does the company car lease cost	-
+none	which GPU do we use to train the language model	-
+none	how do I connect the Kafka cluster in Tokyo	-
+none	what is the recipe for the canteen soup	-
+none	when does the kindergarten next door open	-
+none	какой у нас размер годового отпуска	-
+none	как заказать пропуск на парковку	-
+none	где купить билеты на корпоратив	-
+none	кто отвечает за полив цветов	-
+none	какая зарплата у стажёра	-
+none	我们的年假有多少天	-
+none	办公室的咖啡机在哪里	-
+none	如何申请停车位	-
+none	公司团建什么时候举行	-
+none	实习生的工资是多少	-

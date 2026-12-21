@@ -28,6 +28,62 @@ const QUERY_PREFIX: &str = "Represent this sentence for searching relevant passa
 const PASSAGE_PREFIX: &str = "";
 /// Long bodies are truncated: the head of an entry carries its topic.
 const MAX_TOKENS: usize = 512;
+/// The usual name of the output with one vector per token.
+const HIDDEN: &str = "last_hidden_state";
+/// The similarity from which two short English statements count as the same decision or
+/// lesson, for bge-base-en-v1.5. Every model spreads its cosines differently, so each has
+/// its own. Measured on 20 decisions phrased two ways, 40 same and 760 unrelated pairs;
+/// kept same / let in unrelated: BGE at 0.62 32/0, Granite at 0.81 30/0, Arctic at 0.35 34/1.
+const SAME_TOPIC: f32 = 0.62;
+
+/// What a pinned multilingual model needs that BGE does not. Fed with BGE's recipe such a
+/// model still loads and answers, only worse, so its files are recognised by content; a
+/// copy in any directory keeps the recipe. Any other model gets BGE's.
+struct Recipe {
+    /// How `model_files` starts for these weights.
+    weights: &'static str,
+    name: &'static str,
+    query_prefix: &'static str,
+    pad: u32,
+    /// The export's name for the per-token vectors.
+    output: &'static str,
+    /// This model's `SAME_TOPIC`.
+    same_topic: f32,
+    /// Two tokens that only the matching tokenizer has under these ids.
+    tokens: [(&'static str, u32); 2],
+}
+
+const MULTILINGUAL: [Recipe; 2] = [
+    // scripts/journal-model.sh
+    Recipe {
+        weights: "9b352b5580db59ca5e84f88da4507651258c4da9-",
+        name: "granite-r2",
+        query_prefix: "",
+        pad: 179935,
+        output: HIDDEN,
+        same_topic: 0.81,
+        tokens: [("<|startoftext|>", 179934), ("<|endoftext|>", 179935)],
+    },
+    // scripts/multilingual-model.sh
+    Recipe {
+        weights: "41be257bc2009053fbed42387008001f7fff1e5d-",
+        name: "arctic-m-v2",
+        query_prefix: "query: ",
+        pad: 1,
+        output: "token_embeddings",
+        same_topic: 0.35,
+        tokens: [("<pad>", 1), ("<mask>", 250001)],
+    },
+];
+
+impl Recipe {
+    /// Part of the vectors' fingerprint. Journals have carried Granite's string since
+    /// 0.10.3: changing it re-embeds every one of them.
+    fn stamp(&self) -> String {
+        let Recipe { name, query_prefix, pad, .. } = self;
+        format!("{name}|all-scripts|q={query_prefix}|p=|max_tokens={MAX_TOKENS}|pool=cls|pad={pad}")
+    }
+}
 
 /// ONNX Runtime threads for one embedding run: KYB_EMBED_THREADS (1 to 64), else `default`.
 pub fn intra_threads(default: usize) -> usize {
@@ -41,20 +97,16 @@ pub fn intra_threads(default: usize) -> usize {
 pub struct Embedder {
     session: ort::session::Session,
     tokenizer: tokenizers::Tokenizer,
-    granite: bool,
+    /// Set for a pinned multilingual model; None means BGE's recipe.
+    recipe: Option<&'static Recipe>,
     /// BERT/XLM-R exports take a third input; others do not. Detected at load
     /// time rather than assumed, so swapping the model does not break this.
     needs_token_types: bool,
 }
 
 impl Embedder {
-    /// The server's embedder: 4 threads, so a long-running server leaves the machine room.
-    pub fn load(dir: &Path) -> Result<Embedder> {
-        Embedder::load_with(dir, intra_threads(4))
-    }
-
     /// With `threads` ONNX Runtime threads per run.
-    pub fn load_with(dir: &Path, threads: usize) -> Result<Embedder> {
+    fn load_with(dir: &Path, threads: usize) -> Result<Embedder> {
         let model = dir.join("model.onnx");
         let tok = dir.join("tokenizer.json");
         if !model.exists() || !tok.exists() {
@@ -82,40 +134,47 @@ impl Embedder {
             session,
             tokenizer,
             needs_token_types,
-            granite: false,
+            recipe: None,
         })
     }
 
-    /// Only the journal opts into Granite. Identify its pinned ONNX weights by
-    /// content, so copying the files to a custom directory keeps the same recipe.
+    /// The server's embedder and the fingerprint of its vectors: 4 threads, so a long-running
+    /// server leaves the machine room. `KYB_MODEL` selects the model.
+    pub fn load_server(dir: &Path) -> Result<(Embedder, String)> {
+        Self::identified(dir, intra_threads(4), "")
+    }
+
+    /// The journal's embedder. Other models see English text only there, and the stamp says so.
     #[cfg(unix)]
     pub(crate) fn load_journal(dir: &Path, threads: usize) -> Result<(Self, String)> {
+        Self::identified(dir, threads, "journal-english|")
+    }
+
+    fn identified(dir: &Path, threads: usize, scope: &str) -> Result<(Self, String)> {
         let weights = model_files(dir)?;
         let mut model = Self::load_with(dir, threads)?;
-        let stamp = if weights.starts_with("9b352b5580db59ca5e84f88da4507651258c4da9-") {
-            anyhow::ensure!(
-                model.tokenizer.token_to_id("<|startoftext|>") == Some(179934)
-                    && model.tokenizer.token_to_id("<|endoftext|>") == Some(179935),
-                "Granite R2 needs its matching tokenizer"
-            );
-            model.granite = true;
-            fingerprint_of(
-                &weights,
-                &format!("granite-r2|all-scripts|q=|p=|max_tokens={MAX_TOKENS}|pool=cls|pad=179935"),
-            )
-        } else {
-            fingerprint_of(&weights, &format!("journal-english|{}", embedding_recipe()))
+        model.recipe = MULTILINGUAL.iter().find(|r| weights.starts_with(r.weights));
+        let Some(recipe) = model.recipe else {
+            let stamp = fingerprint_of(&weights, &format!("{scope}{}", embedding_recipe()));
+            return Ok((model, stamp));
         };
-        Ok((model, stamp))
+        for (token, id) in recipe.tokens {
+            anyhow::ensure!(
+                model.tokenizer.token_to_id(token) == Some(id),
+                "{} needs its matching tokenizer",
+                recipe.name
+            );
+        }
+        Ok((model, fingerprint_of(&weights, &recipe.stamp())))
     }
 
     #[cfg(unix)]
     pub(crate) fn multilingual(&self) -> bool {
-        self.granite
+        self.recipe.is_some()
     }
 
     pub fn embed_query(&mut self, text: &str) -> Result<Vec<f32>> {
-        let prefix = if self.granite { "" } else { QUERY_PREFIX };
+        let prefix = self.recipe.map_or(QUERY_PREFIX, |r| r.query_prefix);
         let mut v = self.embed(&[format!("{prefix}{text}")])?;
         Ok(v.pop().unwrap_or_default())
     }
@@ -137,7 +196,7 @@ impl Embedder {
             .collect::<Result<_>>()?;
         let batch = encodings.len();
         let maxlen = encodings.iter().map(|e| e.get_ids().len()).max().unwrap_or(1);
-        let pad = if self.granite { 179935 } else { 0 };
+        let pad = self.recipe.map_or(0, |r| i64::from(r.pad));
         let mut ids = ndarray::Array2::<i64>::from_elem((batch, maxlen), pad);
         let mut mask = ndarray::Array2::<i64>::zeros((batch, maxlen));
         for (row, enc) in encodings.iter().enumerate() {
@@ -166,9 +225,12 @@ impl Embedder {
                 .run(ort::inputs!["input_ids" => ids_t, "attention_mask" => mask_t])
                 .map_err(|e| anyhow!("onnx run: {e}"))?
         };
-        let hidden = outputs["last_hidden_state"]
+        let name = self.recipe.map_or(HIDDEN, |r| r.output);
+        let hidden = outputs
+            .get(name)
+            .ok_or_else(|| anyhow!("the model has no output named {name}"))?
             .try_extract_array::<f32>()
-            .map_err(|e| anyhow!("extract last_hidden_state: {e}"))?;
+            .map_err(|e| anyhow!("extract {name}: {e}"))?;
         let hidden = hidden.into_dimensionality::<ndarray::Ix3>().context("expected 3d output")?;
         let dim = hidden.shape()[2];
 
@@ -222,10 +284,6 @@ fn embedding_recipe() -> String {
 
 fn fingerprint_of(weights: &str, recipe: &str) -> String {
     format!("{weights}|{recipe}")
-}
-
-pub(crate) fn model_fingerprint(dir: &Path) -> Result<String> {
-    Ok(fingerprint_of(&model_files(dir)?, &embedding_recipe()))
 }
 
 fn model_files(dir: &Path) -> Result<String> {
@@ -390,6 +448,8 @@ pub struct Semantic {
     embedder: tokio::sync::Mutex<Embedder>,
     vectors: tokio::sync::RwLock<VectorState>,
     cache: tokio::sync::Mutex<VectorCache>,
+    /// The similarity from which two short English statements are about the same thing.
+    pub same_topic: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -440,10 +500,10 @@ impl Semantic {
     /// `cache_path` belongs in the index directory: it is derived, disposable
     /// data of exactly the same kind as the Tantivy index.
     pub fn load(dir: &Path, cache_path: PathBuf) -> Result<Semantic> {
-        let embedder = Embedder::load(dir)?;
-        let fingerprint = model_fingerprint(dir)?;
+        let (embedder, fingerprint) = Embedder::load_server(dir)?;
         Ok(Semantic {
-            embedder: tokio::sync::Mutex::new(embedder),
+            same_topic: embedder.recipe.map_or(SAME_TOPIC, |r| r.same_topic),
+            embedder:tokio::sync::Mutex::new(embedder),
             vectors: tokio::sync::RwLock::new(VectorState::default()),
             cache: tokio::sync::Mutex::new(VectorCache::open(cache_path, fingerprint)),
         })
@@ -674,7 +734,7 @@ mod tests {
             eprintln!("golden_vector_is_stable: no model at {}, skipped", dir.display());
             return;
         }
-        let mut embedder = Embedder::load(&dir).expect("model present but unloadable");
+        let (mut embedder, _) = Embedder::load_server(&dir).expect("model present but unloadable");
         let got = embedder
             .embed_passages(&[golden_text.to_string()])
             .expect("embedding failed")
@@ -807,6 +867,20 @@ mod tests {
         assert!(recipe.contains(&MAX_TOKENS.to_string()), "{recipe}");
     }
 
+    /// A cache built from the same weights under BGE's recipe must not be reused under the
+    /// model's own, and the stamp the journals carry must not move.
+    #[test]
+    fn a_multilingual_model_has_its_own_recipe_and_the_journal_stamp_is_unchanged() {
+        assert_eq!(
+            MULTILINGUAL[0].stamp(),
+            "granite-r2|all-scripts|q=|p=|max_tokens=512|pool=cls|pad=179935"
+        );
+        for r in &MULTILINGUAL {
+            assert_ne!(r.stamp(), embedding_recipe());
+            assert!(r.stamp().contains(&format!("|q={}|", r.query_prefix)), "{}", r.stamp());
+        }
+    }
+
     #[test]
     fn cache_round_trips_and_a_new_model_invalidates_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -918,7 +992,7 @@ mod tests {
             eprintln!("skipping: no model in ./model");
             return;
         }
-        let mut e = Embedder::load(dir).unwrap();
+        let (mut e, _) = Embedder::load_server(dir).unwrap();
         let q = e.embed_query("which machine hosts the document database").unwrap();
         let docs = e
             .embed_passages(&[

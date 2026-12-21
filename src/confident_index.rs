@@ -25,11 +25,8 @@ use std::sync::RwLock;
 pub const SAME_SESSION_SECS: i64 = 3600;
 pub const MAX_PRECEDENTS: usize = 3;
 /// Below this similarity a record is not offered at all. Vectors and token
-/// overlap live on different scales, hence two floors. The vector floor is set
-/// for bge-base-en-v1.5 on short English gists: on a probe of 10 decisions
-/// phrased two ways, unrelated pairs had p95 0.574 (max 0.612) and
-/// same-decision pairs had p25 0.656 (p50 0.724).
-pub const VECTOR_FLOOR: f32 = 0.62;
+/// overlap live on different scales: a check by vectors uses the model's own
+/// floor, `Semantic::same_topic`.
 pub const LEXICAL_FLOOR: f32 = 0.20;
 const KIND_BONUS: f32 = 0.05;
 const TARGET_BONUS: f32 = 0.05;
@@ -136,7 +133,8 @@ impl Index {
         out
     }
 
-    pub fn check(&self, q: &Query, qvec: Option<&[f32]>) -> Check {
+    /// `qvec` is the gist's vector and the similarity from which it matches a record.
+    pub fn check(&self, q: &Query, qvec: Option<(&[f32], f32)>) -> Check {
         let items = self.items.read().expect("confident index lock");
         let use_vectors = qvec.is_some() && items.values().any(|(_, v)| v.is_some());
         let mut scored: Vec<(f32, &Record)> = vec![];
@@ -144,12 +142,11 @@ impl Index {
             if same_conversation(rec, q) {
                 continue;
             }
-            let sim = match (use_vectors, qvec, vec) {
-                (true, Some(a), Some(b)) => crate::embed::cosine(a, b),
+            let (sim, floor) = match (use_vectors, qvec, vec) {
+                (true, Some((a, floor)), Some(b)) => (crate::embed::cosine(a, b), floor),
                 (true, _, _) => continue,
-                _ => lexical(q.gist, &rec.gist),
+                _ => (lexical(q.gist, &rec.gist), LEXICAL_FLOOR),
             };
-            let floor = if use_vectors { VECTOR_FLOOR } else { LEXICAL_FLOOR };
             // the same kind of step on the same target is a precedent however it
             // was worded: that is what the passport is for. Wording alone has to
             // clear the floor.
