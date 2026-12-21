@@ -21,7 +21,9 @@
 
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// BGE v1.5 retrieval instruction prefix for queries; passages take no prefix.
 const QUERY_PREFIX: &str = "Represent this sentence for searching relevant passages: ";
@@ -313,7 +315,10 @@ pub struct VectorCache {
     fingerprint: String,
     dim: usize,
     map: HashMap<[u8; 20], Vec<f32>>,
-    dirty: bool,
+    /// Inserted since the last flush.
+    unsaved: Vec<[u8; 20]>,
+    /// The file on disk is whole and ours, so new records can be appended to it.
+    appendable: bool,
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"KYBVEC01";
@@ -331,7 +336,7 @@ impl VectorCache {
     /// one. A corrupt cache must cost a rebuild, never a start-up failure.
     pub fn open(path: PathBuf, fingerprint: String) -> VectorCache {
         let mut cache =
-            VectorCache { path, fingerprint, dim: 0, map: HashMap::new(), dirty: false };
+            VectorCache { path, fingerprint, dim: 0, map: HashMap::new(), unsaved: vec![], appendable: false };
         match cache.read() {
             Ok(n) if n > 0 => eprintln!("kyb: vector cache: {n} entries reused"),
             Ok(_) => {}
@@ -367,11 +372,15 @@ impl VectorCache {
         self.dim = dim;
         // A half-written tail is expected: upserts append, and a crash can land
         // mid-record. Keep what parsed and drop the rest.
+        self.appendable = true;
         while cur < bytes.len() {
-            let Ok(key) = take(&mut cur, 20) else { break };
+            let Ok(record) = take(&mut cur, 20 + dim * 4) else {
+                self.appendable = false;
+                break;
+            };
+            let (key, raw) = record.split_at(20);
             let mut hash = [0u8; 20];
             hash.copy_from_slice(key);
-            let Ok(raw) = take(&mut cur, dim * 4) else { break };
             let v = raw
                 .chunks_exact(4)
                 .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
@@ -393,39 +402,52 @@ impl VectorCache {
             return; // a model that changed under us; the fingerprint will catch it next start
         }
         if self.map.insert(hash, vector).is_none() {
-            self.dirty = true;
+            self.unsaved.push(hash);
         }
     }
 
-    /// Rewrites the whole file. Cheap enough at this size (a few MB) and avoids
-    /// the failure modes of partial updates.
-    pub fn flush(&mut self) {
-        if !self.dirty || self.dim == 0 {
-            return;
-        }
-        let mut out = Vec::with_capacity(16 + self.map.len() * (20 + self.dim * 4));
-        out.extend_from_slice(CACHE_MAGIC);
-        out.extend_from_slice(&(self.fingerprint.len() as u32).to_le_bytes());
-        out.extend_from_slice(self.fingerprint.as_bytes());
-        out.extend_from_slice(&(self.dim as u32).to_le_bytes());
-        for (hash, v) in &self.map {
+    fn records<'a>(&self, hashes: impl Iterator<Item = &'a [u8; 20]>) -> Vec<u8> {
+        let mut out = vec![];
+        for hash in hashes {
             out.extend_from_slice(hash);
-            for f in v {
+            for f in &self.map[hash] {
                 out.extend_from_slice(&f.to_le_bytes());
             }
         }
-        let tmp = self.path.with_extension("tmp");
-        if let Err(e) = std::fs::write(&tmp, &out).and_then(|_| std::fs::rename(&tmp, &self.path)) {
-            eprintln!("kyb: vector cache not written ({e}); it will be rebuilt next start");
+        out
+    }
+
+    /// Appends the new records to a file known to be whole, and writes a new file in
+    /// every other case. With several vectors per entry the file is tens of megabytes,
+    /// too much to rewrite on each write to the base.
+    pub fn flush(&mut self) {
+        if self.unsaved.is_empty() {
             return;
         }
-        self.dirty = false;
+        let written = if self.appendable {
+            let new = self.records(self.unsaved.iter());
+            std::fs::OpenOptions::new().append(true).open(&self.path).and_then(|mut f| f.write_all(&new))
+        } else {
+            let mut out = CACHE_MAGIC.to_vec();
+            out.extend_from_slice(&(self.fingerprint.len() as u32).to_le_bytes());
+            out.extend_from_slice(self.fingerprint.as_bytes());
+            out.extend_from_slice(&(self.dim as u32).to_le_bytes());
+            out.extend(self.records(self.map.keys()));
+            let tmp = self.path.with_extension("tmp");
+            std::fs::write(&tmp, &out).and_then(|_| std::fs::rename(&tmp, &self.path))
+        };
+        // after a failure the file may end in half a record: the next flush replaces it
+        self.appendable = written.is_ok();
+        match written {
+            Ok(()) => self.unsaved.clear(),
+            Err(e) => eprintln!("kyb: vector cache not written ({e}); it will be tried again"),
+        }
     }
 }
 
 /// The embedder plus a vector for every current entry.
 ///
-/// HEAD-ONLY, and deliberately so for now: one vector per key, for the version
+/// HEAD-ONLY, and deliberately so for now: a key has vectors only for the version
 /// in the working tree. Every consequence of that choice is downstream of this
 /// struct - `search` returns keys rather than versions, the hybrid path
 /// materialises a key's live document, and `/search` refuses to answer
@@ -448,6 +470,7 @@ pub struct Semantic {
     embedder: tokio::sync::Mutex<Embedder>,
     vectors: tokio::sync::RwLock<VectorState>,
     cache: tokio::sync::Mutex<VectorCache>,
+    pending: AtomicUsize,
     /// The similarity from which two short English statements are about the same thing.
     pub same_topic: f32,
 }
@@ -459,14 +482,17 @@ pub struct UpdateTicket {
 }
 
 pub struct RebuildJob {
-    docs: Vec<(UpdateTicket, String)>,
+    /// Entries whose vectors all came from the cache.
+    ready: usize,
+    missing: Vec<(UpdateTicket, Vec<String>)>,
 }
 
 #[derive(Default)]
 struct VectorState {
     next_generation: u64,
     expected: HashMap<String, u64>,
-    vectors: Vec<(String, Vec<f32>)>,
+    /// Per key one vector for each piece of the entry (src/passages.rs), the head first.
+    vectors: Vec<(String, Vec<Vec<f32>>)>,
 }
 
 impl VectorState {
@@ -478,7 +504,7 @@ impl VectorState {
         UpdateTicket { key: key.to_string(), generation }
     }
 
-    fn install(&mut self, ticket: &UpdateTicket, vector: Vec<f32>) -> bool {
+    fn install(&mut self, ticket: &UpdateTicket, vector: Vec<Vec<f32>>) -> bool {
         if self.expected.get(&ticket.key) != Some(&ticket.generation) {
             return false;
         }
@@ -503,7 +529,8 @@ impl Semantic {
         let (embedder, fingerprint) = Embedder::load_server(dir)?;
         Ok(Semantic {
             same_topic: embedder.recipe.map_or(SAME_TOPIC, |r| r.same_topic),
-            embedder:tokio::sync::Mutex::new(embedder),
+            pending: AtomicUsize::new(0),
+            embedder: tokio::sync::Mutex::new(embedder),
             vectors: tokio::sync::RwLock::new(VectorState::default()),
             cache: tokio::sync::Mutex::new(VectorCache::open(cache_path, fingerprint)),
         })
@@ -525,89 +552,105 @@ impl Semantic {
     /// Snapshot a complete rebuild while the service's writer lock is held.
     /// A concurrent write gets a newer ticket and wins even when the older
     /// rebuild finishes last.
-    pub async fn begin_rebuild(&self, docs: Vec<(String, String)>) -> RebuildJob {
+    ///
+    /// Whatever the cache holds is installed here, at no cost: the text of a version
+    /// never changes, so a vector for that exact text is still the right one. An
+    /// entry with only some of its pieces cached serves those until the rest is computed.
+    pub async fn begin_rebuild(&self, docs: Vec<(String, Vec<String>)>) -> RebuildJob {
         let keys = docs.iter().map(|(key, _)| key.clone());
-        let tickets = self.vectors.write().await.reset(keys);
-        RebuildJob {
-            docs: tickets.into_iter().zip(docs.into_iter().map(|(_, text)| text)).collect(),
+        let cache = self.cache.lock().await;
+        let mut state = self.vectors.write().await;
+        let tickets = state.reset(keys);
+        let mut job = RebuildJob { ready: 0, missing: vec![] };
+        for (ticket, (_, pieces)) in tickets.into_iter().zip(docs) {
+            let cached: Vec<Vec<f32>> = pieces.iter().map_while(|p| cache.get(&text_hash(p))).collect();
+            let complete = cached.len() == pieces.len();
+            if !cached.is_empty() {
+                state.install(&ticket, cached);
+            }
+            if complete {
+                job.ready += 1;
+            } else {
+                job.missing.push((ticket, pieces));
+            }
         }
+        self.pending.store(job.missing.len(), Ordering::Relaxed);
+        job
     }
 
+    /// Computes what the cache did not hold. No lock is kept between batches, so
+    /// searches and writes go on meanwhile, and the vectors are saved as they come:
+    /// a restart half way continues instead of starting over.
     pub async fn finish_rebuild(&self, job: RebuildJob) -> Result<usize> {
-        let mut installed = 0;
-        let mut hits = 0usize;
-        let mut cache = self.cache.lock().await;
-
-        // Whatever the cache already holds costs nothing: the text of a version
-        // never changes, so a vector for that exact text is still the right one.
-        let mut misses: Vec<(usize, &UpdateTicket, &String, [u8; 20])> = vec![];
-        let mut ready: Vec<(&UpdateTicket, Vec<f32>)> = vec![];
-        for (idx, (ticket, text)) in job.docs.iter().enumerate() {
-            let hash = text_hash(text);
-            match cache.get(&hash) {
-                Some(v) => {
-                    hits += 1;
-                    ready.push((ticket, v));
+        let mut done = job.ready;
+        for (i, (ticket, pieces)) in job.missing.iter().enumerate() {
+            let vectors = match self.embed_pieces(pieces).await {
+                Ok(v) => v,
+                Err(e) => {
+                    self.cache.lock().await.flush();
+                    return Err(e);
                 }
-                None => misses.push((idx, ticket, text, hash)),
+            };
+            done += self.vectors.write().await.install(ticket, vectors) as usize;
+            self.pending.store(job.missing.len() - i - 1, Ordering::Relaxed);
+            if i % 64 == 63 {
+                self.cache.lock().await.flush();
             }
         }
-        {
-            let mut state = self.vectors.write().await;
-            for (ticket, vector) in ready {
-                if state.install(ticket, vector) {
-                    installed += 1;
-                }
-            }
-        }
-
-        // batch, so a big base does not build one giant tensor
-        for chunk in misses.chunks(16) {
-            let texts: Vec<String> = chunk.iter().map(|(_, _, text, _)| (*text).clone()).collect();
-            let vectors = self.embedder.lock().await.embed_passages(&texts)?;
-            let mut state = self.vectors.write().await;
-            for ((_, ticket, _, hash), vector) in chunk.iter().zip(vectors) {
-                cache.insert(*hash, vector.clone());
-                if state.install(ticket, vector) {
-                    installed += 1;
-                }
-            }
-        }
-        cache.flush();
-        if hits > 0 || !misses.is_empty() {
-            eprintln!("kyb: embeddings: {hits} from cache, {} computed", misses.len());
-        }
-        Ok(installed)
+        self.cache.lock().await.flush();
+        eprintln!("kyb: embeddings: {} entries from cache, {} computed", job.ready, job.missing.len());
+        Ok(done)
     }
 
-    pub async fn finish_upsert(&self, ticket: UpdateTicket, text: &str) -> Result<bool> {
-        let hash = text_hash(text);
-        let cached = self.cache.lock().await.get(&hash);
-        let v = match cached {
-            Some(v) => v,
-            None => {
-                let v = self
-                    .embedder
-                    .lock()
-                    .await
-                    .embed_passages(&[text.to_string()])?
-                    .pop()
-                    .ok_or_else(|| anyhow!("empty embedding"))?;
-                let mut cache = self.cache.lock().await;
-                cache.insert(hash, v.clone());
-                cache.flush();
-                v
-            }
-        };
-        Ok(self.vectors.write().await.install(&ticket, v))
+    pub async fn finish_upsert(&self, ticket: UpdateTicket, pieces: &[String]) -> Result<bool> {
+        let vectors = self.embed_pieces(pieces).await?;
+        self.cache.lock().await.flush();
+        Ok(self.vectors.write().await.install(&ticket, vectors))
     }
 
-    /// Keys most similar to the query, best first.
+    /// How many entries still wait for vectors after a start or a reindex.
+    pub fn pending(&self) -> usize {
+        self.pending.load(Ordering::Relaxed)
+    }
+
+    /// The vectors of an entry's pieces, from the cache where it has them. One piece at a
+    /// time: a search waits only for the one in flight, and an int8 model scales a whole
+    /// batch together, so a vector computed beside others comes out slightly off.
+    async fn embed_pieces(&self, pieces: &[String]) -> Result<Vec<Vec<f32>>> {
+        let mut out = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            let hash = text_hash(piece);
+            let cached = self.cache.lock().await.get(&hash);
+            out.push(match cached {
+                Some(v) => v,
+                None => {
+                    let v = self.embed_passage(piece).await?;
+                    self.cache.lock().await.insert(hash, v.clone());
+                    v
+                }
+            });
+        }
+        Ok(out)
+    }
+
+    /// Keys most similar to the query, best first. An entry is as similar as its closest piece.
     pub async fn search(&self, query: &str, top: usize) -> Result<Vec<(String, f32)>> {
+        self.nearest(query, top, usize::MAX).await
+    }
+
+    /// The same by the head of each entry alone: is the entry as a whole about this?
+    /// `same_topic` is a bar for this similarity; some paragraph of a long entry
+    /// clears it far more easily.
+    pub async fn search_heads(&self, query: &str, top: usize) -> Result<Vec<(String, f32)>> {
+        self.nearest(query, top, 1).await
+    }
+
+    async fn nearest(&self, query: &str, top: usize, pieces: usize) -> Result<Vec<(String, f32)>> {
         let qv = self.embedder.lock().await.embed_query(query)?;
         let state = self.vectors.read().await;
+        let closest = |v: &[Vec<f32>]| v.iter().take(pieces).map(|p| cosine(&qv, p)).fold(f32::MIN, f32::max);
         let mut scored: Vec<(String, f32)> =
-            state.vectors.iter().map(|(k, v)| (k.clone(), cosine(&qv, v))).collect();
+            state.vectors.iter().map(|(k, v)| (k.clone(), closest(v))).collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.truncate(top);
         Ok(scored)
@@ -928,6 +971,18 @@ mod tests {
             [truncated.get(&a), truncated.get(&b)].into_iter().flatten().collect::<Vec<_>>();
         assert_eq!(survivors.len(), 1, "the whole record before the tear survives, the torn one does not");
 
+        // nothing is appended behind the tear: the next flush writes a whole file,
+        // and the one after that appends to it
+        let mut mended = VectorCache::open(path.clone(), "m".into());
+        for (text, v) in [("third", 0.75), ("fourth", 1.0)] {
+            mended.insert(text_hash(text), vec![v; 8]);
+            mended.flush();
+        }
+        let reopened = VectorCache::open(path.clone(), "m".into());
+        assert_eq!(reopened.map.len(), 3);
+        assert_eq!(reopened.get(&text_hash("third")), Some(vec![0.75; 8]));
+        assert_eq!(reopened.get(&text_hash("fourth")), Some(vec![1.0; 8]));
+
         // something else entirely under that name
         std::fs::write(&path, b"this is not a vector cache at all").unwrap();
         assert_eq!(VectorCache::open(path.clone(), "m".into()).get(&a), None);
@@ -958,9 +1013,9 @@ mod tests {
         let mut state = VectorState::default();
         let old = state.next_ticket("service");
         let new = state.next_ticket("service");
-        assert!(state.install(&new, vec![2.0]));
-        assert!(!state.install(&old, vec![1.0]));
-        assert_eq!(state.vectors, vec![("service".into(), vec![2.0])]);
+        assert!(state.install(&new, vec![vec![2.0]]));
+        assert!(!state.install(&old, vec![vec![1.0]]));
+        assert_eq!(state.vectors, vec![("service".into(), vec![vec![2.0]])]);
     }
 
     #[test]
@@ -968,7 +1023,7 @@ mod tests {
         let mut state = VectorState::default();
         let pending = state.next_ticket("service");
         state.next_ticket("service");
-        assert!(!state.install(&pending, vec![1.0]));
+        assert!(!state.install(&pending, vec![vec![1.0]]));
         assert!(state.vectors.is_empty());
     }
 
@@ -977,9 +1032,9 @@ mod tests {
         let mut state = VectorState::default();
         let rebuild = state.reset(["service".to_string()]).pop().unwrap();
         let later = state.next_ticket("service");
-        assert!(state.install(&later, vec![2.0]));
-        assert!(!state.install(&rebuild, vec![1.0]));
-        assert_eq!(state.vectors, vec![("service".into(), vec![2.0])]);
+        assert!(state.install(&later, vec![vec![2.0]]));
+        assert!(!state.install(&rebuild, vec![vec![1.0]]));
+        assert_eq!(state.vectors, vec![("service".into(), vec![vec![2.0]])]);
     }
 
 

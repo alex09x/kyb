@@ -111,6 +111,8 @@ struct Meta {
     refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     enforced_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    event_date: String,
     #[serde(default)]
     updated_at: String,
 }
@@ -169,6 +171,9 @@ pub struct Entry {
     /// can skip; brief marks which is which, and the lint reports a key here
     /// that names no live entry.
     pub enforced_by: Vec<String>,
+    /// Knowledge-only, optional: YYYY-MM-DD, the day the thing described happened, which is
+    /// not the day it was written down or last edited. Incidents have their own timeline.
+    pub event_date: String,
     /// YYYY-MM-DD; set by the server, and only when content actually changes.
     pub updated_at: String,
     pub body: String,
@@ -214,6 +219,7 @@ impl Entry {
             tags: meta.tags,
             refs: meta.refs,
             enforced_by: meta.enforced_by,
+            event_date: meta.event_date,
             updated_at: meta.updated_at,
             body,
         })
@@ -248,6 +254,7 @@ impl Entry {
             tags: self.tags.clone(),
             refs: self.refs.clone(),
             enforced_by: self.enforced_by.clone(),
+            event_date: self.event_date.clone(),
             updated_at: self.updated_at.clone(),
         };
         let yaml = serde_yaml::to_string(&meta).expect("meta always serializes");
@@ -280,6 +287,7 @@ impl Entry {
             && self.tags == other.tags
             && self.refs == other.refs
             && self.enforced_by == other.enforced_by
+            && self.event_date == other.event_date
             && self.body.trim_end() == other.body.trim_end()
     }
 
@@ -451,6 +459,15 @@ impl Entry {
             }
         }
         self.deadline.validate(&self.kind, self.is_task())?;
+        if !self.event_date.is_empty() {
+            if self.kind != KIND_KNOWLEDGE {
+                bail!("event_date is for knowledge entries; an incident has started_at and a task has due");
+            }
+            let day = chrono::NaiveDate::parse_from_str(&self.event_date, "%Y-%m-%d").ok();
+            if day.map(|d| d.to_string()).as_ref() != Some(&self.event_date) {
+                bail!("event_date must be a real day as YYYY-MM-DD (got '{}')", self.event_date);
+            }
+        }
         if !self.enforced_by.is_empty() && self.kind != KIND_KNOWLEDGE {
             bail!(
                 "enforced_by is for lessons, which are knowledge entries (kind '{}')",
@@ -504,6 +521,7 @@ impl Default for Entry {
             tags: vec![],
             refs: vec![],
             enforced_by: vec![],
+            event_date: String::new(),
             updated_at: String::new(),
             body: String::new(),
         }

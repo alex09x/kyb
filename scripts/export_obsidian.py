@@ -184,7 +184,7 @@ def render_note(e, stems, snapshot):
         fm[-2] = "kyb_tags: []"
     lines = fm + ["", f"# {inline(e['title'])}", ""]
     meta = []
-    for f in ("service", "severity", "status", "priority", "assignee", "resolution"):
+    for f in ("event_date", "service", "severity", "status", "priority", "assignee", "resolution"):
         if e.get(f):
             meta.append(f"- **{f}**: {inline(e[f])}")
     meta += link_list("refs", e["refs"], stems)

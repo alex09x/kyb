@@ -118,10 +118,11 @@ refuses "released 0.2.1, move due" 5 task-status task-x --due 2026-01-01
 refuses "released 0.2.1, --no-deadlines" 5 tasks --no-deadlines
 refuses "released 0.2.1, add --base" 5 add --key k --title t --base 0123abcd
 refuses "server before base, --base" 6 add --key k --title t --base 0123abcd
+refuses "server before event_date"   6 add --key k --title t --event-date 2026-08-01
 
 echo "---"
 if [ "$failures" -ne 0 ]; then
   echo "$failures preflight case(s) did not fail closed"
   exit 1
 fi
-echo "CLI preflight fails closed in all 14 cases"
+echo "CLI preflight fails closed in all 15 cases"

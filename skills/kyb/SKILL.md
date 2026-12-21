@@ -68,7 +68,7 @@ pointers. On a conflict, read again and merge the changes before retrying.
 
 | Write tool | Required inputs and action |
 |---|---|
-| `kyb_add` | Replace a full entry with `key`, `title`, `body`. On update send its last `sha` as `base`. |
+| `kyb_add` | Replace a full entry with `key`, `title`, `body`. On update send its last `sha` as `base`. `event_date` (YYYY-MM-DD) is the day it happened, when that is not today; left out, the stored one stays. |
 | `kyb_verify` | Record how you checked a revision with `key`, `how` and preferably `sha` from `verification.sha`. |
 | `kyb_incident` | Report a failure with `key` (`inc-`), `title`, `body`, `service`, `severity`. Include a detection check. |
 | `kyb_resolve` | Close with `key` and `resolution`. Use `status: "mitigated"` if follow-up remains. |

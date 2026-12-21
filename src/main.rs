@@ -26,12 +26,15 @@ mod confident_retire;
 mod deadline;
 mod deadline_api;
 mod embed;
+#[cfg(test)]
+mod event_date_tests;
 mod export;
 mod index;
 mod journal;
 mod links;
 mod mcp;
 mod model;
+mod passages;
 #[cfg(test)]
 mod search_eval;
 #[cfg(test)]
@@ -207,19 +210,7 @@ impl AppState {
 type St = State<Arc<AppState>>;
 type Reply = (StatusCode, Json<Value>);
 
-/// What gets embedded for an entry: the headline plus the head of the body,
-/// which is where an entry states what it is about. Incidents also carry
-/// their service and hosts — the words people will ask by.
-fn embed_text(e: &model::Entry) -> String {
-    let body: String = e.body.chars().take(1200).collect();
-    if e.is_incident() {
-        format!("{}. Incident on {} ({}). {}", e.title, e.service, e.hosts.join(", "), body)
-    } else {
-        format!("{}. {}", e.title, body)
-    }
-}
-
-fn vector_docs(st: &AppState) -> Option<Vec<(String, String)>> {
+fn vector_docs(st: &AppState) -> Option<Vec<(String, Vec<String>)>> {
     st.semantic.as_ref()?;
     // live tree + archived incidents/tasks: everything the default search
     // covers must be reachable semantically too
@@ -234,7 +225,7 @@ fn vector_docs(st: &AppState) -> Option<Vec<(String, String)>> {
         Ok(mut archived) => entries.append(&mut archived),
         Err(e) => eprintln!("kyb: archived entries not embedded: {e:#}"),
     }
-    Some(entries.iter().map(|e| (e.key.clone(), embed_text(e))).collect())
+    Some(entries.iter().map(|e| (e.key.clone(), passages::of(e))).collect())
 }
 
 async fn finish_vector_rebuild(st: &AppState, job: embed::RebuildJob) {
@@ -245,13 +236,11 @@ async fn finish_vector_rebuild(st: &AppState, job: embed::RebuildJob) {
     }
 }
 
-async fn rebuild_vectors(st: &AppState) {
-    let Some(sem) = st.semantic.as_ref() else { return };
-    let writer = st.writer.lock().await;
-    let Some(docs) = vector_docs(st) else { return };
-    let job = sem.begin_rebuild(docs).await;
-    drop(writer);
-    finish_vector_rebuild(st, job).await;
+/// Installs every cached vector and returns what is left to compute.
+async fn begin_vector_rebuild(st: &AppState) -> Option<embed::RebuildJob> {
+    let sem = st.semantic.as_ref()?;
+    let _writer = st.writer.lock().await;
+    Some(sem.begin_rebuild(vector_docs(st)?).await)
 }
 
 /// Decision records are read at start without vectors, so a check works in
@@ -437,12 +426,17 @@ async fn main() -> Result<()> {
     }
     let state = build_state(&cfg)?;
     let indexed = boot.elapsed();
-    rebuild_vectors(&state).await;
+    let vectors = begin_vector_rebuild(&state).await;
     embed_confident(&state).await;
     let ready = boot.elapsed();
     let state_auth_line = state.auth.describe();
-    let app = build_app(state);
+    let app = build_app(state.clone());
     let listener = tokio::net::TcpListener::bind(&cfg.addr).await?;
+    // New or changed text, or another model: minutes on a big base. The service answers
+    // meanwhile, by words and by the vectors it has; healthz counts what is left.
+    if let Some(job) = vectors {
+        tokio::spawn(async move { finish_vector_rebuild(&state, job).await });
+    }
     eprintln!(
         "kyb: ready in {:.1}s (canon, index and model load {:.1}s, embeddings {:.1}s)",
         ready.as_secs_f64(),
@@ -510,6 +504,10 @@ struct UpsertReq {
     /// turn an enforced rule into advice. An empty list clears them.
     #[serde(default)]
     enforced_by: Option<Vec<String>>,
+    /// The day the thing described happened, YYYY-MM-DD. Left out, the stored one stays,
+    /// so rewording an entry does not lose it. An empty string clears it.
+    #[serde(default)]
+    event_date: Option<String>,
 }
 
 /// Refuses a write whose `base` is no longer the newest version of `key`:
@@ -606,7 +604,7 @@ async fn locked_write(st: &Arc<AppState>, build: impl FnOnce(&AppState) -> Built
     };
     drop(w);
     if let (Some(sem), Some((ticket, entry))) = (st.semantic.as_ref(), pending) {
-        if let Err(err) = sem.finish_upsert(ticket, &embed_text(&entry)).await {
+        if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
             eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
         }
     }
@@ -698,19 +696,18 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         .any(|t| t.eq_ignore_ascii_case(brief::LESSON_TAG));
     let probe = lesson.then(|| (r.key.clone(), r.title.clone()));
     let mut reply = locked_write(&st, move |st| {
-        let enforced_by = r.enforced_by.unwrap_or_else(|| {
-            // an invalid key is refused by validate; it must not reach the disk first
-            let stored = model::is_valid_key(&r.key)
-                .then(|| st.store.get_committed(&r.key).ok().flatten())
-                .flatten();
-            stored.map(|e| e.enforced_by).unwrap_or_default()
-        });
+        // an invalid key is refused by validate; it must not reach the disk first
+        let stored = model::is_valid_key(&r.key)
+            .then(|| st.store.get_committed(&r.key).ok().flatten())
+            .flatten();
+        let (kept_by, kept_date) = stored.map(|e| (e.enforced_by, e.event_date)).unwrap_or_default();
         let entry = model::Entry {
             key: r.key,
             title: r.title,
             tags: r.tags,
             refs: r.refs,
-            enforced_by,
+            enforced_by: r.enforced_by.unwrap_or(kept_by),
+            event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept_date),
             body: r.body,
             ..Default::default()
         };
@@ -1450,6 +1447,9 @@ fn entry_json(e: &model::Entry, archived: bool) -> Value {
     if !e.enforced_by.is_empty() {
         obj.insert("enforced_by".into(), json!(e.enforced_by));
     }
+    if !e.event_date.is_empty() {
+        obj.insert("event_date".into(), json!(e.event_date));
+    }
     if e.is_task() {
         obj.insert("priority".into(), json!(e.priority));
         obj.insert("blocked_reason".into(), json!(e.blocked_reason));
@@ -2156,7 +2156,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 17] = [
+const CAPABILITIES: [&str; 18] = [
     "as_of",
     "base",
     "brief",
@@ -2170,6 +2170,7 @@ const CAPABILITIES: [&str; 17] = [
     "deadlines",
     "diff",
     "enforced_by",
+    "event_date",
     "export",
     "lesson_drafts",
     "lessons",
@@ -2192,6 +2193,7 @@ async fn healthz(State(st): St) -> Reply {
             "open_incidents": open_incidents,
             "open_tasks": open_tasks,
             "index_docs": index_docs,
+            "vectors_pending": st.semantic.as_ref().map(|s| s.pending()),
             "last_commit": last.map(|(sha, time)| json!({"sha": sha, "time": time})),
             "version": env!("CARGO_PKG_VERSION"),
             "capabilities": CAPABILITIES,
@@ -4559,6 +4561,7 @@ mod published_claims {
             ("deadlines", "/deadlines"),
             ("diff", "/knowledge/svc/diff"),
             ("enforced_by", "/knowledge/svc"),
+            ("event_date", "/knowledge/svc"),
             ("export", "/export"),
             ("lesson_drafts", "/lessons/drafts?workspace=orders-api"),
             ("lessons", "/brief?workspace=orders-api"),

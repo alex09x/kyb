@@ -776,6 +776,9 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                     if args.get("enforced_by").is_some_and(|v| !v.is_null()) {
                         body["enforced_by"] = json!(list_arg(args, "enforced_by"));
                     }
+                    if args.get("event_date").is_some_and(|v| !v.is_null()) {
+                        body["event_date"] = json!(text_arg(args, "event_date"));
+                    }
                     body
                 }),
             }
@@ -1165,6 +1168,9 @@ out to create an entry."},
                 "enforced_by": {"type": "array", "items": {"type": "string"}, "description":
                     "lessons only: keys of the entries describing the hook or check that \
 enforces this lesson. Left out keeps the stored ones; [] clears them"},
+                "event_date": {"type": "string", "description": "YYYY-MM-DD, the day the thing \
+described happened, when that is not the day you write it down. Left out keeps the stored one; an \
+empty string clears it"},
             }},
         }),
         json!({

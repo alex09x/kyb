@@ -86,6 +86,7 @@ pub struct Fields {
     seq: Field,
     is_head: Field,
     updated_at: Field,
+    event_date: Field,
 }
 
 /// Retracted knowledge: key -> (committed_at, seq) of every deletion. Not a
@@ -164,6 +165,9 @@ pub struct Hit {
     pub sha: String,
     pub committed_at: String,
     pub is_head: bool,
+    /// The day the thing described happened; `updated_at` is when the text last changed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub event_date: String,
     pub updated_at: String,
     pub score: f32,
 }
@@ -238,6 +242,7 @@ fn build_schema() -> Schema {
     sb.add_u64_field("seq", STORED | FAST);
     sb.add_u64_field("is_head", INDEXED | STORED | FAST);
     sb.add_text_field("updated_at", TextOptions::default().set_stored());
+    sb.add_text_field("event_date", TextOptions::default().set_stored());
     sb.build()
 }
 
@@ -370,6 +375,7 @@ impl SearchIndex {
             seq: f("seq"),
             is_head: f("is_head"),
             updated_at: f("updated_at"),
+            event_date: f("event_date"),
         };
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
         let generation = Generation { searcher: reader.searcher(), tombstones: HashMap::new() };
@@ -475,6 +481,7 @@ impl SearchIndex {
         d.add_u64(self.fields.seq, seq);
         d.add_u64(self.fields.is_head, is_head as u64);
         d.add_text(self.fields.updated_at, &e.updated_at);
+        d.add_text(self.fields.event_date, &e.event_date);
         d
     }
 
@@ -950,6 +957,7 @@ impl SearchIndex {
             ),
             is_head: doc.get_first(self.fields.is_head).and_then(|v| v.as_u64()).unwrap_or(0) == 1,
             updated_at: text(self.fields.updated_at),
+            event_date: text(self.fields.event_date),
             score,
         })
     }
