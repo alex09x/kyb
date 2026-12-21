@@ -210,6 +210,7 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
     let mut server = Server { repo };
     let mut roots = false;
     let mut pending = None;
+    let mut expired = None;
     let mut waiting = Vec::<Value>::new();
     let mut serial = 0_u64;
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
@@ -225,10 +226,15 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
     loop {
         let line = if pending.is_some() {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match rx.recv_timeout(left) {
+            let next = if left.is_zero() {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            } else {
+                rx.recv_timeout(left)
+            };
+            match next {
                 Ok(line) => line?,
                 Err(_) => {
-                    pending = None;
+                    expired = pending.take();
                     for request in waiting.drain(..) {
                         let error =
                             json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"Workspace discovery timed out"}});
@@ -264,6 +270,7 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
                     }
                     serial += 1;
                     let id = format!("kyb-roots-{serial}");
+                    expired = None;
                     pending = Some(id.clone());
                     deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                     Some(json!({"jsonrpc":"2.0","id":id,"method":"roots/list"}))
@@ -278,9 +285,13 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
                         None
                     }
                 } else if method.is_empty() {
-                    if pending.is_some() && msg["id"].as_str() == pending.as_deref() {
+                    if msg["id"]
+                        .as_str()
+                        .is_some_and(|id| Some(id) == pending.as_deref().or(expired.as_deref()))
+                    {
                         server.repo = checkout(&msg);
                         pending = None;
+                        expired = None;
                         for request in waiting.drain(..) {
                             if let Some(reply) = server.answer(&request) {
                                 writeln!(out, "{reply}")?;

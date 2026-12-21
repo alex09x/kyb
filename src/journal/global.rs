@@ -98,7 +98,35 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
         return Ok(());
     }
     let dir = repo.common.join("kyb");
-    let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&(family, event, &repo.top, payload))?));
+    let occurrence = ["event_id", "tool_use_id", "turn_id", "request_id", "timestamp", "turnId", "eventId"]
+        .into_iter()
+        .find_map(|k| {
+            payload
+                .get(k)
+                .filter(|v| v.is_number() || v.as_str().is_some_and(|s| !s.is_empty()))
+        });
+    // Identical prompts alone are not an event identity. Preserve both if the
+    // client sends no occurrence ID and there is no reliable transcript offset.
+    let offset = payload["transcript_path"]
+        .as_str()
+        .filter(|s| Path::new(s).is_absolute())
+        .and_then(|s| std::fs::metadata(s).ok())
+        .filter(|m| m.is_file() && m.len() > 0)
+        .map(|m| m.len());
+    if occurrence.is_none() && offset.is_none() {
+        write()?;
+        return Ok(());
+    }
+    let key = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            family,
+            event,
+            &repo.top,
+            payload,
+            occurrence.is_none().then_some(offset)
+        ))?)
+    );
     let scope = if global { "global" } else { "project" };
     let now = std::time::SystemTime::now();
     let receipt = || -> Result<std::fs::File> {

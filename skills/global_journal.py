@@ -110,7 +110,8 @@ def shared_skill():
         if entry.get("sourceType") != "local" or entry.get("source") != str(codex):
             if all((dest / f).is_file() and (dest / f).read_bytes() == (src / f).read_bytes() for f in files):
                 return
-            raise ValueError("preserving an unmanaged KYB skill")
+            print("kyb: preserving custom ~/.agents/skills/kyb. Check its source.", file=sys.stderr)
+            return
     if not dest.exists() and managed.is_dir() and not managed.is_symlink():
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.symlink_to(managed, target_is_directory=True)
@@ -203,7 +204,7 @@ def stable_binary(exe):
     link = HOME / ".local/libexec/kyb-agents/kyb-server"
     if link.parent.is_symlink() or (link.exists() and not link.is_symlink()):
         raise ValueError("refusing to overwrite a custom journal executable")
-    if target == link or (link.is_symlink() and Path(os.readlink(link)) == target):
+    if target == link or (link.is_symlink() and target.resolve(strict=True) == link.resolve()):
         return str(link)
     link.parent.mkdir(parents=True, exist_ok=True)
     tmp = link.with_name(uuid.uuid4().hex)
@@ -237,7 +238,8 @@ def main():
         try:
             shared_skill()
         except (OSError, ValueError, TypeError, AttributeError):
-            print("kyb: keeping custom ~/.agents/skills/kyb. Check its source.", file=sys.stderr)
+            print("kyb: could not install the shared skill. Check permissions and the skills lock file.", file=sys.stderr)
+            failed.append("shared skill")
     for agent, directory, hook, servers in found:
         try:
             setup(agent, directory, hook, servers, exe, url)

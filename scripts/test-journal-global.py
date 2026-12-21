@@ -121,12 +121,13 @@ def check(tmp):
         "UserPromptSubmit": [{"hooks": [{"command": f"'{custom}' journal hook codex UserPromptSubmit"}]}],
         "PostToolUse": [{"matcher": "^Edit$", "hooks": [{"command": f"'{custom}' journal hook codex PostToolUse"}]}],
     }}))
-    data = json.dumps(dict(cwd=str(root), session_id="overlap", prompt="duplicatequartz"))
+    data = json.dumps(dict(cwd=str(root), session_id="overlap", turn_id="turn-1", prompt="duplicatequartz"))
     run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
     assert rpc(env, root, "journal_search", {"q": "duplicatequartz"})
     run(env, root, EXE, "journal", "hook", "codex", "UserPromptSubmit", data=data)
     assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 1
     custom.unlink()
+    data = data.replace("turn-1", "turn-2")
     run(env, root, EXE, "journal", "global-hook", "codex", "UserPromptSubmit", data=data)
     assert sum(s["events"] for s in rpc(env, root, args={"limit": 30})) == len(HOOKS) + 2
     read = json.dumps(dict(cwd=str(root), session_id="overlap", tool_name="Read", tool_response="filteredprism"))
