@@ -215,6 +215,7 @@ jobs:
         run: mitts build --release --locked
       - name: Test local journal hooks against the bundled model
         run: |
+          python3 scripts/test-journal-global.py target/release/kyb-server
           bash scripts/journal-model.sh target/journal-model --fetch
           scripts/package-macos-arm64.sh v0.0.0 "$RUNNER_TEMP/kyb-test"
           python3 scripts/test-journal-model.py "$RUNNER_TEMP/kyb-test/kyb-v0.0.0-aarch64-apple-darwin.tar.gz"

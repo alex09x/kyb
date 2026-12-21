@@ -22,7 +22,7 @@ fn journal_discovery_explains_the_checkout_and_matches_the_skill() {
     let dir = tempfile::tempdir().unwrap();
     git2::Repository::init(dir.path()).unwrap();
     let mut server = Server {
-        repo: Repo::find(dir.path()).unwrap(),
+        repo: Some(Repo::find(dir.path()).unwrap()),
     };
     let start = server.answer(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
     let intro = start["result"]["instructions"].as_str().unwrap();
@@ -120,29 +120,30 @@ fn text(a: &Value, k: &str) -> Result<String> {
 }
 
 struct Server {
-    repo: Repo,
+    repo: Option<Repo>,
 }
 
 impl Server {
     fn call(&mut self, name: &str, a: &Value) -> Result<Value> {
+        let repo = self.repo.as_ref().ok_or_else(|| anyhow!("Open a Git checkout and reconnect the journal there"))?;
         if name == "journal_search" {
             let q = text(a, "q")?;
             let vector = vectors::prepare(&q);
-            let db = index::open(&self.repo)?;
+            let db = index::open(repo)?;
             let limit = int(a, "limit").unwrap_or(5).max(1) as usize;
             return Ok(Value::from(turns::search_turns(&db, &q, limit, vector)?));
         }
-        let db = index::open(&self.repo)?;
+        let db = index::open(repo)?;
         Ok(match name {
             "journal_recent" => Value::from(commands::recent(&db, int(a, "limit").unwrap_or(5).max(1) as usize)?),
             "journal_show" => {
                 let session = text(a, "session")?;
                 let seen = if all(a) { None } else { Some(commands::seen(&db, &session)?) };
-                Value::from(commands::show(&self.repo, &session, int(a, "start").unwrap_or(1), int(a, "end"), seen.as_ref()))
+                Value::from(commands::show(repo, &session, int(a, "start").unwrap_or(1), int(a, "end"), seen.as_ref()))
             }
             "journal_why" => {
-                let path = commands::repo_path(&self.repo, &text(a, "path")?, &self.repo.top);
-                commands::why_in(&self.repo, &db, &path, int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32, all(a))
+                let path = commands::repo_path(repo, &text(a, "path")?, &repo.top);
+                commands::why_in(repo, &db, &path, int(a, "line").ok_or_else(|| anyhow!("line is required"))?.max(1) as u32, all(a))
             }
             "journal_digest" => commands::digest(&db, &text(a, "session")?, all(a))?,
             other => return Err(anyhow!("unknown tool {other}")),
@@ -177,7 +178,7 @@ impl Server {
     }
 }
 
-pub fn serve(repo: Repo) -> Result<()> {
+pub fn serve(repo: Option<Repo>) -> Result<()> {
     let mut server = Server { repo };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();

@@ -24,7 +24,7 @@
 #                                      client = CLI and skill for a server elsewhere, plus the
 #                                      local journal on Apple Silicon (no service started)
 #   KYB_SERVER=your-server             where the CLI points (client mode; default this machine)
-#   KYB_VERSION=v0.10.4                 release to install (default: the latest release)
+#   KYB_VERSION=v0.10.5                 release to install (default: the latest release)
 #   KYB_DIR=~/kyb                      Docker and native: where the data (and compose files) live
 #   KYB_PORT=9310                      Docker and native: port on 127.0.0.1
 #   KYB_DRY_RUN=1                      print the plan and change nothing
@@ -200,7 +200,7 @@ for a in json.load(sys.stdin).get("assets", []):
     if [ -d "$src/$model" ]; then
       install -m 755 "$src/bin/kyb-server" "$prefix/bin/kyb-server"
     fi
-    KYB_SERVER="$remote" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
+    KYB_SERVER="$remote" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
       || { rm -rf "$tmp"; die "skills/install.sh failed"; }
     rm -rf "$tmp"
     return
@@ -240,7 +240,7 @@ PLIST
   fi
   ok "kyb-server $version running under launchd ($KYB_LABEL); data in $KYB_DIR/data"
   say "CLI and agent skill ($version, from the same archive)"
-  KYB_SERVER="127.0.0.1" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
+  KYB_SERVER="127.0.0.1" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
     || { rm -rf "$tmp"; die "skills/install.sh failed"; }
   rm -rf "$tmp"
 }
@@ -315,7 +315,7 @@ install_brew_client() {
   say "CLI and agent skill (from Homebrew)"
   local prefix
   prefix="$(brew --prefix)"
-  KYB_SERVER="$1" KYB_INSTALL_BINARY="$prefix/bin/kyb" bash "$prefix/share/kyb/skills/install.sh"
+  KYB_SERVER="$1" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$prefix/bin/kyb" bash "$prefix/share/kyb/skills/install.sh"
 }
 
 main() {
@@ -331,7 +331,9 @@ main() {
   # by an earlier install (another machine's address) would otherwise win.
   if [ "$mode" = client ]; then server="${KYB_SERVER:-}"; else server=127.0.0.1; fi
 
+  export KYB_PORT
   say "plan: os=$os arch=$arch server=$mode${version:+ version=$version}${server:+ cli->$server}"
+  say "agent setup: with a local journal binary, record new events in Git checkouts on this machine. No history import."
   [ -z "$KYB_DRY_RUN" ] || exit 0
 
   case "$mode" in
@@ -361,7 +363,7 @@ main() {
   fi
   say "done. Try:  kyb health   then   kyb query \"what do we know\""
   if [ "$os" = macos ] && [ "$arch" = arm64 ]; then
-    say "local session journal: run  kyb journal install  inside each repository your agents work in"
+    say "reload detected agents for new global hooks and local MCP tools. Check new sessions with kyb journal recent"
   fi
 }
 

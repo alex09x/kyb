@@ -38,13 +38,13 @@ Yesterday an agent changed the retry delay. Today you want to know why. The jour
 lets you search the conversation, inspect the edit and trace a line to a session.
 It runs in your repository without a KYB account, HTTP service or Docker container.
 
-On an Apple Silicon Mac with Homebrew, run these commands in a Git repository you trust.
-The first installs the binaries and model. The second configures Git and agent hooks
-and starts importing available Claude Code and Codex transcripts for this checkout.
+On Apple Silicon, install the binaries and model with Homebrew. Run the second
+command to configure the detected agents for all your Git checkouts. It records new
+prompts, tool calls and replies locally. Earlier conversations stay untouched.
 
 ```bash
 brew install alex09x/apps/kyb
-kyb journal install
+bash "$(brew --prefix kyb)/share/kyb/skills/install.sh"
 ```
 
 Reload your coding agent and follow its hook approval prompts. After a session, try
@@ -55,7 +55,7 @@ kyb journal search "retry delay"
 kyb journal search "retry after:7d"
 ```
 
-An empty journal is normal before the first session or while history imports.
+An empty journal is normal before the first recorded turn.
 Use `kyb journal show SESSION` with an ID from `recent`, or `kyb journal why PATH:LINE`
 with a committed line in your project. For a local MCP client, launch `kyb journal mcp`
 over stdio with its working directory set to the repository.
@@ -197,6 +197,16 @@ status was at the time.
 
 ## Journal hooks and history
 
+The standard installer configures user-level hooks or extensions when a compatible
+host binary is present. It adds the five local MCP tools and, when given a server,
+registers the shared endpoint. It keeps existing MCP settings. Reload clients after
+installation. Use the checkout as the local MCP working directory.
+
+Global capture does not import transcripts or change your Git hooks. To skip global
+capture in one repository, create an empty `kyb/no-capture` file in its common Git
+directory. Existing project hooks are independent. Choose the following project
+setup only if you also want commit links and the transcript import.
+
 `kyb journal install` detects Claude Code, Codex, Qwen Code, Antigravity, Pi, Muse Code,
 OpenCode, Cursor and GitHub Copilot from their configuration directories. Use
 `kyb journal install --agent codex` to choose a client for hook setup. The background
@@ -284,7 +294,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.4 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.5 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
@@ -391,7 +401,7 @@ kyb confident outcome <id> --result reverted --ref "PR #61"   # later, by anyone
 to each detected client in this table. A short section in the global instructions
 points agents to the skill. The skill lists the tools and their required arguments.
 Agents can open individual guides offline for examples and troubleshooting.
-The [journal hooks](#journal-hooks-and-history) are a separate, per-project setup.
+See [journal hooks](#journal-hooks-and-history) for user-level capture and project-specific Git integration.
 
 | Agent | Skill path | Pointer |
 |---|---|---|

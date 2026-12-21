@@ -24,6 +24,7 @@ mod daemon;
 mod editor_hooks;
 mod fast;
 pub mod git;
+mod global;
 mod history;
 pub mod index;
 pub mod install;
@@ -116,7 +117,7 @@ fn log_failure(e: &anyhow::Error) {
     }
 }
 
-fn hook(rest: &[String]) {
+fn hook(rest: &[String], global: bool) {
     let run = || -> Result<()> {
         let (agent, event) = match rest {
             [a, e, ..] => (a.as_str(), e.as_str()),
@@ -124,11 +125,15 @@ fn hook(rest: &[String]) {
         };
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input)?;
-        let payload: Value = serde_json::from_str(&input)?;
+        let mut payload: Value = serde_json::from_str(&input)?;
+        let original = event;
         if agent == "claude" && editor_hooks::foreign_claude_event(&payload) {
             return Ok(());
         }
-        let (agent, event, payload) = if matches!(agent, "antigravity" | "agy") {
+        let (agent, event, payload) = if agent == "gemini" {
+            let Some(name) = global::gemini(event, &mut payload) else { return Ok(()) };
+            (agent, name, payload)
+        } else if matches!(agent, "antigravity" | "agy") {
             let Some((name, normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
             ("antigravity", name, normalized)
         } else if matches!(agent, "cursor" | "copilot") {
@@ -137,6 +142,9 @@ fn hook(rest: &[String]) {
         } else {
             (agent, event, payload)
         };
+        if global && !global::should_record(agent, original, &payload) {
+            return Ok(());
+        }
         // A cancelled turn or missing transcript still ends a turn for GC.
         if event != "Stop"
             || !matches!(agent, "pi" | "antigravity" | "opencode" | "cursor" | "copilot")
@@ -172,14 +180,21 @@ pub fn cli(args: &[String]) -> Result<i32> {
         backfill::run()?;
         return Ok(0);
     }
-    if cmd == "hook" {
-        hook(rest); // never breaks the agent
+    if cmd == "global-template" {
+        let [agent, exe] = rest else { bail!("expected agent and absolute executable path") };
+        print!("{}", global::template(agent, exe)?);
+        return Ok(0);
+    }
+    if matches!(cmd.as_str(), "hook" | "global-hook") {
+        hook(rest, cmd == "global-hook"); // never breaks the agent
         if rest.first().is_some_and(|a| a == "cursor") {
             if rest.get(1).is_some_and(|e| e == "beforeSubmitPrompt") {
                 println!("{}", serde_json::json!({"continue":true}));
             } else {
                 println!("{{}}");
             }
+        } else if rest.first().is_some_and(|a| a == "gemini") {
+            println!("{{}}");
         } else if rest.first().is_some_and(|a| matches!(a.as_str(), "antigravity" | "agy")) {
             // No input edits, permission decisions, or continuation requests.
             if rest.get(1).is_some_and(|e| e == "Stop") {
@@ -195,6 +210,10 @@ pub fn cli(args: &[String]) -> Result<i32> {
         return Ok(0);
     }
     let cwd = std::env::current_dir()?;
+    if cmd == "mcp" {
+        mcp::serve(Repo::find(&cwd).ok())?;
+        return Ok(0);
+    }
     let repo = Repo::find(&cwd)?;
     match cmd.as_str() {
         "link" => {
@@ -323,7 +342,6 @@ pub fn cli(args: &[String]) -> Result<i32> {
                 println!("{line}");
             }
         }
-        "mcp" => mcp::serve(repo)?,
         other => {
             eprintln!("unknown journal command {other}\n{USAGE}");
             return Ok(2);

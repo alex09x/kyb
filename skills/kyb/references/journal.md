@@ -1,7 +1,9 @@
 # Local journal setup and recovery
 
-Use [local reads](../SKILL.md#local-project-history) to answer questions. Only set
-up capture when requested. Inspect imported sessions locally and keep them private.
+Use [local reads](../SKILL.md#local-project-history) to answer questions. The agent
+installer configures global hooks for new events when a compatible host binary is
+available. Reload your client. Start local MCP in the checkout. Never import past
+conversations unless explicitly requested. Keep sessions private.
 
 ## Capture and import
 
