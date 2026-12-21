@@ -5,6 +5,20 @@ installer configures global hooks for new events when a compatible host binary i
 available. Reload your client. Start local MCP in the checkout. Never import past
 conversations unless explicitly requested. Keep sessions private.
 
+The five local MCP tools read history. They cannot record a turn. Hooks and search
+share a local embedding process over a Unix socket. The hook saves the returned
+vectors in SQLite. If embedding times out, the Git event survives and search can
+repair missing vectors later. A successful hook alone does not prove index readiness.
+
+## Replay a recorded event
+
+Only on explicit request, run `kyb journal hook codex UserPromptSubmit --at 1735689600 < event.json`
+in the intended checkout. Use the original hook payload with its `cwd` set to that
+checkout and keep the session ID. Replay prompts, `PostToolUse` results and `Stop`
+replies in order. Each invocation writes an event. Pass Unix seconds, never milliseconds.
+Live hooks use the system clock. Replay preserves the event time, while search and
+garbage collection still use today's clock. Keep replay separate from live capture.
+
 ## Capture and import
 
 - In a trusted checkout, `kyb journal install` detects supported clients and installs

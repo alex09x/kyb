@@ -83,7 +83,7 @@ pub const USAGE: &str = "kyb-server journal <command>
                                            from their transcripts, then link the commits they made
   clients                                  approve the journal hooks in Codex and register the search
                                            tools in Claude Code for this checkout (a new worktree runs it)
-  hook AGENT EVENT                        record one hook payload from stdin (used by the hooks)
+  hook AGENT EVENT [--at UNIX_SECONDS]      record stdin using the live clock or an explicit replay time
   link                                     tie HEAD to the session that made it (git post-commit)
   checkout                                 agent hooks for a new worktree (git post-checkout)
   merged [FROM [TO [BRANCH]]]              tie commits a pull brought to their sessions (git post-merge)
@@ -120,30 +120,53 @@ fn log_failure(e: &anyhow::Error) {
     }
 }
 
-fn hook(rest: &[String], global: bool) {
-    let run = || -> Result<()> {
-        let (agent, event) = match rest {
-            [a, e, ..] => (a.as_str(), e.as_str()),
-            _ => bail!("usage: journal hook AGENT EVENT"),
-        };
+fn hook(rest: &[String], global: bool, mut stdin: impl Read) -> Result<()> {
+    let [agent, event, options @ ..] = rest else {
+        bail!("usage: journal hook AGENT EVENT [--at UNIX_SECONDS]")
+    };
+    let (agent, event) = (agent.as_str(), event.as_str());
+    let at = match options {
+        [] => None,
+        [flag, value] if !global && flag == "--at" => {
+            // Reject millisecond timestamps rather than silently recording the distant future.
+            let Ok(at @ 0..=253_402_300_799) = value.parse::<i64>() else {
+                bail!("--at expects Unix seconds between 1970 and 9999");
+            };
+            Some(at)
+        }
+        _ => bail!("expected journal hook AGENT EVENT [--at UNIX_SECONDS] or global-hook AGENT EVENT"),
+    };
+    let skipped = || {
+        if at.is_some() {
+            bail!("payload did not produce a replay event");
+        }
+        Ok(())
+    };
+    let mut run = || -> Result<()> {
         let mut input = String::new();
-        std::io::stdin().read_to_string(&mut input)?;
+        stdin.read_to_string(&mut input)?;
         let mut payload: Value = serde_json::from_str(&input)?;
         if global && agent == "copilot" && !payload["cwd"].as_str().is_some_and(|s| std::path::Path::new(s).is_absolute()) {
             return Ok(());
         }
         if agent == "claude" && editor_hooks::foreign_claude_event(&payload) {
-            return Ok(());
+            return skipped();
         }
         let (agent, event, payload) = if agent == "gemini" {
-            let Some(name) = global::gemini(event, &mut payload) else { return Ok(()) };
+            let Some(name) = global::gemini(event, &mut payload) else {
+                return skipped();
+            };
             (agent, name, payload)
         } else if matches!(agent, "antigravity" | "agy") {
-            let Some((name, mut normalized)) = antigravity::normalize(event, &payload) else { return Ok(()) };
+            let Some((name, mut normalized)) = antigravity::normalize(event, &payload) else {
+                return skipped();
+            };
             global::copy_identity(&payload, &mut normalized);
             ("antigravity", name, normalized)
         } else if matches!(agent, "cursor" | "copilot") {
-            let Some((name, mut normalized)) = editor_hooks::normalize(agent, event, &payload) else { return Ok(()) };
+            let Some((name, mut normalized)) = editor_hooks::normalize(agent, event, &payload) else {
+                return skipped();
+            };
             global::copy_identity(&payload, &mut normalized);
             (agent, name, normalized)
         } else {
@@ -160,19 +183,33 @@ fn hook(rest: &[String], global: bool) {
             || !matches!(agent, "pi" | "omp" | "antigravity" | "opencode" | "cursor" | "copilot")
             || payload["last_assistant_message"].is_string()
         {
-            global::record(agent, event, &payload, global)?;
+            if let Some(at) = at {
+                // A replay has one explicit delivery, never a second global hook to pair.
+                if capture::record_at(agent, event, &payload, at)?.is_none() {
+                    bail!("unsupported journal replay event");
+                }
+            } else {
+                global::record(agent, event, &payload, global)?;
+            }
+        } else if at.is_some() {
+            return skipped();
         }
-        if event == "Stop" {
+        // Wall-clock GC during a replay could discard the vectors we just wrote.
+        if event == "Stop" && at.is_none() {
             let cwd = payload["cwd"].as_str().unwrap_or(".");
             maintain::maybe_gc(&Repo::find(std::path::Path::new(cwd))?)?;
         }
         Ok(())
     };
     if let Err(e) = run() {
+        if at.is_some() {
+            return Err(e);
+        }
         if e.downcast_ref::<git::NotARepo>().is_none() {
             log_failure(&e);
         }
     }
+    Ok(())
 }
 
 /// `kyb-server journal ...`; returns the process exit code.
@@ -196,7 +233,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
         return Ok(0);
     }
     if matches!(cmd.as_str(), "hook" | "global-hook") {
-        hook(rest, cmd == "global-hook"); // never breaks the agent
+        hook(rest, cmd == "global-hook", std::io::stdin())?;
         if rest.first().is_some_and(|a| a == "cursor") {
             if rest.get(1).is_some_and(|e| e == "beforeSubmitPrompt") {
                 println!("{}", serde_json::json!({"continue":true}));

@@ -58,6 +58,8 @@ for installed in \
     grep -qF "(references/${guide##*/})" "$installed"
   done
   python3 "$REPO/skills/validate-frontmatter.py" --require-yaml-parser "$installed" >/dev/null
+  grep -qF 'readOnlyHint: true' "$installed"
+  grep -qF 'UserPromptSubmit --at' "$(dirname "$installed")/references/journal.md"
   for tool in journal_recent journal_search journal_show journal_why journal_digest; do
     grep -qF "$tool" "$installed" || { echo "missing $tool in $installed" >&2; exit 1; }
   done
@@ -85,7 +87,7 @@ for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.m
   for marker in 'kyb:begin' 'kyb:end' 'Keep the project instructions.' 'Keep the closing note.'; do
     [ "$(grep -cF "$marker" "$instructions")" = 1 ] || { echo "bad marker in $instructions" >&2; exit 1; }
   done
-  for tool in 'kyb journal search' journal_recent journal_search journal_show journal_why journal_digest kyb_brief \
+  for tool in 'kyb journal search' 'kyb journal mcp' journal_recent journal_search journal_show journal_why journal_digest kyb_brief \
               'skip all shared-server steps' 'skip every write'; do
     grep -qF "$tool" "$instructions" || { echo "missing $tool in $instructions" >&2; exit 1; }
   done

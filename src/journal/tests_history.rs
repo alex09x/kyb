@@ -39,6 +39,52 @@ fn lines(v: &[Value]) -> String {
 }
 
 #[test]
+fn journal_hook_replay_time_reaches_git_and_sqlite_only_on_explicit_request() {
+    let t = setup();
+    let payload = json!({"cwd":t.dir,"session_id":"replay","prompt":"trace this","at":3,"timestamp":4,
+        "tool_name":"Bash","tool_response":"ok","last_assistant_message":"done"})
+    .to_string();
+    let send = |event: &str, at: &str, global| {
+        let args = ["codex", event, "--at", at].map(String::from);
+        super::hook(&args, global, payload.as_bytes())
+    };
+    for bad in ["", "-1", "abc", "1700000000000"] {
+        assert!(send("UserPromptSubmit", bad, false).is_err());
+    }
+    assert!(send("UserPromptSubmit", "42", true).is_err());
+    assert!(send("Unknown", "42", false).is_err());
+    for (i, event) in ["UserPromptSubmit", "PostToolUse", "Stop"].iter().enumerate() {
+        send(event, &(1_700_000_000 + i).to_string(), false).unwrap();
+    }
+    let start = chrono::Utc::now().timestamp();
+    let live = ["codex", "UserPromptSubmit"].map(String::from);
+    for global in [false, true] {
+        super::hook(&live, global, payload.as_bytes()).unwrap();
+    }
+    let events = t.events("replay");
+    assert_eq!(events.len(), 5);
+    let db = super::index::connect(&t.repo).unwrap();
+    let scheduled: bool = db
+        .query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key='last_gc')", [], |r| r.get(0))
+        .unwrap();
+    assert!(!scheduled, "replaying Stop must not start wall-clock GC");
+    for (i, ev) in events.iter().enumerate() {
+        let at = ev["at"].as_i64().unwrap();
+        if i < 3 {
+            assert_eq!(at, 1_700_000_000 + i as i64);
+        } else {
+            assert!((start..=chrono::Utc::now().timestamp()).contains(&at));
+        }
+        let stored: i64 = db
+            .query_row("SELECT at FROM events WHERE session='replay' AND seq=?1", [i as i64 + 1], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, at);
+    }
+}
+
+#[test]
 fn earlier_sessions_of_both_agents_are_imported_and_their_commits_linked_once() {
     let t = setup();
     let top = t.dir.to_string_lossy().to_string();
