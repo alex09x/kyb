@@ -149,9 +149,9 @@ async function legacy({ directory }) {
         active.set(id, state);
         return state;
     }
-    function submit(id, turn, prompt) {
+    function submit(id, turn, prompt, dispatch) {
         if (prompt.trim() && !turn.pending) {
-            turn.pending = append(id, "UserPromptSubmit", { prompt, event_id: turn.user ?? dispatchID(turn) });
+            turn.pending = append(id, "UserPromptSubmit", { prompt, event_id: turn.user ?? dispatchID(dispatch) });
             turn.prompts.clear();
         }
         return turn.pending;
@@ -165,7 +165,7 @@ async function legacy({ directory }) {
             ).map(p => p.text).join("\n");
             const user = output.message?.id ?? input.messageID;
             const turn = user && active.get(id)?.user === user ? active.get(id) : start(id, user);
-            await submit(id, turn, prompt);
+            await submit(id, turn, prompt, input);
         },
         "tool.execute.before": async ({ sessionID, callID }, { args }) => {
             // OpenCode 0.9 only sends arguments on the before event.
@@ -201,7 +201,7 @@ async function legacy({ directory }) {
                 turn.assistant = info.id;
                 turn.parts.clear();
                 turn.done = Boolean(info.time?.completed);
-                await submit(id, turn, [...turn.prompts.values()].join("\n"));
+                await submit(id, turn, [...turn.prompts.values()].join("\n"), event);
             } else if (event.type === "message.updated" && info?.role === "assistant" && info.id === turn.assistant) {
                 turn.done = Boolean(info.time?.completed);
             } else if (event.type === "message.part.updated" && part?.type === "text" &&

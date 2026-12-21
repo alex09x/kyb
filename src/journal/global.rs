@@ -90,8 +90,13 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
     let family = if agent == "omp" { "pi" } else { agent };
     let file = agent_hooks::file(family).ok().map(|f| repo.top.join(f));
     let write = || super::capture::record(agent, event, payload);
-    if file.is_none_or(|p| !p.is_file()) {
+    if file.as_ref().is_none_or(|p| !p.is_file()) {
         write()?;
+        return Ok(());
+    }
+    // Older generated extensions cannot participate in dispatch pairing.
+    // Defer only to an intact template pointing to this exact installation.
+    if global && matches!(family, "pi" | "opencode") && legacy_extension(file.as_deref(), family) {
         return Ok(());
     }
     let dir = repo.common.join("kyb");
@@ -168,4 +173,28 @@ pub(super) fn record(agent: &str, event: &str, payload: &Value, global: bool) ->
     file.set_len(0)?;
     file.write_all(&serde_json::to_vec(&receipts)?)?;
     Ok(())
+}
+
+fn legacy_extension(path: Option<&Path>, family: &str) -> bool {
+    let Some(path) = path.filter(|p| !p.is_symlink()) else {
+        return false;
+    };
+    let Ok(source) = std::fs::read_to_string(path) else { return false };
+    let Some((header, body)) = source.split_once('\n') else {
+        return false;
+    };
+    if body.contains("dispatchID(")
+        || !body.contains(&format!("[\"journal\", \"hook\", \"{family}\""))
+        || header != format!("// kyb-journal generated sha256={:x}", Sha256::digest(body.as_bytes()))
+    {
+        return false;
+    }
+    let exe = body.lines().find_map(|s| s.strip_prefix("const executable = ")?.strip_suffix(';'));
+    let Some(value) = exe.and_then(|s| serde_json::from_str::<String>(s).ok()) else {
+        return false;
+    };
+    let Ok(current) = std::env::current_exe().and_then(|p| p.canonicalize()) else {
+        return false;
+    };
+    Path::new(&value).is_absolute() && Path::new(&value).canonicalize().is_ok_and(|p| p == current)
 }

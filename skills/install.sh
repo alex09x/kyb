@@ -52,14 +52,22 @@ for candidate in "${KYB_JOURNAL_BINARY:-}" "$HOME/.local/bin/kyb-server" \
                  "$(command -v kyb-server || true)" "$HOME/.local/libexec/kyb-agents/kyb-server"; do
   if [[ -n "$candidate" && "$candidate" != /* ]]; then candidate="$PWD/$candidate"; fi
   if [[ -f "$candidate" && -x "$candidate" ]] && python3 - "$candidate" <<'PY'
-import subprocess, sys
+import os, signal, subprocess, sys, tempfile
 exe = sys.argv[1]
 try:
-    result = subprocess.run([exe, "journal", "global-template", "codex", exe],
-                            capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
-except (OSError, subprocess.TimeoutExpired):
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen([exe, "journal", "global-template", "codex", exe], start_new_session=True,
+                                stdout=out, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        try:
+            result = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            sys.exit(1)
+        out.seek(0)
+        sys.exit(0 if result == 0 and b"global-hook codex" in out.read(65536) else 1)
+except OSError:
     sys.exit(1)
-sys.exit(0 if result.returncode == 0 and b"global-hook codex" in result.stdout else 1)
 PY
   then
     server_bin="$candidate"
