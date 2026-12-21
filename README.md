@@ -227,11 +227,24 @@ A branch normally sees its own sessions, earlier main history and the parts of o
 sessions linked to merged commits. Use `kyb journal search "retry scope:all"` to include
 all branches. Anyone with access to the journal can change that filter.
 
+To replay a recorded event, pass its original Unix time in seconds on the command line.
+For example, `kyb journal hook codex UserPromptSubmit --at 1735689600 < event.json`
+records the prompt at midnight UTC on January 1, 2025. The usual hook payload goes
+on stdin. Replay each event in order, with the same session ID and repository.
+Live hooks use the system clock and ignore timestamps in the payload.
+The override sets the event time only. Search still measures age against the
+current clock. Replaying `Stop` skips automatic garbage collection. A subsequent
+`journal gc` drops vectors for events older than 90 days by default.
+
 ## Journal model
 
 On Apple Silicon the archive bundles [IBM Granite Embedding 97M Multilingual R2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2).
 You can search in Russian for a decision recorded in English or the other way around.
-One local process serves hooks and searches and exits after five idle minutes.
+Hooks and searches send text over a local Unix socket to a process that keeps
+the model in memory and exits after five idle minutes. The journal stores events
+in Git and the search index in SQLite on your machine. This keeps private
+conversations and large tool outputs off the shared KYB server. Your MCP client
+can still send retrieved excerpts to its model provider.
 Word and prefix search still work without a model.
 
 For a source install, run the following in the KYB source checkout with Python 3, curl
@@ -294,7 +307,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.5 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.6 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server

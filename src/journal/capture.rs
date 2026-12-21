@@ -144,10 +144,15 @@ fn reply_of(payload: &Value) -> String {
 
 /// Write one event for a hook payload; returns the event commit, or None for other hooks.
 pub fn record(agent: &str, hook: &str, payload: &Value) -> Result<Option<String>> {
+    record_at(agent, hook, payload, chrono::Utc::now().timestamp())
+}
+
+/// Only the replay caller supplies a time. Agent payloads cannot override the live clock.
+pub(super) fn record_at(agent: &str, hook: &str, payload: &Value, at: i64) -> Result<Option<String>> {
     let cwd = payload["cwd"].as_str().unwrap_or(".");
     let repo = Repo::find(Path::new(cwd))?;
     let Some((session, kind, data, masked)) = event_of(&repo, hook, payload) else { return Ok(None) };
-    write(&repo, &Place::of(&repo), &session, agent, kind, data, chrono::Utc::now().timestamp(), masked).map(Some)
+    write(&repo, &Place::of(&repo), &session, agent, kind, data, at, masked).map(Some)
 }
 
 /// One event of a past session, rebuilt from its transcript: time, hook, the payload the

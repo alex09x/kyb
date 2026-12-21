@@ -34,6 +34,10 @@ account. It also installs the skill and registers local MCP. With Homebrew, run
 are left alone. To also install Git hooks and import past Claude Code and Codex
 transcripts for one trusted project, explicitly run `kyb journal install` there.
 
+The five local MCP tools advertise `readOnlyHint: true`. They read the checkout's
+journal over stdio. To [replay a recorded hook with its original timestamp](https://github.com/alex09x/kyb#journal-hooks-and-history),
+use the CLI in a separate checkout. Replay writes to local history.
+
 ```bash
 kyb journal recent
 ```
