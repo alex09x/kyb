@@ -104,7 +104,8 @@ The [shared server setup](#quick-start) is optional. You can use both modes in t
 
 Agents use the `kyb` CLI over HTTP. The Rust/axum server stores Markdown and history in Git,
 then builds search state from that history. Tantivy provides BM25 search; an optional
-bge-base-en-v1.5 ONNX model supplies in-memory vectors. Reciprocal rank fusion combines
+bge-base-en-v1.5 ONNX model supplies in-memory vectors, one for the start of an entry and one for
+each paragraph after it. Reciprocal rank fusion combines
 lexical and semantic candidates. All search modules run inside the server. Without a model,
 lexical search still works.
 
@@ -307,7 +308,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.6 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.7 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
@@ -371,6 +372,7 @@ kyb diff nats-streams [--from <rev>] [--to <rev>]      # what changed in it (def
 # about the past with today's data.  Plain queries are unaffected.
 kyb tags                                    # which topics the base covers
 kyb add --key nats-streams --title "..." --tags nats,infra <<< "body"    # upsert by key
+kyb add --key nats-outage --title "..." --event-date 2026-08-01 <<< "body"  # the day it happened, not the day it is written
 kyb get nats-streams [--at <sha>]           # current or any historical version
 kyb history nats-streams                    # the whole chain of changes
 kyb export --out kyb.jsonl                  # every key as of one commit: active, archived and
@@ -641,7 +643,7 @@ from `src/web/css` and `src/web/js` at compile time and driven end to end by a b
 | `GET` | `/tags` | which topics the base covers, most used first |
 | `DELETE` | `/knowledge/{key}` | knowledge: retract (drops from the default search); incident/task: archive (stays searchable) |
 | `POST` | `/reindex` | full index rebuild from git |
-| `GET` | `/healthz` | `{ok, entries, open_incidents, open_tasks, index_docs, last_commit}` — `open_tasks` counts every live status (`open`, `in_progress`, `blocked`) |
+| `GET` | `/healthz` | `{ok, entries, open_incidents, open_tasks, index_docs, vectors_pending, last_commit}` — `vectors_pending` counts the entries still waiting for vectors after a start (null without a model); `open_tasks` counts every live status (`open`, `in_progress`, `blocked`) |
 
 `GET /search`, `/knowledge/{key}`, `/tasks` and `/incidents` add a `deadlines` object to a
 successful answer when an open task is late or inside its reminder window
@@ -691,6 +693,25 @@ say little about another, so score your own before drawing conclusions about it.
 bge-base-en-v1.5 ships in the Docker image (`MODEL_REPO` build arg to swap). Without a model on
 disk the service degrades to lexical-only by design.
 
+### Long entries
+
+The model reads 512 tokens at a time, so an entry gets one vector for its first 1200 characters and
+one for each paragraph after them, where short ones share a vector and long ones are cut at 900. An
+entry ranks by its closest piece and appears once.
+
+Measured 2026-12-21 on 150 long entries (whole chat sessions from the public LongMemEval-S set, half
+of them over 13,000 characters) with 70 questions, each cell top-1 / recall@5:
+
+| search | all 70 | 27 answered only past the first 1200 characters |
+|---|:---:|:---:|
+| lexical only | 55 / 67 | 20 / 26 |
+| fused, one vector per entry (0.10.6 and before) | 43 / 58 | 8 / 16 |
+| fused, a vector per piece | 56 / 67 | 20 / 25 |
+
+A server that finds new or changed text at the start computes the missing vectors in the background,
+20 to 35 ms per piece on a desktop CPU, and answers meanwhile with those it has. A write replies
+within about half a second; the vectors of a very long entry follow in the background.
+
 ### Questions in other languages
 
 Entries are written in English, and the server refuses text in other scripts. Questions can come
@@ -706,7 +727,7 @@ This is Snowflake's
 Apache-2.0). Granite R2, the journal's model, works here too: point `KYB_MODEL` at a directory
 filled by `scripts/journal-model.sh`. The server recognises both by the files' content and
 prepares queries the way each model expects. After a switch, in either direction, it computes all
-vectors again at the next start; the entries themselves do not change.
+vectors again in the background; the entries themselves do not change.
 
 `eval/search/questions-languages.tsv` asks the same thirty questions in English and thirteen other
 languages (Arabic, Chinese, French, German, Hindi, Italian, Japanese, Korean, Polish, Portuguese,
@@ -715,11 +736,11 @@ was among the first five, measured 2026-12-21 with the search as shipped:
 
 | model | 85 English questions | 390 in other languages |
 |---|:---:|:---:|
-| bge-base-en-v1.5 (default) | 81 | 46 |
-| Granite R2 97M | 69 | 253 |
-| arctic-embed-m-v2.0 | 77 | 278 |
+| bge-base-en-v1.5 (default) | 81 | 42 |
+| Granite R2 97M | 72 | 256 |
+| arctic-embed-m-v2.0 | 76 | 283 |
 
-Turkish was the weakest language with Arctic, 12 of 30. The translations were written for this
+Turkish was the weakest language with Arctic, 13 of 30. The translations were written for this
 test by a language model and no native speaker has checked them. CI runs the Arctic column and
 fails when a language drops below its floor in `src/search_eval.rs`.
 

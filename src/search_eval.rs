@@ -31,12 +31,13 @@
 
 use crate::api_tests::call;
 use crate::{
-    auth, build_app, build_state_with, config, embed, exact_match, index, model, rebuild_vectors,
-    store,
+    auth, begin_vector_rebuild, build_app, build_state_with, config, embed, exact_match,
+    finish_vector_rebuild, index, model, store, AppState,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const TOP: usize = 5;
 /// As many candidates per side as the server fuses.
@@ -45,9 +46,9 @@ const CANDIDATES: usize = 24;
 /// Measured 61 and 81 of 85 with the pinned bge-base-en-v1.5 int8 model; the
 /// margin absorbs int8 arithmetic differing slightly between CPUs.
 const FLOOR: (usize, usize) = (59, 78);
-/// What each language must keep of its thirty questions in recall@5: three
-/// below the worse of two runs of the pinned Arctic model. The runs differ by a question or
-/// two, because an int8 vector depends slightly on the batch it was computed in.
+/// What each language must keep of its thirty questions in recall@5: two
+/// or more below what the pinned Arctic model found, since int8 arithmetic differs
+/// slightly between CPUs.
 const LANGUAGE_FLOORS: [(&str, usize); 15] = [
     ("en", 23),
     ("ru", 17),
@@ -171,10 +172,36 @@ async fn languages_eval() {
     );
 }
 
-/// Asks every question of a fresh server over `bases`, prints the tables and returns the
-/// scores of the search as shipped.
-async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/search");
+fn eval_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/search")
+}
+
+/// The notes in `bases`, files of eval/search.
+fn notes(bases: &[&str]) -> Vec<model::Entry> {
+    let mut out = vec![];
+    for base in bases {
+        let lines = std::fs::read_to_string(eval_dir().join(base)).unwrap();
+        for line in lines.lines().filter(|l| !l.trim().is_empty()) {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let text = |field: &str| v[field].as_str().unwrap().to_string();
+            out.push(model::Entry {
+                key: text("key"),
+                title: text("title"),
+                body: text("body"),
+                tags: serde_json::from_value(v["tags"].clone()).unwrap(),
+                ..Default::default()
+            });
+        }
+    }
+    out
+}
+
+/// A server started over a canon that already holds `entries`, all of them embedded. The
+/// directories live as long as the returned guards.
+async fn serve(
+    model: &str,
+    entries: Vec<model::Entry>,
+) -> (Arc<AppState>, [tempfile::TempDir; 2]) {
     let data = tempfile::tempdir().unwrap();
     let idx = tempfile::tempdir().unwrap();
     let cfg = config::Config {
@@ -184,32 +211,28 @@ async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
         model_dir: model.into(),
         addr: String::new(),
     };
-    // the base is in the canon before the server starts, which then embeds all of it
     let store = store::Store::open(data.path()).unwrap();
-    let base: String = bases
-        .iter()
-        .map(|b| std::fs::read_to_string(dir.join(b)).unwrap())
-        .collect();
-    let mut titles: Vec<(String, String)> = vec![];
-    for line in base.lines().filter(|l| !l.trim().is_empty()) {
-        let v: Value = serde_json::from_str(line).unwrap();
-        let text = |field: &str| v[field].as_str().unwrap().to_string();
-        let entry = model::Entry {
-            key: text("key"),
-            title: text("title"),
-            body: text("body"),
-            tags: serde_json::from_value(v["tags"].clone()).unwrap(),
-            ..Default::default()
-        };
+    for entry in entries {
         entry.validate().unwrap();
-        titles.push((entry.key.clone(), entry.title.clone()));
         store.upsert(entry, "2026-12-21").unwrap();
     }
     let st = build_state_with(&cfg, auth::Auth::off()).unwrap();
-    rebuild_vectors(&st).await;
-    let sem = st.semantic.as_ref().expect("the model must load");
+    let job = begin_vector_rebuild(&st).await.expect("the model must load");
+    finish_vector_rebuild(&st, job).await;
+    assert_eq!(st.semantic.as_ref().unwrap().pending(), 0);
+    (st, [data, idx])
+}
+
+/// Asks every question of a fresh server over `bases`, prints the tables and returns the
+/// scores of the search as shipped.
+async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
+    let entries = notes(bases);
+    let titles: Vec<(String, String)> =
+        entries.iter().map(|e| (e.key.clone(), e.title.clone())).collect();
+    let (st, _dirs) = serve(model, entries).await;
+    let sem = st.semantic.as_ref().unwrap();
     let app = build_app(st.clone());
-    let qs = questions(&dir.join(file));
+    let qs = questions(&eval_dir().join(file));
 
     let keys_of = |v: &Value| -> Vec<String> {
         let hits = v["hits"].as_array().unwrap();
@@ -365,3 +388,6 @@ async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
     );
     shipped
 }
+
+#[path = "search_eval_long.rs"]
+mod long;

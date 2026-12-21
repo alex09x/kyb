@@ -447,8 +447,9 @@ kyb — Know Your Business (our infrastructure knowledge base)
             [--kind knowledge|incident|task] [--status S] [--service X]
             [--priority P] [--assignee A] [--parent task-<slug>]
   kyb tags                                          (which topics the base covers)
-  kyb add --key <slug> --title "..." [--tags a,b] [--refs r1,r2] [--base <sha>]   (body on stdin;
-                                                    --base: the sha from kyb get, refused if the entry moved since)
+  kyb add --key <slug> --title "..." [--tags a,b] [--refs r1,r2] [--base <sha>] [--event-date YYYY-MM-DD]
+                                                    (body on stdin; --base: the sha from kyb get, refused if the entry moved since)
+                                                    (--event-date: the day it happened, apart from the day it is written)
   kyb get <key> [--at <sha>]
   kyb verify <key> --how "<command and result, commit or file read>" [--sha <version checked>]
                                                     (a receipt for this version; it reads stale once the entry changes)
@@ -596,7 +597,7 @@ case "$cmd" in
     kyb_curl "$BASE/tags" | pretty
     ;;
   add)
-    key=""; title=""; tags=""; refs=""; base=""; enforced_by=""; enforced_set=""
+    key=""; title=""; tags=""; refs=""; base=""; enforced_by=""; enforced_set=""; event_date=""; event_set=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --key) key="$2"; shift 2 ;;
@@ -605,6 +606,7 @@ case "$cmd" in
         --refs) refs="$2"; shift 2 ;;
         --base) base="$2"; shift 2 ;;
         --enforced-by) enforced_by="$2"; enforced_set=1; shift 2 ;;
+        --event-date) event_date="$2"; event_set=1; shift 2 ;;
         *) die "add: unknown flag $1" ;;
       esac
     done
@@ -612,10 +614,11 @@ case "$cmd" in
     [ -z "$base" ] || require_capability base "--base" "An older server ignores a field it does not know, so the write would land even if someone changed the entry after you read it."
     # an older server would drop the field without a word and keep the lesson advisory
     [ -z "$enforced_set" ] || require_capability enforced_by "--enforced-by" "An older server would store the lesson and silently drop what enforces it."
+    [ -z "$event_set" ] || require_capability event_date "--event-date" "An older server would store the entry and silently drop the date."
     body="$(cat)"
     payload="$(BODY="$body" python3 -c '
 import json, os, sys
-key, title, tags, refs, base, enforced_by, enforced_set = sys.argv[1:8]
+key, title, tags, refs, base, enforced_by, enforced_set, event_date, event_set = sys.argv[1:10]
 req = {
     "key": key, "title": title, "body": os.environ["BODY"],
     "tags": [t.strip() for t in tags.split(",") if t.strip()],
@@ -626,7 +629,9 @@ if base:
 # left out, the server keeps what the entry already names; "" clears it
 if enforced_set:
     req["enforced_by"] = [k.strip() for k in enforced_by.split(",") if k.strip()]
-print(json.dumps(req))' "$key" "$title" "$tags" "$refs" "$base" "$enforced_by" "$enforced_set")"
+if event_set:
+    req["event_date"] = event_date
+print(json.dumps(req))' "$key" "$title" "$tags" "$refs" "$base" "$enforced_by" "$enforced_set" "$event_date" "$event_set")"
     kyb_curl -X POST "$BASE/knowledge" -H 'content-type: application/json' -d "$payload" | pretty
     ;;
   incident)

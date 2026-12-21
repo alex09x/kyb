@@ -181,7 +181,7 @@ pub async fn retired_like(st: &AppState, key: &str, title: &str, answer: &mut Va
         })
         .unwrap_or_default();
     if let Some(sem) = st.semantic.as_ref() {
-        match sem.search(title, RETIRED_WINDOW).await {
+        match sem.search_heads(title, RETIRED_WINDOW).await {
             Ok(scored) => keys.extend(
                 scored
                     .into_iter()

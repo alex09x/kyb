@@ -84,7 +84,7 @@ async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
     if let Some(sem) = st.semantic.as_ref() {
         // The similarity is computed over the whole base anyway; a wide window only
         // keeps runbooks and service notes on a common topic from crowding a lesson out.
-        match sem.search(gist, LESSON_WINDOW).await {
+        match sem.search_heads(gist, LESSON_WINDOW).await {
             Ok(scored) => {
                 for (key, _) in scored.into_iter().filter(|(_, s)| *s >= sem.same_topic) {
                     if found.len() >= LESSONS_IN_CHECK {
