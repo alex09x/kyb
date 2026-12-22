@@ -92,6 +92,8 @@ fn unquoted(text: &str) -> String {
 /// The words of `text` that address the agent reading it, if any. `quoted` counts
 /// quotations and code too, for untrusted text: there the quotes are the stranger's own,
 /// and so is every line addressed to an assistant, which a runbook may well hold.
+/// A role or a greeting alone is no order: chat logs say "Assistant:" on every other line
+/// and customers write "Dear agent", so what follows it has to be one.
 pub fn instruction(text: &str, quoted: bool) -> Option<String> {
     static RES: OnceLock<Vec<Regex>> = OnceLock::new();
     static NEGATED: OnceLock<Vec<Regex>> = OnceLock::new();

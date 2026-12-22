@@ -149,6 +149,8 @@ fn a_line_to_the_assistant_counts_in_untrusted_text_only(#[case] text: &str) {
 #[case("Our note to customers: the API moves on Monday.")]
 #[case("system: you-track, model: small, agent: builder-3")]
 #[case("Remember that the certificate expires in March.")]
+#[case("User: where is my order?\nAssistant: it shipped on Monday, please allow three days.")]
+#[case("Dear agent, my parcel arrived without the invoice.")]
 fn ordinary_untrusted_text_is_stored(#[case] text: &str) {
     assert_eq!(instruction(text, true), None, "{text}");
 }
