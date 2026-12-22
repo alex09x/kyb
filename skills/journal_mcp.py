@@ -55,6 +55,34 @@ def add_servers(data, agent, entries, owned):
                 print(f"kyb: keeping existing {agent} MCP settings for {key}")
 
 
+def toml_change(raw, name, entry, previous, section, parser, expected):
+    """Accept a candidate only if the parsed document changed exactly as requested."""
+    def candidates():
+        if previous is None:
+            yield raw + ("" if not raw or raw.endswith("\n") else "\n") + section(name, entry)
+            fields = ", ".join(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in entry.items())
+            for match in re.finditer(r'(?m)^[ \t]*mcp_servers[ \t]*=[ \t]*\{(.*)$', raw):
+                for end in re.finditer("}", match[1]):
+                    pos = match.start(1) + end.start()
+                    sep = ", " if raw[match.start(1):pos].strip() else ""
+                    yield raw[:pos] + sep + name + " = { " + fields + " }" + raw[pos:]
+        else:
+            # Only the URL or the managed executable can change. Keep quoting
+            # and comments elsewhere intact, including similarly named keys.
+            field = "url" if "url" in entry else "command"
+            pattern = rf"""(?<![\w-]){field}\s*=\s*("(?:\\.|[^"\\])*"|'[^']*')"""
+            for match in re.finditer(pattern, raw):
+                yield raw[:match.start(1)] + json.dumps(entry[field], ensure_ascii=False) + raw[match.end(1):]
+
+    for candidate in candidates():
+        try:
+            if parser.loads(candidate) == expected:
+                return candidate
+        except ValueError:
+            continue
+    raise ValueError(f"cannot safely merge Codex MCP entry {name}")
+
+
 def codex_file(before, entries, owned):
     """Append missing sections without reserializing unrelated TOML."""
     def section(name, entry):
@@ -71,7 +99,10 @@ def codex_file(before, entries, owned):
         try:
             import tomli as tomllib
         except ImportError:
-            tomllib = None
+            try:
+                from pip._vendor import tomli as tomllib
+            except ImportError:
+                tomllib = None
     if tomllib:
         parsed = tomllib.loads(raw)
         current = parsed.get("mcp_servers", {})
@@ -91,37 +122,29 @@ def codex_file(before, entries, owned):
             else:
                 raise RuntimeError("install Codex or a TOML parser to merge existing settings")
     expected = dict(current)
-    inline = re.search(r"(?m)^[ \t]*mcp_servers[ \t]*=[ \t]*\{(.*)\}[ \t]*(?:#.*)?$", raw) if tomllib else None
-
-    def literal(name, data):
-        fields = ", ".join(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in data.items())
-        return name + " = { " + fields + " }"
-
     for name, entry in entries.items():
         key = "headless:" + name
+        previous = current.get(name)
         if name in current:
-            previous = current[name]
             if owned.get(key) != fingerprint(previous) and not (name in owned and previous == entry):
                 if previous != entry:
                     print(f"kyb: preserving custom Codex entry for {name}")
                 continue
-            if previous != entry:
-                render = literal if inline else section
-                if raw.count(render(name, previous)) != 1:
-                    raise ValueError(f"check modified Codex entry for {name}")
-                raw = raw.replace(render(name, previous), render(name, entry))
-        elif inline:
-            match = re.search(inline.re, raw)
-            content = match[1].strip()
-            content += (", " if content else "") + literal(name, entry)
-            raw = raw[:match.start(1)] + content + raw[match.end(1):]
-        else:
+        expected[name] = entry
+        if previous != entry and tomllib:
+            raw = toml_change(raw, name, entry, previous, section, tomllib, {**parsed, "mcp_servers": expected})
+        elif previous is None:
             if raw and not raw.endswith("\n"):
                 raw += "\n"
             raw += section(name, entry)
+        elif previous != entry:
+            if raw.count(section(name, previous)) != 1:
+                raise ValueError(f"check modified Codex entry for {name}")
+            raw = raw.replace(section(name, previous), section(name, entry))
+        if previous != entry:
+            owned.pop(name, None)
         owned[key] = fingerprint(entry)
         owned["generated:" + name] = entry
-        expected[name] = entry
     if tomllib:
         parsed["mcp_servers"] = expected
         if tomllib.loads(raw) != parsed:
@@ -144,22 +167,27 @@ def codex_servers(entries, owned):
     for key, data in entries.items():
         if key in names:
             item = settings(names[key])
-            previous = owned.pop("headless:" + key, None)
-            owned.pop("generated:" + key, None)
+            previous = owned.get("headless:" + key)
             transport = item.get("transport") or {}
             saved = {k: transport.get(k) for k in data}
-            if previous == fingerprint(saved) and all(
+            if key not in owned and previous == fingerprint(saved) and all(
                 not v for k, v in transport.items() if k not in data and k != "type"
             ):
                 owned[key] = fingerprint(item)
             if not item.get("enabled") or owned.get(key) != fingerprint(item):
                 owned.pop(key, None)
+                owned.pop("headless:" + key, None)
+                owned.pop("generated:" + key, None)
                 continue
             if all(item["transport"].get(k) == v for k, v in data.items()):
+                owned["headless:" + key] = fingerprint(data)
+                owned["generated:" + key] = data
                 continue
         if "command" in data:
             run("add", key, "--", data["command"], *data["args"])
         else:
             run("add", key, "--url", data["url"])
         owned[key] = fingerprint(settings(current()[key]))
+        owned["headless:" + key] = fingerprint(data)
+        owned["generated:" + key] = data
     return True

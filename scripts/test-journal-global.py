@@ -112,6 +112,15 @@ def check(tmp):
     except ImportError:
         tomllib = None
     if tomllib:
+        for raw in (b'[profiles.work]\nmcp_servers = {}\n',
+                    b'mcp_servers = {} # }\n',
+                    b'notes = """\nmcp_servers = {}\n"""\n'):
+            state = {}
+            config = codex_file(raw, {**local, **shared}, state)
+            assert tomllib.loads(config.decode())["mcp_servers"] == {**local, **shared}
+            custom = config.replace(b'url = "http://localhost:1/mcp"', b"url  =  'http://localhost:1/mcp'")
+            updated = codex_file(custom, {"kyb": {"url": "http://localhost:2/mcp"}}, state)
+            assert tomllib.loads(updated.decode())["mcp_servers"]["kyb"]["url"] == "http://localhost:2/mcp"
         for raw in (b'mcp_servers = { kyb = { url = "custom" } }\n',
                     b'[mcp_servers.kyb]\nurl = "custom"\n'):
             config = codex_file(raw, {**local, **shared}, {})
