@@ -9,9 +9,11 @@
 set -euo pipefail
 base='https://huggingface.co/onnx-community/granite-embedding-97m-multilingual-r2-ONNX/resolve/536a9f241cb3f02a9c5995a1e708c784bd274859'
 dest="${1:?model directory required}"
+# a clean Linux has coreutils' sha256sum, macOS has shasum
+if command -v sha256sum >/dev/null 2>&1; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
 verify() (
   cd "$1" || exit 1
-  shasum -a 256 -c - <<'SUMS'
+  "${sha256[@]}" -c - <<'SUMS'
 704c1ebca5fbb7cd83ced41827658ac4c9990c64f7f2874d22b78044e5022e22  model.onnx
 8708349ea328efc08c7e69e646115ea5f3e2e04bbd45441d2a3649bb894d39f8  tokenizer.json
 SUMS

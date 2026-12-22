@@ -5,7 +5,7 @@ name: update-homebrew-formula
 # idempotent PR in the tap.
 #
 # ARTIFACT CONTRACT
-#   The release ships exactly one asset for the one supported platform:
+#   The formula covers one platform; the Linux archives of a release are not for it:
 #     kyb-${TAG}-aarch64-apple-darwin.tar.gz
 #   The formula installs that prebuilt archive, so nothing here builds from
 #   source: no rust dependency, no Intel fallback.
