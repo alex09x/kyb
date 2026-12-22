@@ -49,3 +49,15 @@ ruby -ryaml -e '
 
   puts "CITATION.cff valid: #{doc["title"]} #{doc["version"]}, #{authors.length} author(s)"
 ' "$cargo_version"
+
+# The MCP Registry refuses a description over 100 characters.
+python3 - "$cargo_version" <<'PY'
+import json, sys
+server = json.load(open("server.json", encoding="utf-8"))
+if server["version"] != sys.argv[1]:
+    sys.exit(f"server.json: version {server['version']} does not match Cargo.toml {sys.argv[1]}")
+size = len(server["description"])
+if not 1 <= size <= 100:
+    sys.exit(f"server.json: the description has {size} characters, the MCP Registry takes 1 to 100")
+print(f"server.json valid: {server['version']}, description {size}/100")
+PY
