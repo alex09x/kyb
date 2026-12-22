@@ -77,7 +77,7 @@ pub struct AppState {
     semantic: Option<embed::Semantic>,
     /// One lock for ALL writes: Tantivy allows a single IndexWriter and git
     /// commits are strictly sequential anyway. Search takes no locks.
-    writer: Mutex<IndexWriter>,
+    writer: Arc<Mutex<IndexWriter>>,
     pub(crate) audit_path: std::path::PathBuf,
     /// An entry's history is a walk over every commit in the repository; with
     /// thousands of them that is close to a second per request, and the UI asks
@@ -315,7 +315,7 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         index,
         audit,
         semantic,
-        writer: Mutex::new(writer),
+        writer: Arc::new(Mutex::new(writer)),
         audit_path: cfg.audit_path.clone(),
         history_index: std::sync::Mutex::new(None),
         history_gen: std::sync::atomic::AtomicU64::new(0),
@@ -624,7 +624,7 @@ async fn locked_write_in_turn(
     turn: Option<tokio::sync::OwnedMutexGuard<()>>,
     build: impl FnOnce(&AppState) -> Built,
 ) -> Reply {
-    let mut w = st.writer.lock().await;
+    let mut w = st.writer.clone().lock_owned().await;
     let (entry, extra) = match build(st.as_ref()) {
         Ok(built) => built,
         Err(reply) => return reply,
@@ -639,15 +639,7 @@ async fn locked_write_in_turn(
     // again after git moved: a scan that began between the first forget and the
     // commit read the old HEAD, and this bump keeps it from being cached
     st.note_write(&key);
-    let pending = match (st.semantic.as_ref(), committed) {
-        (Some(sem), Some(entry)) => {
-            let ticket = sem.begin_upsert(&entry.key).await;
-            Some((ticket, entry))
-        }
-        _ => None,
-    };
-    drop(w);
-    if let Some((ticket, entry)) = pending {
+    if let (true, Some(entry)) = (st.semantic.is_some(), committed) {
         // A task of its own, so a client that hangs up does not leave the entry without
         // vectors. The reply waits for a usual entry, which a search can then find at once,
         // but not for the hundreds of pieces of a huge one.
@@ -655,6 +647,8 @@ async fn locked_write_in_turn(
         let vectors = tokio::spawn(async move {
             let _turn = turn;
             let Some(sem) = st.semantic.as_ref() else { return };
+            let ticket = sem.begin_upsert(&entry.key).await;
+            drop(w);
             if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
                 eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
             }
@@ -796,7 +790,7 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         told.extend(trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers)?);
         let mut extra = json!({});
         if creating {
-            let elsewhere = write_guard::guard_create(st, &draft, &entry, &near)?;
+            let elsewhere = write_guard::guard_create(st, &draft, &mut entry, &near)?;
             if !elsewhere.is_empty() {
                 extra["candidates"] = json!(elsewhere);
                 told.push("the entries in candidates say much the same under other tags. If one states this very fact, update it and retract this one".into());
@@ -1955,8 +1949,12 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     // a page of listings, versions or a snapshot is not a set of answers to a question
     let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
     let only_answers = judged && p.weak == Some(false);
-    // without the weak ones an answer just below the page moves up into it
-    let pool = if want_semantic || only_answers { limit.max(24) } else { limit };
+    // without the weak ones an answer below the page moves up into it, from as deep as this
+    let pool = match (only_answers, want_semantic) {
+        (true, _) => (limit * 3).max(48),
+        (false, true) => limit.max(24),
+        (false, false) => limit,
+    };
     // an empty ?kind= from the CLI is "no filter", not "match nothing"
     let norm = |o: &Option<String>| o.clone().filter(|s| !s.trim().is_empty());
     let opts = index::SearchOpts {

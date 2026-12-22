@@ -265,7 +265,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
             if let Ok(mut hits) = st.index.search(&search_query, &opts) {
                 let _ = crate::hybrid(&st, &search_query, &opts, limit.max(12), &mut hits).await;
                 let related = st.semantic.as_ref().and_then(|s| s.related);
-                hits.retain(|h| st.index.answers(&search_query, h, related));
+                hits.retain(|h| st.index.on_topic(&search_query, h, related));
                 for h in hits {
                     if h.is_head
                         && h.origin.is_empty()
@@ -314,11 +314,10 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                     }
                     FactItem { hit: h, cue_score, matched_reasons }
                 })
-                // asked about a topic, an entry is not an answer for being new or sharing a common word
+                // asked about a topic, an entry does not answer it by being new or of the same repo
                 .filter(|item| {
-                    topic.is_empty()
-                        || context_cues::by_cue(&item.matched_reasons)
-                        || st.index.answers(topic, &item.hit, None)
+                    let mut asked = [Some(topic), cues.failure.as_deref()].into_iter().flatten();
+                    topic.is_empty() || asked.any(|text| st.index.on_topic(text, &item.hit, None))
                 })
                 .collect();
             ws_entries.sort_by(|a, b| {

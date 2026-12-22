@@ -548,6 +548,11 @@ async fn a_topic_nothing_answers_brings_no_recent_entries_instead() {
     };
     let (_, v) = call(&app, "GET", "/context?workspace=orders-api&topic=how%20is%20the%20sourdough%20bread%20baked", None).await;
     assert!(facts(&v).is_empty(), "{v}");
+    // nor does the repository of the session make them answers, or a question of common words
+    for more in ["topic=sourdough%20bread&repo=orders", "topic=what%20is%20this"] {
+        let (_, v) = call(&app, "GET", &format!("/context?workspace=orders-api&{more}"), None).await;
+        assert!(facts(&v).is_empty(), "{more}: {v}");
+    }
     let (_, v) = call(&app, "GET", "/context?workspace=orders-api&topic=which%20port", None).await;
     assert_eq!(facts(&v), ["orders-port"], "{v}");
     // no topic: the newest entries of the workspace, as before

@@ -63,16 +63,21 @@ impl SearchIndex {
     /// enough of its rare words. `related` is the model's bar; None leaves meaning alone
     /// to decide nothing.
     pub fn answers(&self, question: &str, hit: &Hit, related: Option<f32>) -> bool {
-        if let Some(cosine) = hit.cosine {
-            if related.is_none_or(|bar| cosine >= bar) {
-                return true;
-            }
-        }
+        near(hit, related) || self.held(question, hit).is_none_or(|share| share >= WORDS)
+    }
+
+    /// [`Self::answers`] for text nobody asked to see: a question of common words alone,
+    /// which gives nothing to judge by, brings nothing.
+    pub fn on_topic(&self, question: &str, hit: &Hit, related: Option<f32>) -> bool {
+        near(hit, related) || self.held(question, hit).is_some_and(|share| share >= WORDS)
+    }
+
+    /// The share of the question's rare words in the hit; None when it has none.
+    fn held(&self, question: &str, hit: &Hit) -> Option<f64> {
         let asked = self.terms(question);
         let all: f64 = asked.iter().map(|w| self.rarity(w)).sum();
         if all == 0.0 {
-            // nothing but common words: there is nothing to judge by
-            return true;
+            return None;
         }
         let text = [
             &hit.key, &hit.title, &hit.body, &hit.service, &hit.resolution, &hit.detection, &hit.status, &hit.severity,
@@ -82,6 +87,10 @@ impl SearchIndex {
         .map(String::as_str)
         .join("\n");
         let held = self.terms(&text);
-        asked.intersection(&held).map(|w| self.rarity(w)).sum::<f64>() / all >= WORDS
+        Some(asked.intersection(&held).map(|w| self.rarity(w)).sum::<f64>() / all)
     }
+}
+
+fn near(hit: &Hit, related: Option<f32>) -> bool {
+    hit.cosine.is_some_and(|cosine| related.is_none_or(|bar| cosine >= bar))
 }

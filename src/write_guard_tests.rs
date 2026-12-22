@@ -202,3 +202,17 @@ async fn a_create_with_other_content_is_no_retry() {
     let (st, v) = post(&app, fact).await;
     assert_eq!((st, v["reason"].as_str()), (StatusCode::CONFLICT, Some("exists")), "{v}");
 }
+
+#[tokio::test]
+async fn a_repeated_create_with_a_term_from_now_is_a_retry() {
+    let (app, _data, _idx) = app_with_tmp();
+    let mut fact = timeout_30();
+    fact["mode"] = json!("create");
+    fact["expires"] = json!("12h");
+    post(&app, fact.clone()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (st, v) = post(&app, fact.clone()).await;
+    assert_eq!((st, &v["changed"]), (StatusCode::OK, &json!(false)), "{v}");
+    fact["expires"] = json!("13h");
+    assert_eq!(post(&app, fact).await.0, StatusCode::CONFLICT);
+}

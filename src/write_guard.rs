@@ -20,7 +20,7 @@
 //! never merges them. Without a mode a write lands as it always did, and the reply
 //! says what it wiped or doubled. `KYB_WRITE_MODE` makes a mode mandatory.
 
-use crate::{index, model, AppState, Reply, UpsertReq};
+use crate::{expiry, index, model, AppState, Reply, UpsertReq};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Serialize;
@@ -149,6 +149,8 @@ pub struct Draft {
     pub body: String,
     pub tags: Vec<String>,
     pub refs: Vec<String>,
+    /// `expires` counts from the moment of the write.
+    pub term_from_now: bool,
     /// Entries the writer has read and found to state something else.
     pub distinct_from: Vec<String>,
 }
@@ -161,6 +163,7 @@ impl Draft {
             body: r.body.clone(),
             tags: r.tags.clone().unwrap_or_default(),
             refs: r.refs.clone().unwrap_or_default(),
+            term_from_now: r.expires.as_deref().is_some_and(expiry::from_now),
             distinct_from: r.distinct_from.iter().map(|k| k.trim().to_string()).collect(),
         }
     }
@@ -262,10 +265,14 @@ pub fn candidates(st: &AppState, d: &Draft, near: &[(String, f32)]) -> anyhow::R
 pub fn guard_create(
     st: &AppState,
     d: &Draft,
-    entry: &model::Entry,
+    entry: &mut model::Entry,
     near: &[(String, f32)],
 ) -> Result<Vec<Candidate>, Reply> {
     if let Some(held) = st.store.get_committed(&d.key).map_err(crate::err500)? {
+        // "12h" said again a minute later is the same term, not a longer one
+        if d.term_from_now && expiry::shortly_before(&held.expires, &entry.expires) {
+            entry.expires.clone_from(&held.expires);
+        }
         // a client that never saw the reply repeats its own create, and nothing is written
         if held.same_content(entry) {
             return Ok(vec![]);

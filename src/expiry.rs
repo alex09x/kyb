@@ -61,6 +61,17 @@ pub fn parse(raw: &str, now: DateTime<Utc>) -> Result<String> {
     Ok(at.checked_add_signed(part).unwrap_or(at).to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
+/// Whether a term as given counts from the moment of the write; a day or a time has a dash.
+pub fn from_now(raw: &str) -> bool {
+    !raw.trim().is_empty() && !raw.contains('-')
+}
+
+/// Whether `asked` is the term `held` counted again a few minutes later, by a repeated request.
+pub fn shortly_before(held: &str, asked: &str) -> bool {
+    let ends = instant(held).zip(instant(asked));
+    ends.is_some_and(|(held, asked)| (0..=600).contains(&(asked - held).num_seconds()))
+}
+
 /// Whether a stored term is one: a file edited by hand must not hide an entry by a typo.
 pub fn valid(stored: &str) -> bool {
     stored.is_empty() || instant(stored).is_some()
