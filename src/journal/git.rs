@@ -75,12 +75,10 @@ impl Repo {
     pub fn find(cwd: &Path) -> Result<Repo> {
         // `cwd` alone picks the repository: an inherited GIT_DIR or GIT_WORK_TREE (a hook of
         // another checkout) never does
-        let out = isolated_git()
-            .args(["rev-parse", "--show-toplevel", "--git-common-dir"])
-            .current_dir(cwd)
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|_| anyhow!(NotARepo))?;
+        let mut cmd = isolated_git();
+        cmd.args(["rev-parse", "--show-toplevel", "--git-common-dir"]).current_dir(cwd);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let out = super::wait::git_output(&mut cmd, None).map_err(|_| anyhow!(NotARepo))?;
         if !out.status.success() {
             return Err(anyhow!(NotARepo));
         }
@@ -109,7 +107,11 @@ impl Repo {
         for (k, v) in envs {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().context("run git")?;
+        let out = super::wait::git_output(&mut cmd, input)?;
+        Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string()))
+    }
+
+    pub(super) fn collect(mut child: std::process::Child, input: Option<&[u8]>) -> Result<std::process::Output> {
         // stdin is written from its own thread while the output is read: git answers some
         // commands (cat-file --batch-check) line by line, and two full pipes would block both
         let writer = match input {
@@ -124,7 +126,7 @@ impl Repo {
         if let Some(w) = writer {
             w.join().map_err(|_| anyhow::anyhow!("git stdin writer panicked"))??;
         }
-        Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string()))
+        Ok(out)
     }
 
     fn checked(&self, args: &[&str], envs: &[(&str, String)], input: Option<&[u8]>) -> Result<String> {

@@ -149,9 +149,7 @@ pub fn chunks(text: &str) -> Vec<(usize, usize)> {
 /// inference. Git and FTS survive a timeout. Retry missed batches off the hook path.
 pub(super) fn add_live(db: &Connection, commit: &str, ev: &Value) -> Result<()> {
     add(db, commit, ev)?;
-    if super::vectors::on_insert(db, commit, &event_text(ev)).is_err() {
-        super::backfill::retry(db);
-    }
+    super::vectors::on_insert(db, commit, &event_text(ev));
     Ok(())
 }
 

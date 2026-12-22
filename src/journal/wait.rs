@@ -11,7 +11,66 @@ use super::{derived, git::Repo, index, query::Query, vectors};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::process::{Child, Command, Output};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct RunningGit {
+    stopped: bool,
+    child: Option<Child>,
+}
+
+thread_local! {
+    static ACTIVE: std::cell::OnceCell<Arc<Mutex<RunningGit>>> = const { std::cell::OnceCell::new() };
+}
+
+/// Only the wait worker registers its Git process. Drain both pipes without
+/// holding the mutex, so the caller can always kill and reap a stalled child.
+pub(super) fn git_output(cmd: &mut Command, input: Option<&[u8]>) -> Result<Output> {
+    let Some(active) = ACTIVE.with(|slot| slot.get().cloned()) else {
+        return Repo::collect(cmd.spawn().context("run git")?, input);
+    };
+    let (stdin, mut stdout, stderr) = {
+        let mut state = active.lock().unwrap();
+        ensure!(!state.stopped, "journal wait timed out");
+        let child = state.child.insert(cmd.spawn().context("run git")?);
+        (child.stdin.take(), child.stdout.take().context("git stdout")?, child.stderr.take())
+    };
+    let pipes = std::thread::scope(|threads| -> Result<_> {
+        let writer = threads.spawn(move || match (stdin, input) {
+            (Some(mut stream), Some(data)) => stream.write_all(data),
+            _ => Ok(()),
+        });
+        let reader = threads.spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stderr {
+                stream.read_to_end(&mut bytes)?;
+            }
+            std::io::Result::Ok(bytes)
+        });
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes)?;
+        writer.join().map_err(|_| anyhow::anyhow!("git writer stopped"))??;
+        Ok((bytes, reader.join().map_err(|_| anyhow::anyhow!("git reader stopped"))??))
+    });
+    loop {
+        {
+            let mut state = active.lock().unwrap();
+            let child = state.child.as_mut().context("journal wait timed out")?;
+            if pipes.is_err() {
+                let _ = child.kill();
+            }
+            if let Some(status) = child.try_wait()? {
+                state.child.take();
+                let (stdout, stderr) = pipes?;
+                return Ok(Output { status, stdout, stderr });
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 
 fn timeout(args: &[String]) -> Result<Duration> {
     let secs = match args {
@@ -54,12 +113,24 @@ fn status(db: &Connection, stamp: &str) -> Result<Value> {
 pub(super) fn run(cwd: std::path::PathBuf, args: &[String]) -> Result<i32> {
     let until = Instant::now() + timeout(args)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let active = Arc::new(Mutex::new(RunningGit::default()));
+    let worker = active.clone();
     let handle = tokio::runtime::Handle::current();
     std::thread::Builder::new().name("journal-wait".into()).spawn(move || {
         let _entered = handle.enter();
+        ACTIVE.with(|slot| {
+            let _ = slot.set(worker);
+        });
         let _ = send.send(Repo::find(&cwd).and_then(|repo| finish(&repo, until)));
     })?;
-    let value = match receive.recv_timeout(remaining(until)?) {
+    let result = receive.recv_timeout(until.saturating_duration_since(Instant::now()));
+    let mut state = active.lock().unwrap_or_else(|e| e.into_inner());
+    state.stopped = true;
+    if let Some(mut child) = state.child.take() {
+        let _ = child.kill();
+        child.wait()?;
+    }
+    let value = match result {
         Ok(result) => result?,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => bail!("journal wait timed out"),
         Err(_) => bail!("journal wait worker stopped"),

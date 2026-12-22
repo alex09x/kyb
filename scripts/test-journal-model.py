@@ -87,19 +87,36 @@ def check(archive, tmp):
     assert json.loads(run(cli, "journal", "search", "--events", "Lexical"))[0]["session"] == "fixture0"
     hidden.rename(model)
 
-    # The timeout includes SQLite bootstrap and Git recovery, before inference.
-    with sqlite3.connect(repo / ".git/kyb/index.sqlite") as writer:
-        writer.execute("BEGIN IMMEDIATE")
-        stalled_env = dict(env, PATH=str(tmp) + os.pathsep + env["PATH"])
-        slow_git = tmp / "git"
-        slow_git.write_text("#!/bin/sh\nexec /bin/sleep 4\n")
-        slow_git.chmod(0o755)
-        try:
+    # Exercise discovery and catch-up independently. A timeout must reap Git.
+    slow_git = tmp / "git"
+    marker = tmp / "slow.pid"
+    slow_git.write_text('#!/bin/sh\nif [ "$1" = "$STALL" ]; then echo $$ > "$MARKER"; exec /bin/sleep 8; fi\n'
+                        'exec /usr/bin/git "$@"\n')
+    slow_git.chmod(0o755)
+    try:
+        for command in ("rev-parse", "for-each-ref"):
+            stalled_env = dict(env, PATH=str(tmp) + os.pathsep + env["PATH"], STALL=command, MARKER=str(marker))
             expired = subprocess.run([server, "journal", "wait", "--timeout", "1"], cwd=repo,
                                      env=stalled_env, capture_output=True, timeout=3)
             assert expired.returncode and b"timed out" in expired.stderr and not expired.stdout
-        finally:
-            slow_git.unlink()
+            try:
+                os.kill(int(marker.read_text()), 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError("timed-out Git still running")
+            marker.unlink()
+    finally:
+        slow_git.unlink()
+    # A new checkout needs a write lock to initialize SQLite.
+    journal = other / ".git/kyb"
+    journal.mkdir(exist_ok=True)
+    with sqlite3.connect(journal / "index.sqlite") as writer:
+        writer.execute("CREATE TABLE sentinel(n INTEGER)")
+        writer.execute("BEGIN EXCLUSIVE")
+        expired = subprocess.run([server, "journal", "wait", "--timeout", "1"], cwd=other,
+                                 env=env, capture_output=True, timeout=3)
+        assert expired.returncode and not expired.stdout
 
     # Simultaneous starts must converge, and every writer must have its own vector before search.
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -146,12 +163,15 @@ def check(archive, tmp):
     while sock.exists() and time.monotonic() < end:
         time.sleep(.1)
     assert not sock.exists(), "daemon outlived its idle limit"
+    with sqlite3.connect(repo / ".git/kyb/index.sqlite") as db:
+        db.execute("UPDATE meta SET value='previous-model' WHERE key='embedding'")
+        db.execute("UPDATE vectors SET vec=zeroblob(768)")
     with socket.socket(socket.AF_UNIX) as stalled:
         stalled.bind(str(sock))
         stalled.listen()
         elapsed = hook(22, text="Survive unavailable inference")
         assert 2500 < elapsed < 8000, elapsed
-        assert counts() == (12, 14, 13)
+        assert counts() == (12, 14, 0)
         expired = subprocess.run([server, "journal", "wait", "--timeout", "1"],
                                  cwd=repo, env=env, capture_output=True, timeout=5)
         assert expired.returncode and not expired.stdout
