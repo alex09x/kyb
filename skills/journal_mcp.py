@@ -7,6 +7,7 @@
 """MCP configuration shapes and safe upgrades of installer-owned records."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 
@@ -72,36 +73,58 @@ def codex_file(before, entries, owned):
         except ImportError:
             tomllib = None
     if tomllib:
-        current = tomllib.loads(raw).get("mcp_servers", {})
+        parsed = tomllib.loads(raw)
+        current = parsed.get("mcp_servers", {})
     else:
-        # No parser: only a fresh file or our exact generated layout is safe.
+        # Match complete generated blocks in file order. Preserve unrelated
+        # entries by refusing to guess at arbitrary TOML without a parser.
         current = {}
-        for name, entry in entries.items():
-            saved = owned.get("generated:" + name, entry)
-            if section(name, saved) in raw:
-                current[name] = saved
         lines = "".join(line for line in raw.splitlines(keepends=True)
                         if line.strip() and not line.lstrip().startswith("#"))
-        if lines != "".join(section(k, v) for k, v in current.items()):
-            raise RuntimeError("install Codex or a TOML parser to merge existing settings")
+        while lines:
+            for name in ("kyb", "kyb-journal"):
+                saved = owned.get("generated:" + name, entries.get(name))
+                if saved and name not in current and lines.startswith(section(name, saved)):
+                    current[name] = saved
+                    lines = lines[len(section(name, saved)):]
+                    break
+            else:
+                raise RuntimeError("install Codex or a TOML parser to merge existing settings")
+    expected = dict(current)
+    inline = re.search(r"(?m)^[ \t]*mcp_servers[ \t]*=[ \t]*\{(.*)\}[ \t]*(?:#.*)?$", raw) if tomllib else None
+
+    def literal(name, data):
+        fields = ", ".join(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in data.items())
+        return name + " = { " + fields + " }"
+
     for name, entry in entries.items():
         key = "headless:" + name
         if name in current:
             previous = current[name]
-            if previous == entry:
+            if owned.get(key) != fingerprint(previous) and not (name in owned and previous == entry):
+                if previous != entry:
+                    print(f"kyb: preserving custom Codex entry for {name}")
                 continue
-            if owned.get(key) != fingerprint(previous) or raw.count(section(name, previous)) != 1:
-                raise ValueError(f"keeping custom Codex entry for {name}")
-            raw = raw.replace(section(name, previous), section(name, entry))
+            if previous != entry:
+                render = literal if inline else section
+                if raw.count(render(name, previous)) != 1:
+                    raise ValueError(f"check modified Codex entry for {name}")
+                raw = raw.replace(render(name, previous), render(name, entry))
+        elif inline:
+            match = re.search(inline.re, raw)
+            content = match[1].strip()
+            content += (", " if content else "") + literal(name, entry)
+            raw = raw[:match.start(1)] + content + raw[match.end(1):]
         else:
             if raw and not raw.endswith("\n"):
                 raw += "\n"
             raw += section(name, entry)
         owned[key] = fingerprint(entry)
         owned["generated:" + name] = entry
+        expected[name] = entry
     if tomllib:
-        merged = tomllib.loads(raw)["mcp_servers"]
-        if any(merged.get(name) != value for name, value in entries.items()):
+        parsed["mcp_servers"] = expected
+        if tomllib.loads(raw) != parsed:
             raise ValueError("incomplete Codex MCP settings")
     return raw.encode("utf-8")
 

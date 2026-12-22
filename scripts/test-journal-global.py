@@ -97,6 +97,26 @@ def check(tmp):
     changed = install()
     assert 'url = "http://localhost:1/mcp"' in headless.read_text()
     assert "# user setting" in headless.read_text()
+    # With a TOML reader, keep custom servers and fill the other slot.
+    sys.path.insert(0, str(REPO / "skills"))
+    from journal_mcp import codex_file
+    owned = {}
+    shared = {"kyb": {"url": "http://localhost:1/mcp"}}
+    local = {"kyb-journal": {"command": str(managed), "args": ["journal", "mcp"]}}
+    head = codex_file(b"", shared, owned)
+    both = codex_file(head, {**local, **shared}, owned)
+    assert both == codex_file(both, local, owned)
+    assert both == codex_file(both, {**local, **shared}, owned)
+    try:
+        import tomllib
+    except ImportError:
+        tomllib = None
+    if tomllib:
+        for raw in (b'mcp_servers = { kyb = { url = "custom" } }\n',
+                    b'[mcp_servers.kyb]\nurl = "custom"\n'):
+            config = codex_file(raw, {**local, **shared}, {})
+            entries = tomllib.loads(config.decode())["mcp_servers"]
+            assert entries["kyb"]["url"] == "custom" and entries["kyb-journal"] == local["kyb-journal"]
     assert json.loads(changed[".claude.json"])["mcpServers"]["kyb"]["url"] == "http://localhost:1/mcp"
     assert json.loads(changed[SERVERS["qwen"]])["mcpServers"]["kyb"] == other["mcpServers"]["kyb"]
     assert rpc(env, home) is None
