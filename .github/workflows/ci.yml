@@ -125,6 +125,19 @@ jobs:
       # model, in any one language
       - name: Search quality on the committed evaluation
         run: mitts test --locked search_eval --nocapture
+      # Runners differ: some have VNNI, where 8-bit weights never saturate. The same test
+      # binary also runs here as on a CPU of 2013 (X64_PRECISION in src/embed.rs).
+      - name: Granite tells texts apart, also on an x86 CPU without VNNI
+        run: |
+          set -euo pipefail
+          bash scripts/journal-model.sh journal-model --fetch
+          mitts test --locked granite_tells --nocapture
+          sudo apt-get update -q && sudo apt-get install -qy qemu-user
+          tests=(target/debug/deps/*kyb_server_bin_test)
+          test -x "${tests[0]}"
+          qemu-x86_64 -cpu Haswell-v4 "${tests[0]}" granite_tells --nocapture 2>&1 | tee old-cpu.log
+          grep -q "1 passed" old-cpu.log
+          if grep -q skipped old-cpu.log; then exit 1; fi
       - name: Save the verified multilingual model on main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.multilingual-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
