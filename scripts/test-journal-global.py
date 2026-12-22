@@ -95,6 +95,8 @@ def check(tmp):
         assert b'"global-hook"' in first[rel] and b"__KYB_EXECUTABLE__" not in first[rel]
     env["KYB_SERVER"] = "localhost"
     changed = install()
+    assert 'url = "http://localhost:1/mcp"' in headless.read_text()
+    assert "# user setting" in headless.read_text()
     assert json.loads(changed[".claude.json"])["mcpServers"]["kyb"]["url"] == "http://localhost:1/mcp"
     assert json.loads(changed[SERVERS["qwen"]])["mcpServers"]["kyb"] == other["mcpServers"]["kyb"]
     assert rpc(env, home) is None

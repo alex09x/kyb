@@ -8,7 +8,6 @@
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 
 HOME = Path.home()
@@ -55,10 +54,59 @@ def add_servers(data, agent, entries, owned):
                 print(f"kyb: keeping existing {agent} MCP settings for {key}")
 
 
+def codex_file(before, entries, owned):
+    """Append missing sections without reserializing unrelated TOML."""
+    def section(name, entry):
+        lines = [f"[mcp_servers.{name}]"]
+        for key in ("command", "args", "url"):
+            if key in entry:
+                lines.append(f"{key} = {json.dumps(entry[key], ensure_ascii=False)}")
+        return "\n".join(lines) + "\n"
+
+    raw = before.decode("utf-8")
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            tomllib = None
+    if tomllib:
+        current = tomllib.loads(raw).get("mcp_servers", {})
+    else:
+        # No parser: only a fresh file or our exact generated layout is safe.
+        current = {}
+        for name, entry in entries.items():
+            saved = owned.get("generated:" + name, entry)
+            if section(name, saved) in raw:
+                current[name] = saved
+        lines = "".join(line for line in raw.splitlines(keepends=True)
+                        if line.strip() and not line.lstrip().startswith("#"))
+        if lines != "".join(section(k, v) for k, v in current.items()):
+            raise RuntimeError("install Codex or a TOML parser to merge existing settings")
+    for name, entry in entries.items():
+        key = "headless:" + name
+        if name in current:
+            previous = current[name]
+            if previous == entry:
+                continue
+            if owned.get(key) != fingerprint(previous) or raw.count(section(name, previous)) != 1:
+                raise ValueError(f"keeping custom Codex entry for {name}")
+            raw = raw.replace(section(name, previous), section(name, entry))
+        else:
+            if raw and not raw.endswith("\n"):
+                raw += "\n"
+            raw += section(name, entry)
+        owned[key] = fingerprint(entry)
+        owned["generated:" + name] = entry
+    if tomllib:
+        merged = tomllib.loads(raw)["mcp_servers"]
+        if any(merged.get(name) != value for name, value in entries.items()):
+            raise ValueError("incomplete Codex MCP settings")
+    return raw.encode("utf-8")
+
+
 def codex_servers(entries, owned):
-    if not shutil.which("codex"):
-        print("kyb: Codex CLI unavailable. Hooks installed only with a local binary. Rerun setup for trust and MCP.")
-        return False
 
     def run(*args):
         return subprocess.run(["codex", "mcp", *args], cwd=HOME, check=True, capture_output=True, timeout=25).stdout
@@ -73,6 +121,14 @@ def codex_servers(entries, owned):
     for key, data in entries.items():
         if key in names:
             item = settings(names[key])
+            previous = owned.pop("headless:" + key, None)
+            owned.pop("generated:" + key, None)
+            transport = item.get("transport") or {}
+            saved = {k: transport.get(k) for k in data}
+            if previous == fingerprint(saved) and all(
+                not v for k, v in transport.items() if k not in data and k != "type"
+            ):
+                owned[key] = fingerprint(item)
             if not item.get("enabled") or owned.get(key) != fingerprint(item):
                 owned.pop(key, None)
                 continue

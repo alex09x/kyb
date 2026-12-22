@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from trust_codex import codex_hooks
-from journal_mcp import add_servers, codex_servers, server_configs
+from journal_mcp import add_servers, codex_file, codex_servers, server_configs
 
 HOME = Path.home()
 XDG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
@@ -186,20 +186,13 @@ def setup(agent, directory, config, servers, exe, url):
         before = read(state)
         owned = json.loads(before or b"{}")
         if agent == "codex":
-            if not shutil.which("codex"):
-                # A headless profile can precede the CLI. Create only a new
-                # config and never rewrite a user's TOML without Codex.
+            if shutil.which("codex"):
+                codex_servers(entries, owned)
+            else:
                 path = directory / "config.toml"
-                if read(path) is None:
-                    lines = []
-                    for key, entry in entries.items():
-                        lines.append(f"[mcp_servers.{key}]")
-                        lines.extend(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in entry.items())
-                    with path.open("x", encoding="utf-8") as stream:
-                        stream.write("\n".join(lines) + "\n")
-                print("kyb: Codex CLI unavailable. Existing TOML is preserved. Rerun setup with Codex for hook trust.")
-                return
-            codex_servers(entries, owned)
+                old = read(path)
+                replace(path, old, codex_file(old or b"", entries, owned))
+                print("kyb: Codex CLI unavailable. Rerun setup with Codex for hook trust.")
         else:
             if agent == "claude":
                 servers = directory / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"

@@ -51,7 +51,7 @@ def mac_release(tmp, version):
     return tmp / name
 
 
-def linux_client(tmp):
+def linux_client(tmp, tag):
     # The host's glibc can be older than the Docker image. Link the build
     # node's compatible ONNX runtime relative to the installed executable.
     node = os.environ.get('KYB_LINUX_NODE', '')
@@ -59,16 +59,29 @@ def linux_client(tmp):
     if not node or not ort.startswith('/'):
         raise ValueError('set KYB_LINUX_NODE and KYB_LINUX_ORT in scripts/fleet.local.sh')
     archive = 'target/' + tmp.name + '.tgz'
+    sources = output('git', 'ls-tree', '-r', tag, '--', 'src', 'build.rs', 'Cargo.toml', 'Cargo.lock')
+    manifest = {line.split('\t', 1)[1]: line.split()[2] for line in sources.splitlines()}
     cmd = r'''
 set -eu
 test "$(uname -sm)" = "Linux x86_64"
 export ORT_LIB_LOCATION="$KYB_LINUX_ORT/lib" ORT_SKIP_DOWNLOAD=1 ORT_PREFER_DYNAMIC_LINK=1
 export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN/../lib'
-mitts build --release --locked --bin kyb-server
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
+python3 - "$dir" "$2" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+for name, oid in json.loads(sys.argv[2]).items():
+    data = Path(name).read_bytes()
+    if hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest() != oid:
+        sys.exit("Linux build node differs from release tag: " + name)
+    copy = Path(sys.argv[1]) / "source" / name
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(data)
+PY
+(cd "$dir/source" && mitts build --release --locked --bin kyb-server)
 mkdir "$dir/bin" "$dir/lib"
-cp target/release/kyb-server "$dir/bin/"
+cp "$dir/source/target/release/kyb-server" "$dir/bin/"
 cp -L "$ORT_LIB_LOCATION"/libonnxruntime.so.1 "$ORT_LIB_LOCATION"/libonnxruntime_providers_shared.so "$dir/lib/"
 cp "$KYB_LINUX_ORT"/{LICENSE,ThirdPartyNotices.txt} "$dir/lib/"
 "$dir/bin/kyb-server" journal help >/dev/null
@@ -76,7 +89,7 @@ tar -C "$dir" -czf "$1" bin lib
 sha256sum "$1"
 '''
     result = command('prod-code', 'exec', '--pin-node', node, '--no-pull', '--env',
-                     'KYB_LINUX_ORT=' + ort, '--', 'bash', '-lc', cmd, 'build', archive,
+                     'KYB_LINUX_ORT=' + ort, '--', 'bash', '-lc', cmd, 'build', archive, json.dumps(manifest),
                      stdout=subprocess.PIPE, text=True).stdout
     expected, = re.findall(r'^([0-9a-f]{64})  ' + re.escape(archive) + r'$', result, re.MULTILINE)
     command('prod-code', 'pull', '--pin-node', node, archive)
@@ -143,7 +156,7 @@ def deploy(hosts):
         mac = mac_release(tmp, version)
         builds = {'Darwin arm64': mac}
         if 'Linux x86_64' in machines.values():
-            builds['Linux x86_64'] = linux_client(tmp)
+            builds['Linux x86_64'] = linux_client(tmp, tag)
         packages = {m: package(tmp, m, src, mac, version) for m, src in builds.items()}
         for host, machine in machines.items():
             print(f"Installing on {host or 'this machine'} ({machine})", flush=True)

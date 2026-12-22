@@ -93,17 +93,15 @@ def install():
         # Test the real loader and native libraries before touching the old binary.
         journal_check(stage / EXE, version)
         changed = []
+        # A service outage must not leave a partially installed client.
+        env = dict(os.environ, KYB_JOURNAL_BINARY=str(PREFIX / EXE), KYB_SERVER=host)
+        health = json.loads(subprocess.check_output(['bash', 'skills/kyb/bin/kyb', 'health'],
+                                                    env=dict(env, KYB_HOST=host), timeout=30))
+        if health.get('ok') is not True:
+            raise RuntimeError('shared service health failed')
         try:
             swap_files(stage, backup, changed)
-            subprocess.run(['bash', 'skills/install.sh'], check=True,
-                           env=dict(os.environ, KYB_JOURNAL_BINARY=str(PREFIX / EXE), KYB_SERVER=host))
-            link = HOME / '.local/libexec/kyb-agents/kyb-server'
-            if not link.samefile(PREFIX / EXE):
-                raise RuntimeError('hooks did not select the new journal')
-            journal_check(CLI, version)
-            health = json.loads(subprocess.check_output([CLI, 'health'], timeout=30))
-            if health.get('ok') is not True:
-                raise RuntimeError('shared service health failed')
+            journal_check(PREFIX / EXE, version)
         except BaseException:
             for target, original in reversed(changed):
                 if original:
@@ -111,6 +109,15 @@ def install():
                 else:
                     target.unlink()
             raise
+        # Once profile setup starts it may already have registered hooks.
+        # Keep their verified executable even if another profile fails.
+        subprocess.run(['bash', 'skills/install.sh'], check=True, env=env)
+        link = HOME / '.local/libexec/kyb-agents/kyb-server'
+        if not link.samefile(PREFIX / EXE):
+            raise RuntimeError('hooks did not select the new journal')
+        journal_check(CLI, version)
+        if json.loads(subprocess.check_output([CLI, 'health'], timeout=30)).get('ok') is not True:
+            raise RuntimeError('installed CLI health failed')
     print(f'KYB {version}: journal, embedding, MCP search and shared health passed')
 
 
