@@ -263,6 +263,8 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
             };
             if let Ok(mut hits) = st.index.search(&search_query, &opts) {
                 let _ = crate::hybrid(&st, &search_query, &opts, limit.max(12), &mut hits).await;
+                let related = st.semantic.as_ref().and_then(|s| s.related);
+                hits.retain(|h| st.index.answers(&search_query, h, related));
                 for h in hits {
                     if h.is_head
                         && !is_lesson(&h.tags)

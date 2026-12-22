@@ -587,6 +587,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             push(&mut query, "assignee", text_arg(args, "assignee"));
             push(&mut query, "parent_task", text_arg(args, "parent_task"));
             push(&mut query, "limit", text_arg(args, "limit"));
+            query.push(("weak", if args.get("weak") == Some(&Value::Bool(true)) { "true" } else { "false" }.into()));
             push(&mut query, "history", flag_arg(args, "history"));
             push(&mut query, "as_of", text_arg(args, "as_of"));
             push(&mut query, "changed_between", text_arg(args, "changed_between"));
@@ -944,6 +945,8 @@ the current one and prior versions of retracted entries. History rows have is_he
                 "semantic": {"type": "boolean", "description": "false forces pure lexical BM25 - \
 useful to prove a match is literal rather than by meaning"},
                 "recent": {"type": "boolean", "description": "order by commit time, not relevance"},
+                "weak": {"type": "boolean", "description": "true also returns the entries that only came \
+closest. They are left out otherwise and counted in weak_left_out: then the base may not hold the answer"},
                 "limit": int_t,
                 "as_of": {"type": "string", "description": "what the base said at this moment \
 rather than what it says now - an RFC3339 timestamp, a YYYY-MM-DD date, or any git revision. \

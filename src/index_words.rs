@@ -15,11 +15,11 @@ use std::collections::BTreeSet;
 use tantivy::Term;
 
 /// Words that say nothing about the subject. Stemmed, like the terms they are taken from.
-const COMMON: [&str; 48] = [
+const COMMON: [&str; 58] = [
     "a", "an", "and", "ani", "are", "as", "at", "be", "befor", "but", "by", "can", "do", "doe", "for",
     "from", "has", "have", "how", "if", "in", "into", "is", "it", "its", "may", "must", "new", "no", "not",
     "now", "of", "on", "onc", "one", "or", "our", "so", "that", "the", "their", "then", "they", "this", "to",
-    "was", "when", "with",
+    "was", "we", "what", "when", "where", "which", "who", "whi", "will", "with", "you", "your", "there",
 ];
 
 impl SearchIndex {

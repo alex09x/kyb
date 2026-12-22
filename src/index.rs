@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 use tantivy::{Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocument, Term};
 
+#[path = "index_rank.rs"]
+mod rank;
 #[path = "index_words.rs"]
 mod words;
 
@@ -173,6 +175,9 @@ pub struct Hit {
     pub event_date: String,
     pub updated_at: String,
     pub score: f32,
+    /// How close the entry is by meaning; None when only words found it.
+    #[serde(skip)]
+    pub cosine: Option<f32>,
 }
 
 #[derive(Default, Clone)]
@@ -699,7 +704,7 @@ impl SearchIndex {
                 .map(|(_seq, addr)| (0.0f32, addr))
                 .collect()
         } else {
-            searcher.search(&query, &TopDocs::with_limit(fetch))?
+            self.ranked(&searcher, &query, fetch)?
         };
         // as_of is a snapshot question: which version of each key was current
         // at T is decided first, and only that version is asked whether it
@@ -962,6 +967,7 @@ impl SearchIndex {
             updated_at: text(self.fields.updated_at),
             event_date: text(self.fields.event_date),
             score,
+            cosine: None,
         })
     }
 }

@@ -41,6 +41,8 @@ mod search_eval;
 mod search_eval_filters;
 #[cfg(test)]
 mod search_exact_tests;
+#[cfg(test)]
+mod search_answers_tests;
 mod semantic_pick;
 mod store;
 #[cfg(test)]
@@ -1816,6 +1818,8 @@ struct SearchQ {
     /// task filters (exact terms)
     priority: Option<String>,
     assignee: Option<String>,
+    /// weak=false leaves out the hits that only came closest; else they are marked
+    weak: Option<bool>,
     parent_task: Option<String>,
     /// deadlines=false leaves the deadline block off; read by deadline_api::attach
     #[allow(dead_code)]
@@ -1931,8 +1935,23 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         exact_first(&st, q, &opts, &mut hits);
     }
     hits.truncate(limit);
+    // a page of listings, versions or a snapshot is not a set of answers to a question
+    let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
+    let related = st.semantic.as_ref().and_then(|s| s.related);
+    let answers: Vec<bool> = hits.iter().map(|h| !judged || st.index.answers(q, h, related)).collect();
+    let mut weak_left_out = 0;
+    if p.weak == Some(false) {
+        let mut keep = answers.iter();
+        hits.retain(|_| *keep.next().unwrap_or(&true));
+        weak_left_out = answers.len() - hits.len();
+    }
     let count = hits.len();
     let mut hits = json!(hits);
+    if p.weak != Some(false) {
+        for (h, _) in hits.as_array_mut().into_iter().flatten().zip(&answers).filter(|(_, strong)| !**strong) {
+            h["weak"] = json!(true);
+        }
+    }
     // the current version of an entry says whether its check still holds
     for h in hits.as_array_mut().into_iter().flatten() {
         if h["is_head"] == true {
@@ -1942,7 +1961,12 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
                 verify::status(verify::receipt(&st, &key).as_ref(), &sha)["status"].clone();
         }
     }
-    (StatusCode::OK, Json(json!({"count": count, "semantic": semantic_used, "hits": hits})))
+    let mut answer = json!({"count": count, "semantic": semantic_used, "hits": hits});
+    if weak_left_out > 0 {
+        answer["weak_left_out"] = json!(weak_left_out);
+        answer["hint"] = json!("entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them");
+    }
+    (StatusCode::OK, Json(answer))
 }
 
 /// Whether a hit found outside the lexical search (a vector-only candidate,
@@ -2073,6 +2097,7 @@ async fn hybrid(
             // report similarity when we have one: it explains the placement
             if let Some(s) = sims.get(h.key.as_str()) {
                 h.score = *s;
+                h.cosine = Some(*s);
             }
             hits.push(h);
             if hits.len() >= limit {

@@ -1,0 +1,77 @@
+/*
+ * KYB (Know Your Business) — git-backed knowledge base and incident tracker for AI agent fleets
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/kyb
+ * SPDX-License-Identifier: MIT
+ */
+
+//! The order of equally good hits, and which hits are no answer at all.
+
+use super::{Hit, SearchIndex};
+use anyhow::Result;
+use std::collections::HashMap;
+use tantivy::collector::TopDocs;
+use tantivy::query::Query;
+use tantivy::{DocAddress, Searcher};
+
+/// The share of a question's rare words an entry has to hold to answer it by words alone.
+const WORDS: f64 = 0.4;
+
+impl SearchIndex {
+    /// The best `limit` documents; of equal ones the newest first. Left to itself the
+    /// index orders equals by where they lie on disk, which changes from run to run.
+    pub(super) fn ranked(&self, searcher: &Searcher, query: &dyn Query, limit: usize) -> Result<Vec<(f32, DocAddress)>> {
+        let mut fetch = limit;
+        let mut top = searcher.search(query, &TopDocs::with_limit(fetch))?;
+        // a tie across the cut is settled only once all of its members are here
+        while top.len() == fetch && fetch > 0 {
+            fetch *= 2;
+            top = searcher.search(query, &TopDocs::with_limit(fetch))?;
+            if top.len() <= limit || top.last().map(|t| t.0) != Some(top[limit - 1].0) {
+                break;
+            }
+        }
+        let mut columns = HashMap::new();
+        let mut rows = Vec::with_capacity(top.len());
+        for (score, addr) in top {
+            let column = match columns.entry(addr.segment_ord) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(searcher.segment_reader(addr.segment_ord).fast_fields().u64("seq")?)
+                }
+            };
+            rows.push((score, column.first(addr.doc_id).unwrap_or(0), addr));
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        rows.truncate(limit);
+        Ok(rows.into_iter().map(|(score, _, addr)| (score, addr)).collect())
+    }
+
+    /// Whether `hit` can be an answer to `question`: close enough by meaning, or holding
+    /// enough of its rare words. `related` is the model's bar; None leaves meaning alone
+    /// to decide nothing.
+    pub fn answers(&self, question: &str, hit: &Hit, related: Option<f32>) -> bool {
+        if let Some(cosine) = hit.cosine {
+            if related.is_none_or(|bar| cosine >= bar) {
+                return true;
+            }
+        }
+        let asked = self.terms(question);
+        let all: f64 = asked.iter().map(|w| self.rarity(w)).sum();
+        if all == 0.0 {
+            // nothing but common words: there is nothing to judge by
+            return true;
+        }
+        let text = [
+            &hit.key, &hit.title, &hit.body, &hit.service, &hit.resolution, &hit.detection, &hit.status, &hit.severity,
+            &hit.priority, &hit.assignee, &hit.blocked_reason, &hit.tags.join(" "), &hit.hosts.join(" "),
+        ]
+        .map(String::as_str)
+        .join("\n");
+        let held = self.terms(&text);
+        asked.intersection(&held).map(|w| self.rarity(w)).sum::<f64>() / all >= WORDS
+    }
+}
