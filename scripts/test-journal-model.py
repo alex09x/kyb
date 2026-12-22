@@ -24,7 +24,7 @@ import time
 def check(archive, tmp):
     # Only unpack our own package, generated in the same CI job.
     subprocess.run(["tar", "-xzf", archive, "-C", tmp], check=True)
-    package = next(tmp.glob("kyb-*-apple-darwin"))
+    package = next(tmp.glob("kyb-v*"))
     server = package / "bin/kyb-server"
     cli = package / "bin/kyb"
     home = tmp / "home"
@@ -294,7 +294,7 @@ esac
     curl.chmod(0o755)
     client = tmp.resolve() / "client"
     installer = Path(__file__).resolve().parents[1] / "docs/install.sh"
-    version = archive.name.removeprefix("kyb-").removesuffix("-aarch64-apple-darwin.tar.gz")
+    version = archive.name.split("-")[1]
     settings = dict(env, HOME=str(client), KYB_MODE="client", KYB_VERSION=version,
                     KYB_SERVER="example.org", RELEASE=json.dumps(metadata), ARCHIVE=str(archive),
                     PATH=str(fake)+":"+env["PATH"])

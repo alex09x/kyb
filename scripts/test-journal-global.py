@@ -78,6 +78,8 @@ def check(tmp):
     moved = home / ".local/libexec/kyb-journal/bin/kyb-server"
     moved.parent.mkdir(parents=True)
     shutil.copy2(EXE, moved)
+    if (EXE.parents[1] / "lib/libonnxruntime.so.1").is_file():  # the Linux client brings its own runtime
+        shutil.copytree(EXE.parents[1] / "lib", moved.parents[1] / "lib")
     assert first == install() and managed.samefile(moved)
     assert headless.read_text() == original
     assert run(env, home, home / ".local/bin/kyb", "journal", "help").returncode == 0

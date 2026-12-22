@@ -20,7 +20,7 @@ import time
 
 def check(archive, root):
     subprocess.run(["tar", "-xzf", archive, "-C", root], check=True)
-    package = next(root.glob("kyb-*-apple-darwin"))
+    package = next(root.glob("kyb-v*"))
     server = package / "bin/kyb-server"
     home, repo, other = root/"home", root/"repo", root/"side"
     home.mkdir()
