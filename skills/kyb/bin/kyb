@@ -1646,7 +1646,7 @@ print(json.dumps(req))' "$key" "$how" "$sha")"
     [ -x "$server" ] || server="$(command -v kyb-server || true)"
     # a Docker or client-only install has the server in its container or nowhere: the journal
     # needs a host binary in the repository it records
-    [ -n "$server" ] || die "kyb journal runs locally and needs kyb-server on this machine: the macOS release archive has it; elsewhere install it with: cargo install knowyourbusiness"
+    [ -n "$server" ] || die "kyb journal runs locally and needs kyb-server on this machine: install it with: curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client bash (macOS on Apple Silicon, Linux on x86_64 and aarch64)"
     exec "$server" journal "$@"
     ;;
   *)

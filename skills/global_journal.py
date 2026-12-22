@@ -253,6 +253,9 @@ def main():
         url = f"{parsed.scheme or 'http'}://{host}:{port}/mcp"
     failed = []
     found = list(profiles())
+    if not found:
+        setup_again = shlex.quote(str(Path(__file__).resolve().parent / "install.sh"))
+        print(f"kyb: no coding agent profile in this home yet. After installing an agent run: bash {setup_again}")
     if found or (XDG / "zed").is_dir():
         try:
             shared_skill()
@@ -263,7 +266,9 @@ def main():
         try:
             setup(agent, directory, hook, servers, exe, url)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as e:
-            print(f"kyb: check {agent} settings ({type(e).__name__})", file=sys.stderr)
+            # our own messages say what to do; others could quote the user's file
+            reason = str(e) if type(e) is RuntimeError else type(e).__name__
+            print(f"kyb: check {agent} settings ({reason})", file=sys.stderr)
             failed.append(agent)
     if failed:
         sys.exit("kyb: incomplete agent setup: " + ", ".join(failed))

@@ -83,15 +83,17 @@ def toml_change(raw, name, entry, previous, section, parser, expected):
     raise ValueError(f"cannot safely merge Codex MCP entry {name}")
 
 
+def toml_section(name, entry):
+    lines = [f"[mcp_servers.{name}]"]
+    for key in ("command", "args", "url"):
+        if key in entry:
+            lines.append(f"{key} = {json.dumps(entry[key], ensure_ascii=False)}")
+    return "\n".join(lines) + "\n"
+
+
 def codex_file(before, entries, owned):
     """Append missing sections without reserializing unrelated TOML."""
-    def section(name, entry):
-        lines = [f"[mcp_servers.{name}]"]
-        for key in ("command", "args", "url"):
-            if key in entry:
-                lines.append(f"{key} = {json.dumps(entry[key], ensure_ascii=False)}")
-        return "\n".join(lines) + "\n"
-
+    section = toml_section
     raw = before.decode("utf-8")
     try:
         import tomllib
@@ -107,20 +109,17 @@ def codex_file(before, entries, owned):
         parsed = tomllib.loads(raw)
         current = parsed.get("mcp_servers", {})
     else:
-        # Match complete generated blocks in file order. Preserve unrelated
-        # entries by refusing to guess at arbitrary TOML without a parser.
+        # Python before 3.11. Recognise complete generated blocks. A new table appended
+        # to a file that names no other MCP server is safe whatever else the file holds.
         current = {}
-        lines = "".join(line for line in raw.splitlines(keepends=True)
-                        if line.strip() and not line.lstrip().startswith("#"))
-        while lines:
-            for name in ("kyb", "kyb-journal"):
-                saved = owned.get("generated:" + name, entries.get(name))
-                if saved and name not in current and lines.startswith(section(name, saved)):
-                    current[name] = saved
-                    lines = lines[len(section(name, saved)):]
-                    break
-            else:
-                raise RuntimeError("install Codex or a TOML parser to merge existing settings")
+        rest = raw
+        for name in ("kyb", "kyb-journal"):
+            saved = owned.get("generated:" + name, entries.get(name))
+            if saved and rest.count(section(name, saved)) == 1:
+                current[name] = saved
+                rest = rest.replace(section(name, saved), "")
+        if any("mcp_servers" in line and not line.lstrip().startswith("#") for line in rest.splitlines()):
+            raise RuntimeError("install Codex, or Python 3.11 or newer, to merge the MCP servers in config.toml")
     expected = dict(current)
     for name, entry in entries.items():
         key = "headless:" + name

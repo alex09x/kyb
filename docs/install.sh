@@ -13,6 +13,7 @@
 #   macOS on Apple Silicon with Homebrew  -> brew install alex09x/apps/kyb + brew services
 #   macOS on Apple Silicon without it      -> the release archive (SHA-256 checked) + launchd
 #   anything with Docker (Linux, Intel Mac) -> ghcr.io/alex09x/kyb in ~/kyb via docker compose
+#   Linux without Docker                   -> no server: the CLI and the local journal only
 #   a server already answering :9310 here  -> leaves it alone (one this script
 #                                             installed is upgraded instead)
 # and then installs the kyb CLI (~/.local/bin/kyb) and the skill for Claude Code,
@@ -21,10 +22,11 @@
 # Settings (environment, all optional):
 #   KYB_MODE=auto|brew|native|docker|client
 #                                      native = macOS release archive under launchd, no Homebrew;
-#                                      client = CLI and skill for a server elsewhere, plus the
-#                                      local journal on Apple Silicon (no service started)
+#                                      client = CLI, skill and the local journal with its search
+#                                      model (Apple Silicon, Linux amd64 and arm64). Starts no
+#                                      service; KYB_SERVER is only for a server elsewhere
 #   KYB_SERVER=your-server             where the CLI points (client mode; default this machine)
-#   KYB_VERSION=v0.10.9                 release to install (default: the latest release)
+#   KYB_VERSION=v0.10.10                release to install (default: the latest release)
 #   KYB_DIR=~/kyb                      Docker and native: where the data (and compose files) live
 #   KYB_PORT=9310                      Docker and native: port on 127.0.0.1
 #   KYB_DRY_RUN=1                      print the plan and change nothing
@@ -71,6 +73,42 @@ compose_cmd() {
   fi
 }
 
+# The release archive for this machine, or nothing.
+release_target() {
+  case "$1/$2" in
+    macos/arm64) echo aarch64-apple-darwin ;;
+    linux/arm64) echo aarch64-unknown-linux-gnu ;;
+    linux/amd64) echo x86_64-unknown-linux-gnu ;;
+  esac
+}
+
+# The oldest glibc the Linux archive starts on (scripts/build-linux-client.sh).
+MIN_GLIBC=2.34
+
+# Why the Linux archive cannot run here, or nothing when it can.
+linux_archive_problem() {
+  local glibc
+  if [ -z "$(release_target linux "$1")" ]; then
+    echo "there is no Linux archive for $(uname -m), only for x86_64 and aarch64"; return
+  fi
+  glibc="${KYB_GLIBC-$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')}"
+  if [ -z "$glibc" ]; then
+    echo "this system has no glibc (Alpine and other musl systems)"
+  elif awk -v have="$glibc" -v want="$MIN_GLIBC" \
+      'BEGIN { split(have, h, "."); split(want, w, "."); exit !(h[1]+0 < w[1]+0 || (h[1]+0 == w[1]+0 && h[2]+0 < w[2]+0)) }'; then
+    echo "glibc $glibc here is older than $MIN_GLIBC"
+  fi
+}
+
+# No local journal and no server to point at: nothing useful is left to install.
+no_journal() {
+  die "the local journal cannot run here: $1.
+Its archive needs glibc $MIN_GLIBC or newer on x86_64 or aarch64, for example Ubuntu 22.04, Debian 12 or RHEL 9.
+Nothing was changed. What works instead:
+  - run the agent and this installer in a container of such a system (debian:12, ubuntu:22.04)
+  - use a KYB server on another machine, without the journal: KYB_MODE=client KYB_SERVER=<host>"
+}
+
 docker_usable() { have docker && docker info >/dev/null 2>&1 && [ -n "$(compose_cmd)" ]; }
 
 # Rootless Docker maps container root to the host user and every other container
@@ -99,13 +137,13 @@ choose_mode() {
   if docker_usable; then echo docker; return; fi
   if have docker; then
     die "Docker is installed but not usable here (try: docker info). Start Docker if it is stopped;
-on Linux add yourself to the docker group (sudo usermod -aG docker \$USER, then log in again), or install Docker Compose v2, and run this again."
+on Linux add yourself to the docker group (sudo usermod -aG docker \$USER, then log in again), or install Docker Compose v2, and run this again.
+The local journal needs no Docker: KYB_MODE=client installs it with the CLI."
   fi
   case "$os" in
     macos)
       die "Intel macOS has no native build. Install Docker Desktop and run this again." ;;
-    linux)
-      die "the server runs in Docker on Linux. Install Docker Engine with the Compose plugin (https://docs.docker.com/engine/install/) and run this again." ;;
+    linux) echo client ;;
     *)
       die "unsupported system '$(uname -s)'. Run the server from Docker, or install only the CLI: KYB_MODE=client KYB_SERVER=<host>." ;;
   esac
@@ -149,12 +187,99 @@ install_brew() {
   ok "kyb-server $(brew list --versions kyb | awk '{print $2}') running as a Homebrew service"
 }
 
-# macOS without Homebrew: the release archive, checked against the SHA-256 digest
-# GitHub records for the asset, binaries in ~/.local/bin, the server under launchd.
-install_native() {
-  local version="$1" mode="${2:-native}" remote="${3:-}" asset tmp want got src uid
+sha256_of() {
+  if have sha256sum; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
+}
+
+# The digest GitHub records for a release asset; empty when the release has no such asset.
+asset_digest() {
+  github_api "repos/$KYB_REPO/releases/tags/$1" | ASSET="$2" python3 -c '
+import json, os, sys
+for a in json.load(sys.stdin).get("assets", []):
+    if a.get("name") == os.environ["ASSET"] and str(a.get("digest", "")).startswith("sha256:"):
+        print(a["digest"].split(":", 1)[1])
+' || die "could not read the $1 release from the GitHub API (rate limited? set GITHUB_TOKEN, or retry later)"
+}
+
+# Downloads an asset into the work directory, checks it against its digest and unpacks it.
+fetch_archive() {
+  local version="$1" asset="$2" want="$3" got
+  curl -fsSL -o "$WORK/$asset" "https://github.com/$KYB_REPO/releases/download/$version/$asset" \
+    || die "could not download $asset"
+  got="$(sha256_of "$WORK/$asset")"
+  [ "$got" = "$want" ] || die "$asset SHA-256 is $got, GitHub records $want; not installing"
+  ok "$asset SHA-256 matches the release"
+  tar -xzf "$WORK/$asset" -C "$WORK"
+}
+
+# The journal's model, next to the binary that uses it. A model already there stays,
+# unless the archive carries checksums and the installed copy fails them.
+install_model() {
+  local src="$1" prefix="$2" model="share/kyb/granite-97m-r2-int8" staging
+  # Older releases lack the journal. Leave any manually configured model alone.
+  [ -d "$src/$model" ] || model="share/kyb/bge-base-en-v1.5-int8"
+  [ -d "$src/$model" ] || return 0
+  if [ -e "$prefix/$model" ] || [ -L "$prefix/$model" ]; then
+    if [ ! -f "$src/$model/SHA256SUMS" ] || (cd "$prefix/$model" && sha256sum --status -c "$src/$model/SHA256SUMS") 2>/dev/null; then
+      ok "keeping the installed model in $prefix/$model"
+      return 0
+    fi
+    say "the installed model is damaged; replacing it"
+  fi
+  install -d "$prefix/share/kyb"
+  staging="$(mktemp -d "$prefix/share/kyb/.model.XXXXXX")"
+  install -m 644 "$src/$model"/* "$staging/"
+  if [ -f "$staging/SHA256SUMS" ]; then
+    (cd "$staging" && sha256sum --status -c SHA256SUMS) || { rm -rf "$staging"; die "the model does not match its checksums"; }
+    ok "Granite model and tokenizer match their checksums"
+  fi
+  if [ -e "$prefix/$model" ] || [ -L "$prefix/$model" ]; then mv "$prefix/$model" "$WORK/damaged-model"; fi
+  mv "$staging" "$prefix/$model"
+}
+
+# Linux: the binary and the ONNX Runtime beside it. Both run once from the target disk
+# before they replace a working version, so a failure here leaves that one in place.
+install_linux_binary() {
+  local src="$1" prefix="$2" staging
+  staging="$(mktemp -d "$prefix/.new.XXXXXX")"
+  install -d "$staging/bin" "$staging/lib" "$prefix/lib"
+  install -m 755 "$src/bin/kyb-server" "$staging/bin/"
+  install -m 755 "$src/lib/libonnxruntime.so.1" "$staging/lib/"
+  if ! "$staging/bin/kyb-server" journal help >"$WORK/probe" 2>&1; then
+    cat "$WORK/probe" >&2
+    ldd "$staging/bin/kyb-server" 2>/dev/null | grep 'not found' >&2 || true
+    rm -rf "$staging"
+    die "kyb-server does not start on this system; the lines above say what is missing. The previous version, if any, still works"
+  fi
+  # by rename, library first: a hook that fires in between always finds a pair that works
+  mv -f "$staging/lib/libonnxruntime.so.1" "$prefix/lib/libonnxruntime.so.1"
+  mv -f "$staging/bin/kyb-server" "$prefix/bin/kyb-server"
+  rm -rf "$staging"
+}
+
+# One event in a throwaway repository, embedded by the installed model: the proof that
+# search by meaning works here. Without it the journal quietly falls back to words.
+check_journal() {
+  local exe="$1" probe="$WORK/journal-check" out
+  mkdir "$probe"
+  out="$(cd "$probe" && git init -q . \
+    && printf '{"session_id":"check","cwd":"%s","prompt":"KYB installation check"}' "$probe" \
+      | KYB_JOURNAL_IDLE_SECS=1 "$exe" journal hook claude UserPromptSubmit \
+    && KYB_JOURNAL_IDLE_SECS=1 "$exe" journal wait --timeout 60 2>&1 | tr -d ' \n')" || true
+  case "$out" in
+    *'"ready":true'*'"vectors":1'*) ok "the local journal records and searches by meaning on this machine" ;;
+    *) die "the journal is installed, but its search model does not work here: ${out:-no answer}.
+Search by words works. Details: ~/.cache/kyb-journal.log" ;;
+  esac
+}
+
+# The release archive, checked against the SHA-256 digest GitHub records for the asset.
+#   native  macOS without Homebrew: binaries in ~/.local/bin, the server under launchd
+#   client  macOS and Linux: the local journal in ~/.local/libexec/kyb-journal, no service
+install_archive() {
+  local version="$1" mode="$2" remote="$3" target="$4" want="${5:-}" asset src uid
   local prefix="$HOME/.local"
-  asset="kyb-$version-aarch64-apple-darwin.tar.gz"
+  asset="kyb-$version-$target.tar.gz"
   if ! { have python3 && python3 -c 1 >/dev/null 2>&1; }; then
     die "the kyb CLI needs python3 (xcode-select --install); install it and run this again"
   fi
@@ -164,45 +289,28 @@ install_native() {
   else
     say "server: release archive $asset under launchd"
   fi
-  tmp="$(mktemp -d)"
-  want="$(github_api "repos/$KYB_REPO/releases/tags/$version" | ASSET="$asset" python3 -c '
-import json, os, sys
-for a in json.load(sys.stdin).get("assets", []):
-    if a.get("name") == os.environ["ASSET"] and str(a.get("digest", "")).startswith("sha256:"):
-        print(a["digest"].split(":", 1)[1])
-')" || { rm -rf "$tmp"; die "could not read the $version release from the GitHub API (rate limited? set GITHUB_TOKEN, or retry later)"; }
-  [ -n "$want" ] || { rm -rf "$tmp"; die "the $version release has no $asset with a SHA-256 digest"; }
-  curl -fsSL -o "$tmp/$asset" "https://github.com/$KYB_REPO/releases/download/$version/$asset" \
-    || { rm -rf "$tmp"; die "could not download $asset"; }
-  got="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
-  [ "$got" = "$want" ] || { rm -rf "$tmp"; die "$asset SHA-256 is $got, GitHub records $want; not installing"; }
-  ok "$asset SHA-256 matches the release"
-  tar -xzf "$tmp/$asset" -C "$tmp"
-  src="$tmp/kyb-$version-aarch64-apple-darwin"
+  [ -n "$want" ] || want="$(asset_digest "$version" "$asset")"
+  [ -n "$want" ] || die "the $version release has no $asset with a SHA-256 digest"
+  fetch_archive "$version" "$asset" "$want"
+  src="$WORK/${asset%.tar.gz}"
   install -d "$prefix/bin"
-  # Older releases lack the journal. Leave any manually configured model alone.
-  local model="share/kyb/granite-97m-r2-int8"
-  if [ ! -d "$src/$model" ]; then
-    model="share/kyb/bge-base-en-v1.5-int8"
-  fi
-  if [ -d "$src/$model" ]; then
-    if [ -e "$prefix/$model" ] || [ -L "$prefix/$model" ]; then
-      ok "keeping the installed model in $prefix/$model"
-    else
-      install -d "$prefix/share/kyb"
-      local staging
-      staging="$(mktemp -d "$prefix/share/kyb/.model.XXXXXX")"
-      install -m 644 "$src/$model/model.onnx" "$src/$model/tokenizer.json" "$src/$model/LICENSE" "$staging/"
-      mv "$staging" "$prefix/$model"
-    fi
-  fi
+  install_model "$src" "$prefix"
   if [ "$mode" = client ]; then
-    if [ -d "$src/$model" ]; then
+    if [ -f "$src/lib/libonnxruntime.so.1" ]; then
+      install_linux_binary "$src" "$prefix"
+      check_journal "$prefix/bin/kyb-server"
+    elif [ -d "$src/share/kyb" ]; then
       install -m 755 "$src/bin/kyb-server" "$prefix/bin/kyb-server"
     fi
-    KYB_SERVER="$remote" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
-      || { rm -rf "$tmp"; die "skills/install.sh failed"; }
-    rm -rf "$tmp"
+    local setup="$src/skills"
+    if [ -f "$src/skills/uninstall.py" ]; then
+      # kept for later: set up a new agent, or remove everything, without a download
+      rm -rf "$prefix/skills"
+      cp -R "$src/skills" "$prefix/skills"
+      setup="$prefix/skills"
+    fi
+    KYB_SERVER="$remote" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$setup/install.sh" \
+      || die "skills/install.sh failed"
     return
   fi
   install -d "$KYB_DIR/data" "$(dirname "$KYB_PLIST")"
@@ -233,16 +341,15 @@ PLIST
   uid="$(id -u)"
   # bootout ends the running server (an upgrade), then bootstrap starts the new binary.
   launchctl bootout "gui/$uid/$KYB_LABEL" >/dev/null 2>&1 || true
-  launchctl bootstrap "gui/$uid" "$KYB_PLIST" || { rm -rf "$tmp"; die "launchctl could not load $KYB_PLIST"; }
+  launchctl bootstrap "gui/$uid" "$KYB_PLIST" || die "launchctl could not load $KYB_PLIST"
   if ! wait_healthy; then
     tail -n 20 "$KYB_DIR/kyb.log" >&2 || true
-    rm -rf "$tmp"; die "kyb-server did not answer on 127.0.0.1:$KYB_PORT; log above ($KYB_DIR/kyb.log)"
+    die "kyb-server did not answer on 127.0.0.1:$KYB_PORT; log above ($KYB_DIR/kyb.log)"
   fi
   ok "kyb-server $version running under launchd ($KYB_LABEL); data in $KYB_DIR/data"
   say "CLI and agent skill ($version, from the same archive)"
   KYB_SERVER="127.0.0.1" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
-    || { rm -rf "$tmp"; die "skills/install.sh failed"; }
-  rm -rf "$tmp"
+    || die "skills/install.sh failed"
 }
 
 # GitHub API, with a token when the environment has one (GH_TOKEN or GITHUB_TOKEN):
@@ -292,23 +399,45 @@ install_docker() {
   ok "kyb-server $version running; data in $KYB_DIR/data"
 }
 
-# The CLI and the skill come from the release's source archive: skills/install.sh
-# puts the CLI in ~/.local/bin and the skill into every agent found.
+# What the journal needs besides the archive, checked before anything is downloaded.
+need_linux_tools() {
+  local tool missing=""
+  for tool in git python3 gzip; do have "$tool" || missing="$missing $tool"; done
+  [ -z "$missing" ] || die "missing:$missing. Install them and run this again (Debian, Ubuntu: sudo apt-get install -y$missing)"
+}
+
+# The CLI, the skill and the local journal from the release archive for this machine.
+# Where the archive cannot run, a KYB server elsewhere still gets its CLI and skill,
+# from the release's source archive: skills/install.sh puts the CLI in ~/.local/bin
+# and the skill into every agent found.
 install_client() {
-  local version="$1" server="${2:-}" tmp src
-  if [ "$(detect_os)" = macos ] && [ "$(detect_arch)" = arm64 ]; then
-    install_native "$version" client "$server"
+  local version="$1" server="${2:-}" os arch target src problem="" want=""
+  os="$(detect_os)"; arch="$(detect_arch)"; target="$(release_target "$os" "$arch")"
+  if [ "$os" = linux ]; then
+    problem="$(linux_archive_problem "$arch")"
+    if [ -z "$problem" ]; then
+      need_linux_tools
+      want="$(asset_digest "$version" "kyb-$version-$target.tar.gz")"
+      [ -n "$want" ] || problem="the $version release has no Linux archive"
+    fi
+    if [ -n "$problem" ]; then
+      [ -n "$server" ] || no_journal "$problem"
+      say "no local journal: $problem"
+      target=""
+    fi
+  fi
+  if [ -n "$target" ]; then
+    install_archive "$version" client "$server" "$target" "$want"
     return
   fi
   have python3 || die "the kyb CLI needs python3; install it and run this again"
   say "CLI and agent skill ($version)"
-  tmp="$(mktemp -d)"
-  curl -fsSL "https://github.com/$KYB_REPO/archive/refs/tags/$version.tar.gz" | tar -xz -C "$tmp" \
-    || { rm -rf "$tmp"; die "could not download the $version source archive"; }
-  src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n1)"
-  [ -f "$src/skills/install.sh" ] || { rm -rf "$tmp"; die "the $version archive has no skills/install.sh"; }
-  KYB_SERVER="$server" bash "$src/skills/install.sh" || { rm -rf "$tmp"; die "skills/install.sh failed"; }
-  rm -rf "$tmp"
+  mkdir "$WORK/source"
+  curl -fsSL "https://github.com/$KYB_REPO/archive/refs/tags/$version.tar.gz" | tar -xz -C "$WORK/source" --strip-components 1 \
+    || die "could not download the $version source archive"
+  src="$WORK/source"
+  [ -f "$src/skills/install.sh" ] || die "the $version archive has no skills/install.sh"
+  KYB_SERVER="$server" bash "$src/skills/install.sh" || die "skills/install.sh failed"
 }
 
 install_brew_client() {
@@ -321,9 +450,13 @@ install_brew_client() {
 main() {
   have curl || die "curl is required"
   have tar  || die "tar is required"
-  local os arch mode version="" server=""
+  local os arch mode version="" server="" problem=""
   os="$(detect_os)"; arch="$(detect_arch)"
   mode="$(choose_mode "$os" "$arch")"
+  if [ "$mode" = client ] && [ "$os" = linux ] && [ -z "${KYB_SERVER:-}" ]; then
+    problem="$(linux_archive_problem "$arch")"
+    [ -z "$problem" ] || no_journal "$problem"
+  fi
   if [ "$mode" = docker ] || [ "$mode" = native ] || [ "$mode" = client ] || [ "$mode" = existing ]; then
     version="$(resolve_version)"
   fi
@@ -333,8 +466,14 @@ main() {
 
   export KYB_PORT
   say "plan: os=$os arch=$arch server=$mode${version:+ version=$version}${server:+ cli->$server}"
+  if [ "$KYB_MODE" = auto ] && [ "$mode" = client ]; then
+    say "no Docker here, so no server: the CLI and the local journal only. For the shared server install Docker Engine with the Compose plugin and run this again"
+  fi
   say "agent setup: with a local journal binary, record new events in Git checkouts on this machine. No history import."
   [ -z "$KYB_DRY_RUN" ] || exit 0
+
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
 
   case "$mode" in
     brew)
@@ -342,11 +481,11 @@ main() {
         install_brew_client "$server"
       elif [ "$KYB_MODE" = auto ]; then
         say "Homebrew could not install kyb (see above); using the release archive instead"
-        install_native "$(resolve_version)"
+        install_archive "$(resolve_version)" native "" "$(release_target macos arm64)"
       else
         die "brew install alex09x/apps/kyb failed (see above); KYB_MODE=native installs the release archive without Homebrew"
       fi ;;
-    native)   install_native "$version" ;;
+    native)   install_archive "$version" native "" "$(release_target macos arm64)" ;;
     docker)   install_docker "$version"; install_client "$version" "$server" ;;
     existing) ok "a kyb server already answers on 127.0.0.1:$KYB_PORT; leaving it as it is"
               install_client "$version" "$server" ;;
@@ -361,8 +500,12 @@ main() {
   if [ "$mode" != client ] && [ "$KYB_PORT" != 9310 ]; then
     say "the server listens on port $KYB_PORT: export KYB_ADDR=127.0.0.1:$KYB_PORT for the CLI"
   fi
-  say "done. Try:  kyb health   then   kyb query \"what do we know\""
-  if [ "$os" = macos ] && [ "$arch" = arm64 ]; then
+  if [ "$mode" = client ] && [ -z "$server" ]; then
+    say "done"
+  else
+    say "done. Try:  kyb health   then   kyb query \"what do we know\""
+  fi
+  if [ -e "$HOME/.local/libexec/kyb-agents/kyb-server" ]; then
     say "reload detected agents for new global hooks and local MCP tools. Check new sessions with kyb journal recent"
   fi
 }

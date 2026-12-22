@@ -31,7 +31,7 @@ stub "$base" curl 'exit 7'
 case_() {
   local name="$1" want_rc="$2" want="$3" dir="$4"; shift 4
   local out rc=0
-  out="$(env -i HOME="$work/home" PATH="$dir:$base:$tools" KYB_VERSION=v0.3.3 \
+  out="$(env -i HOME="$work/home" PATH="$dir:$base:$tools" KYB_VERSION=v0.3.3 KYB_GLIBC=2.35 \
          KYB_DRY_RUN=1 "$@" bash "$installer" 2>&1)" || rc=$?
   if [ "$rc" = "$want_rc" ] && printf '%s' "$out" | grep -qF -- "$want"; then
     echo "ok   $name"
@@ -66,8 +66,22 @@ case_ "brew on Linux is not used" 0 "server=docker" \
   "$both" KYB_OS=Linux KYB_ARCH=x86_64
 case_ "Docker this user cannot reach is a clear error" 1 "not usable here" \
   "$docker_down" KYB_OS=Linux KYB_ARCH=x86_64
-case_ "Linux without Docker says to install Docker" 1 "Install Docker Engine" \
+case_ "a Docker this user cannot reach still leaves the local journal" 1 "KYB_MODE=client installs it" \
+  "$docker_down" KYB_OS=Linux KYB_ARCH=x86_64
+case_ "Linux without Docker gets the local journal and no server" 0 "os=linux arch=amd64 server=client version=v0.3.3" \
   "$none" KYB_OS=Linux KYB_ARCH=x86_64
+case_ "Linux without Docker is told how to get a server" 0 "For the shared server install Docker Engine" \
+  "$none" KYB_OS=Linux KYB_ARCH=aarch64
+case_ "the oldest supported glibc is accepted" 0 "server=client" \
+  "$none" KYB_OS=Linux KYB_ARCH=aarch64 KYB_MODE=client KYB_GLIBC=2.34
+case_ "an older glibc is refused before anything is downloaded" 1 "glibc 2.31 here is older than 2.34" \
+  "$none" KYB_OS=Linux KYB_ARCH=x86_64 KYB_MODE=client KYB_GLIBC=2.31
+case_ "a system without glibc is refused with a way out" 1 "no glibc (Alpine" \
+  "$none" KYB_OS=Linux KYB_ARCH=x86_64 KYB_GLIBC=
+case_ "an architecture without an archive is refused" 1 "no Linux archive for" \
+  "$none" KYB_OS=Linux KYB_ARCH=riscv64 KYB_MODE=client
+case_ "an older glibc still connects to a server elsewhere" 0 "server=client version=v0.3.3 cli->kyb.example.net" \
+  "$none" KYB_OS=Linux KYB_ARCH=x86_64 KYB_MODE=client KYB_SERVER=kyb.example.net KYB_GLIBC=2.31
 case_ "Apple Silicon with neither brew nor Docker still installs natively" 0 "server=native" \
   "$none" KYB_OS=Darwin KYB_ARCH=arm64
 case_ "Intel Mac without Docker says to install Docker Desktop" 1 "Install Docker Desktop" \
