@@ -243,6 +243,10 @@ querying a replay. The command catches up with Git, fills missing vectors across
 the repository and reports a JSON snapshot. It needs a local model and exits
 with an error on timeout. The default timeout is 60 seconds.
 
+When a vector is missing, KYB sends its original group of text fragments to the
+model again and saves only the missing vectors. This preserves the batch context
+that quantized models use during capture. Existing vectors stay in place.
+
 Check `ready` and `pending`, and compare `events` with your expected count.
 `eligible_chunks` excludes empty text and cold events. `vectors` counts embedded
 chunks. `skipped` counts chunks the model deliberately left for text search only.
@@ -323,7 +327,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.8 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.9 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
