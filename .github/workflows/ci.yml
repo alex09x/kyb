@@ -33,6 +33,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions: &save-cache
+      actions: write # the save step deletes the cache it replaces
+      contents: read
     steps:
       # Full history: the authorship check below reads `git shortlog`, and on the
       # default shallow clone it would see one commit and pass vacuously.
@@ -75,29 +78,17 @@ jobs:
       - name: Check deployment script syntax
         run: bash -n scripts/deploy.sh
       - uses: dtolnay/rust-toolchain@stable
-      # v0 tracks the setup action. Leaving version unset selects stable Mitts.
-      - &setup-mitts
-        uses: alex09x/mitts@v0
-        id: mitts
-        continue-on-error: true
-        with:
-          cache: 'true'
-          cache-key: kyb-tests
-      - &mitts-fallback
-        name: Retry with the official installer if setup fails
-        if: steps.mitts.outcome == 'failure'
-        shell: bash
-        run: |
-          curl -fsSL --retry 3 https://mittsbuild.com/install.sh -o "$RUNNER_TEMP/mitts-install.sh"
-          MITTS_INSTALL_ROOT="$HOME/.local" sh "$RUNNER_TEMP/mitts-install.sh"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # The latest stable Mitts, with the build cache of this OS and architecture.
+      - uses: alex09x/mitts@v0
       - run: mitts --version
       - run: mitts test --locked -c
       # Save once for the two Linux jobs. PRs only restore trusted caches.
       - &save-mitts
         uses: alex09x/mitts/save@v0
-        if: success() && steps.mitts.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
+        with:
+          delete-superseded: 'true'
 
   # The golden-vector test skips when no model is present, which would make it a
   # gate that never fires. This job gives it one - cached, so the 120 MB download
@@ -107,8 +98,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - *setup-mitts
-      - *mitts-fallback
+      - uses: alex09x/mitts@v0
       - run: mitts --version
       - name: Restore the embedding model
         id: model-cache
@@ -212,20 +202,14 @@ jobs:
 
   e2e-macos:
     runs-on: macos-latest
+    permissions: *save-cache
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # Both macOS builds use the same release profile and deployment target.
-      - &setup-mitts-macos
-        uses: alex09x/mitts@v0
-        id: mitts
-        continue-on-error: true
-        with:
-          cache: 'true'
-          cache-key: kyb-release
-      - *mitts-fallback
+      - uses: alex09x/mitts@v0
       - run: mitts --version
       - name: Build macOS binary
         run: mitts build --release --locked
@@ -308,8 +292,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - *setup-mitts-macos
-      - *mitts-fallback
+      - uses: alex09x/mitts@v0
       - run: mitts --version
 
       - name: Assert Apple Silicon runner
