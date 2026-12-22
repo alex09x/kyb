@@ -25,6 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 use tantivy::{Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocument, Term};
 
+#[path = "index_words.rs"]
+mod words;
+
 /// English stemmer: entries are written in English (the write path refuses any
 /// other script), so "certificates" finds "certificate". Identifiers
 /// (CreateOrUpdateStream, NATS) are lowercased and stay one token.

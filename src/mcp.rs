@@ -768,10 +768,17 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                         "key": text_arg(args, "key"),
                         "title": text_arg(args, "title"),
                         "body": text_arg(args, "body"),
-                        "tags": list_arg(args, "tags"),
-                        "refs": list_arg(args, "refs"),
                         "base": text_arg(args, "base"),
+                        "mode": text_arg(args, "mode"),
+                        "distinct_from": list_arg(args, "distinct_from"),
+                        "via_mcp": true,
                     });
+                    // left out, an update keeps the stored ones
+                    for name in ["tags", "refs"] {
+                        if args.get(name).is_some_and(|v| !v.is_null()) {
+                            body[name] = json!(list_arg(args, name));
+                        }
+                    }
                     // left out, the server keeps what the lesson already names
                     if args.get("enforced_by").is_some_and(|v| !v.is_null()) {
                         body["enforced_by"] = json!(list_arg(args, "enforced_by"));
@@ -1152,15 +1159,30 @@ reverted or dropped. A ref to the evidence is required.",
         }),
         json!({
             "name": "kyb_add",
-            "description": "Write or update one entry. Same call for both: reusing a key does not \
-overwrite, it adds a version, and the old text stays searchable under history. Only verified \
-facts - something read in the code, seen in a config, or returned by a command actually run. \
-Never secrets in the body; put a pointer in refs instead. Entries are written in English.",
+            "description": "Write one entry: mode=create for a fact the base does not hold, mode=update \
+for a new version of one you have read. Search first. A create is refused (reason: candidates) when \
+entries that may state the same fact exist: read them, then update one, or repeat the create with \
+their keys in distinct_from if yours is a different fact. If two entries contradict each other and \
+you cannot tell which holds, write neither: file a task that links both. Every version stays in \
+history. Only verified facts - something read in the code, seen in a config, or returned by a \
+command actually run. Never secrets in the body; put a pointer in refs instead. Entries are written \
+in English.",
             "inputSchema": {"type": "object", "required": ["key", "title", "body"], "properties": {
-                "key": {"type": "string", "description": "slug [a-z0-9-]; reusing one adds a version"},
+                "key": {"type": "string", "description": "slug [a-z0-9-]; an update keeps the key"},
                 "title": str_t,
-                "body": {"type": "string", "description": "the entry itself, markdown"},
-                "tags": list_t, "refs": list_t,
+                "body": {"type": "string", "description": "the whole entry, markdown: on update keep \
+what still holds and move the replaced value to a dated line"},
+                "mode": {"type": "string", "enum": ["create", "update", "check"], "description":
+                    "create refuses a taken key and a fact that may be held already; update needs \
+base; check answers what a create would and writes nothing"},
+                "distinct_from": {"type": "array", "items": {"type": "string"}, "description":
+                    "create, check: keys of the candidates you have read and found to be other facts"},
+                "tags": {"type": "array", "items": {"type": "string"}, "description":
+                    "scope and facets; put the project name first. With mode=update, leaving them \
+out keeps the stored ones"},
+                "refs": {"type": "array", "items": {"type": "string"}, "description":
+                    "pointers to sources and secrets. With mode=update, leaving them out keeps the \
+stored ones"},
                 "base": {"type": "string", "description": "the sha of the version you read (kyb_get \
 or your last write to this key). The write is then refused if someone changed the entry since, and \
 the answer shows the newest sha and what moved, so you can merge instead of overwriting. Leave it \

@@ -47,6 +47,7 @@ mod store;
 mod tag_regressions;
 mod verify;
 mod web;
+mod write_guard;
 
 use anyhow::Result;
 use axum::extract::rejection::QueryRejection;
@@ -96,6 +97,10 @@ pub struct AppState {
     pub(crate) auth: auth::Auth,
     /// Decision records (confident.rs), all in memory with their vectors.
     confident: confident_index::Index,
+    /// Held by one `mode=create` at a time, from its comparison with the base to its
+    /// vectors: the next one then compares itself with that entry too.
+    creating: Mutex<()>,
+    write_rule: write_guard::Rule,
 }
 
 /// The link index with what it takes to rebuild it without re-reading history.
@@ -314,6 +319,8 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         note_seq: std::sync::atomic::AtomicU64::new(0),
         auth,
         confident: confident_index::Index::default(),
+        creating: Mutex::new(()),
+        write_rule: write_guard::Rule::from_env()?,
     });
     load_confident(&st, &cfg.data_dir);
     // The one full walk over history happens here, not under the first click.
@@ -490,10 +497,21 @@ struct UpsertReq {
     key: String,
     title: String,
     body: String,
+    /// Left out, an update keeps the stored ones; a write without a mode clears them,
+    /// as it always did.
     #[serde(default)]
-    tags: Vec<String>,
+    tags: Option<Vec<String>>,
     #[serde(default)]
-    refs: Vec<String>,
+    refs: Option<Vec<String>>,
+    /// create | update | check, see write_guard.rs. Left out, the write just lands.
+    #[serde(default)]
+    mode: Option<String>,
+    /// create, check: entries the writer has read and found to state something else.
+    #[serde(default)]
+    distinct_from: Vec<String>,
+    /// Set by the MCP tool, whose callers are agents.
+    #[serde(default)]
+    via_mcp: bool,
     /// The version the writer read: the `sha` from `GET /knowledge/<key>` or
     /// from its own last write. When given, the write lands only if that is
     /// still the newest version; left out, the write lands as it always did.
@@ -700,37 +718,69 @@ fn commit_locked(
 }
 
 async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
+    let mode = match write_guard::mode_of(st.write_rule, &r) {
+        Ok(mode) => mode,
+        Err(reply) => return reply,
+    };
+    let draft = write_guard::Draft::of(&r);
+    if mode == Some(write_guard::Mode::Check) {
+        return write_guard::check(&st, &draft).await;
+    }
+    let creating = mode == Some(write_guard::Mode::Create);
+    let updating = mode == Some(write_guard::Mode::Update);
+    // until the reply: the next create has to find this one's vectors
+    let _turn = if creating { Some(st.creating.lock().await) } else { None };
+    let near = if creating { write_guard::by_meaning(&st, &draft).await } else { vec![] };
     // a new lesson is checked against the retired ones once the write is done
-    let lesson = r
+    let lesson = draft
         .tags
         .iter()
         .any(|t| t.eq_ignore_ascii_case(brief::LESSON_TAG));
-    let probe = lesson.then(|| (r.key.clone(), r.title.clone()));
-    let mut reply = locked_write(&st, move |st| {
+    let mut reply = locked_write(&st, |st| {
         // an invalid key is refused by validate; it must not reach the disk first
         let stored = model::is_valid_key(&r.key)
             .then(|| st.store.get_committed(&r.key).ok().flatten())
             .flatten();
-        let (kept_by, kept_date) = stored.map(|e| (e.enforced_by, e.event_date)).unwrap_or_default();
+        let kept = stored.clone().unwrap_or_default();
+        let left_out = |old: &Vec<String>| if updating { old.clone() } else { vec![] };
         let entry = model::Entry {
             key: r.key,
             title: r.title,
-            tags: r.tags,
-            refs: r.refs,
-            enforced_by: r.enforced_by.unwrap_or(kept_by),
-            event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept_date),
+            tags: r.tags.unwrap_or_else(|| left_out(&kept.tags)),
+            refs: r.refs.unwrap_or_else(|| left_out(&kept.refs)),
+            enforced_by: r.enforced_by.unwrap_or(kept.enforced_by),
+            event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept.event_date),
             body: r.body,
             ..Default::default()
         };
         editor_safety::guard_clean_tree(st, &entry.key, Some(&entry))?;
-        if let Some(base) = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        let base = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
+        if let Some(base) = base {
             check_base(st, &entry.key, base)?;
         }
-        Ok((entry, Value::Null))
+        if creating {
+            write_guard::guard_create(st, &draft, &entry, &near)?;
+        }
+        let mut extra = json!({});
+        if mode.is_none() {
+            let warnings = write_guard::warnings(stored.as_ref(), &entry, base.is_some());
+            if !warnings.is_empty() {
+                extra["warnings"] = json!(warnings);
+            }
+        }
+        if let Some(sha) = stored.and_then(|_| write_guard::restores(st, &entry)) {
+            extra["restores"] = json!(sha);
+        }
+        Ok((entry, extra))
     })
     .await;
-    if let Some((key, title)) = probe.filter(|_| reply.1["action"] == "created") {
-        confident_retire::retired_like(&st, &key, &title, &mut reply.1 .0).await;
+    if reply.1["action"] == "created" {
+        if lesson {
+            confident_retire::retired_like(&st, &draft.key, &draft.title, &mut reply.1 .0).await;
+        }
+        if mode.is_none() {
+            write_guard::point_at_candidates(&st, &draft, &mut reply.1 .0).await;
+        }
     }
     reply
 }
@@ -2168,7 +2218,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 18] = [
+const CAPABILITIES: [&str; 19] = [
     "as_of",
     "base",
     "brief",
@@ -2187,6 +2237,7 @@ const CAPABILITIES: [&str; 18] = [
     "lesson_drafts",
     "lessons",
     "verify",
+    "write_mode",
 ];
 
 async fn healthz(State(st): St) -> Reply {
