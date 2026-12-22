@@ -88,11 +88,21 @@ python3 -B install.py
 """
 
 
-def deploy(hosts):
+def released():
+    """The version of this checkout, once its release is out and nothing it ships has changed since."""
     version = re.search(r'^version = "([0-9.]+)"', Path('Cargo.toml').read_text(), re.MULTILINE)[1]
     tag = 'v' + version
-    # The skills come from this checkout, so it must be the released one.
-    command('git', 'diff', '--exit-code', '--quiet', tag, '--', 'src', 'Cargo.toml', 'Cargo.lock', 'build.rs')
+    if output('gh', 'release', 'view', tag, '-R', 'alex09x/kyb', '--json', 'isDraft', '-q', '.isDraft') != 'false':
+        raise RuntimeError(tag + ' is not published yet')
+    changed = output('git', 'diff', '--name-only', tag, '--', 'src', 'skills', 'Cargo.toml', 'Cargo.lock',
+                     'build.rs', 'scripts/install-fleet-client.py')
+    if changed:
+        raise RuntimeError(f'changed since {tag}: ' + ', '.join(changed.splitlines()))
+    return version
+
+
+def deploy(hosts):
+    version = released()
     ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8']
     machines = {None: output('uname', '-sm')}
     skipped = failed = ok = 0
@@ -130,4 +140,7 @@ def deploy(hosts):
 
 
 if __name__ == '__main__':
-    sys.exit(deploy(sys.argv[1:]))
+    try:
+        sys.exit(released() and 0 if sys.argv[1:] == ['--check'] else deploy(sys.argv[1:]))
+    except (RuntimeError, subprocess.CalledProcessError) as error:
+        sys.exit(f'deploy: {error}')

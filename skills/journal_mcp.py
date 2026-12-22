@@ -151,21 +151,21 @@ def codex_file(before, entries, owned):
     return raw.encode("utf-8")
 
 
+def codex_mcp(*args):
+    return subprocess.run(["codex", "mcp", *args], cwd=HOME, check=True, capture_output=True, timeout=25).stdout
+
+
+def codex_current():
+    """The MCP servers Codex has now, without the sign-in state, which changes by itself."""
+    return {item["name"]: {k: v for k, v in item.items() if k != "auth_status"}
+            for item in json.loads(codex_mcp("list", "--json"))}
+
+
 def codex_servers(entries, owned):
-
-    def run(*args):
-        return subprocess.run(["codex", "mcp", *args], cwd=HOME, check=True, capture_output=True, timeout=25).stdout
-
-    def current():
-        return {item["name"]: item for item in json.loads(run("list", "--json"))}
-
-    def settings(item):
-        return {k: v for k, v in item.items() if k != "auth_status"}
-
-    names = current()
+    names = codex_current()
     for key, data in entries.items():
         if key in names:
-            item = settings(names[key])
+            item = names[key]
             previous = owned.get("headless:" + key)
             transport = item.get("transport") or {}
             saved = {k: transport.get(k) for k in data}
@@ -183,10 +183,10 @@ def codex_servers(entries, owned):
                 owned["generated:" + key] = data
                 continue
         if "command" in data:
-            run("add", key, "--", data["command"], *data["args"])
+            codex_mcp("add", key, "--", data["command"], *data["args"])
         else:
-            run("add", key, "--url", data["url"])
-        owned[key] = fingerprint(settings(current()[key]))
+            codex_mcp("add", key, "--url", data["url"])
+        owned[key] = fingerprint(codex_current()[key])
         owned["headless:" + key] = fingerprint(data)
         owned["generated:" + key] = data
     return True

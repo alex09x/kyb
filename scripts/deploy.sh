@@ -23,6 +23,11 @@ fi
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
+# Clients get the published archives. Without that release stop here, before the server changes.
+step "release: published, and the same as this checkout?"
+cd "$REPO"
+python3 -B scripts/deploy-clients.py --check
+
 if [ "${1:-}" != "--skills" ]; then
   step "git: everything committed and pushed?"
   cd "$REPO"

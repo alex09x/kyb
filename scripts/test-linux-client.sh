@@ -44,12 +44,12 @@ one() {
   fi
   volume="kyb-client-test-$$-${tag##*:}"
   docker volume create "$volume" >/dev/null
+  local rc=0
   # the only step with a network: the command from the documentation
   docker run --rm -e KYB_VERSION="$VERSION" -e GITHUB_TOKEN -v "$volume:/home/tester" "$tag" bash -c \
     'mkdir -p ~/.claude ~/.codex ~/.qwen && curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client bash' \
     && docker run --rm --network none -v "$ROOT:/src:ro" -v "$volume:/home/tester" \
-      "$tag" python3 -B /src/scripts/test-linux-client.py --installed
-  local rc=$?
+      "$tag" python3 -B /src/scripts/test-linux-client.py --installed || rc=$?
   docker volume rm "$volume" >/dev/null
   return "$rc"
 }

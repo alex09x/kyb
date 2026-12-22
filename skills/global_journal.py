@@ -254,8 +254,8 @@ def main():
     failed = []
     found = list(profiles())
     if not found:
-        setup_again = shlex.quote(str(Path(__file__).resolve().parent / "install.sh"))
-        print(f"kyb: no coding agent profile in this home yet. After installing an agent run: bash {setup_again}")
+        setup_again = os.environ.get("KYB_SETUP_AGAIN") or "bash " + shlex.quote(str(Path(__file__).resolve().parent / "install.sh"))
+        print(f"kyb: no coding agent profile in this home yet. After installing an agent run: {setup_again}")
     if found or (XDG / "zed").is_dir():
         try:
             shared_skill()

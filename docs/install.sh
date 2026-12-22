@@ -201,6 +201,13 @@ for a in json.load(sys.stdin).get("assets", []):
 ' || die "could not read the $1 release from the GitHub API (rate limited? set GITHUB_TOKEN, or retry later)"
 }
 
+# Checks the files listed in SUMS, by the tool this system has, inside DIR.
+sums_match() {
+  local dir="$1" sums="$2" tool="sha256sum"
+  have sha256sum || tool="shasum -a 256"
+  (cd "$dir" && $tool -c "$sums") >/dev/null 2>&1
+}
+
 # Downloads an asset into the work directory, checks it against its digest and unpacks it.
 fetch_archive() {
   local version="$1" asset="$2" want="$3" got
@@ -220,7 +227,7 @@ install_model() {
   [ -d "$src/$model" ] || model="share/kyb/bge-base-en-v1.5-int8"
   [ -d "$src/$model" ] || return 0
   if [ -e "$prefix/$model" ] || [ -L "$prefix/$model" ]; then
-    if [ ! -f "$src/$model/SHA256SUMS" ] || (cd "$prefix/$model" && sha256sum --status -c "$src/$model/SHA256SUMS") 2>/dev/null; then
+    if [ ! -f "$src/$model/SHA256SUMS" ] || sums_match "$prefix/$model" "$src/$model/SHA256SUMS"; then
       ok "keeping the installed model in $prefix/$model"
       return 0
     fi
@@ -230,7 +237,7 @@ install_model() {
   staging="$(mktemp -d "$prefix/share/kyb/.model.XXXXXX")"
   install -m 644 "$src/$model"/* "$staging/"
   if [ -f "$staging/SHA256SUMS" ]; then
-    (cd "$staging" && sha256sum --status -c SHA256SUMS) || { rm -rf "$staging"; die "the model does not match its checksums"; }
+    sums_match "$staging" SHA256SUMS || { rm -rf "$staging"; die "the model does not match its checksums"; }
     ok "Granite model and tokenizer match their checksums"
   fi
   if [ -e "$prefix/$model" ] || [ -L "$prefix/$model" ]; then mv "$prefix/$model" "$WORK/damaged-model"; fi
@@ -294,10 +301,11 @@ install_archive() {
   fetch_archive "$version" "$asset" "$want"
   src="$WORK/${asset%.tar.gz}"
   install -d "$prefix/bin"
+  # The Linux program is tried first: one that does not start leaves the old model in place.
+  if [ -f "$src/lib/libonnxruntime.so.1" ]; then install_linux_binary "$src" "$prefix"; fi
   install_model "$src" "$prefix"
   if [ "$mode" = client ]; then
     if [ -f "$src/lib/libonnxruntime.so.1" ]; then
-      install_linux_binary "$src" "$prefix"
       check_journal "$prefix/bin/kyb-server"
     elif [ -d "$src/share/kyb" ]; then
       install -m 755 "$src/bin/kyb-server" "$prefix/bin/kyb-server"
@@ -348,7 +356,7 @@ PLIST
   fi
   ok "kyb-server $version running under launchd ($KYB_LABEL); data in $KYB_DIR/data"
   say "CLI and agent skill ($version, from the same archive)"
-  KYB_SERVER="127.0.0.1" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
+  KYB_SETUP_AGAIN="curl -fsSL $KYB_SITE/install.sh | bash" KYB_SERVER="127.0.0.1" KYB_JOURNAL_BINARY="$prefix/bin/kyb-server" KYB_INSTALL_BINARY="$src/bin/kyb" bash "$src/skills/install.sh" \
     || die "skills/install.sh failed"
 }
 
@@ -437,7 +445,8 @@ install_client() {
     || die "could not download the $version source archive"
   src="$WORK/source"
   [ -f "$src/skills/install.sh" ] || die "the $version archive has no skills/install.sh"
-  KYB_SERVER="$server" bash "$src/skills/install.sh" || die "skills/install.sh failed"
+  KYB_SETUP_AGAIN="curl -fsSL $KYB_SITE/install.sh | KYB_MODE=client KYB_SERVER=$server bash" \
+    KYB_SERVER="$server" bash "$src/skills/install.sh" || die "skills/install.sh failed"
 }
 
 install_brew_client() {

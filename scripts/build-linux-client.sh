@@ -71,10 +71,13 @@ if [ "${1:-}" = --inside ]; then
     done
     # the newest symbol version of each library this file asks for
     versions="$(objdump -T "$file" | grep -oE '(GLIBC|GLIBCXX|CXXABI)_[0-9.]+' | sort -Vu)"
-    newest="$(printf '%s\n' "$versions" | sed -n 's/^GLIBC_//p' | tail -n 1)"
     echo "$(basename "$file"): $(for p in GLIBC GLIBCXX CXXABI; do printf '%s\n' "$versions" | grep "^${p}_" | tail -n 1; done | tr '\n' ' ')"
-    [ "$(printf '%s\n' "$newest" "$MAX_GLIBC" | sort -V | tail -n 1)" = "$MAX_GLIBC" ] \
-      || die "$file needs glibc $newest, more than $MAX_GLIBC"
+    # GCC 11 of the oldest supported systems brings GLIBCXX 3.4.29 and CXXABI 1.3.13
+    for limit in "GLIBC_$MAX_GLIBC" GLIBCXX_3.4.29 CXXABI_1.3.13; do
+      newest="$(printf '%s\n' "$versions" | grep "^${limit%%_*}_" | tail -n 1 || true)"
+      [ "$(printf '%s\n' "$newest" "$limit" | sort -V | tail -n 1)" = "$limit" ] \
+        || die "$file needs $newest, more than $limit"
+    done
   done
   exit 0
 fi

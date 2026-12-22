@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from global_journal import CLI, HOME, MARK, profiles, read, replace, root
-from journal_mcp import fingerprint, toml_section
+from journal_mcp import codex_current, codex_mcp, fingerprint, toml_section
 
 BIN = HOME / ".local/bin"
 LIBEXEC = HOME / ".local/libexec"
@@ -89,9 +89,14 @@ def edit(path, *changes):
 
 def drop_codex_servers(directory, owned):
     path = directory / "config.toml"
+    now = codex_current() if shutil.which("codex") and any(n in owned for n in ("kyb-journal", "kyb")) else {}
     for name in ("kyb-journal", "kyb"):
-        if shutil.which("codex") and name in owned:
-            subprocess.run(["codex", "mcp", "remove", name], cwd=HOME, check=True, capture_output=True, timeout=25)
+        if name in now:
+            # the journal entry goes even if edited: the program it starts is removed too
+            if owned.get(name) == fingerprint(now[name]) or str(MANAGED) in json.dumps(now[name]):
+                codex_mcp("remove", name)
+            else:
+                left.append(f"your own MCP server {name} for codex")
         elif "generated:" + name in owned:
             old = read(path) or b""
             section = toml_section(name, owned["generated:" + name]).encode()
