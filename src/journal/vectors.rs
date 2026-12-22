@@ -52,12 +52,14 @@ pub(super) fn model_dir() -> Option<PathBuf> {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    Profile,
     Passages(Vec<String>),
     Query(String),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Answer {
+    Profile,
     Passages(Vec<Vec<u8>>),
     Query(Vec<f32>),
 }
@@ -71,6 +73,7 @@ pub(super) struct Response {
 #[cfg(unix)]
 pub(super) fn compute(emb: &mut Embedder, req: Request) -> Result<Answer> {
     match req {
+        Request::Profile => Ok(Answer::Profile),
         Request::Passages(texts) => {
             ensure!(!texts.is_empty() && texts.len() <= BATCH, "invalid batch size");
             if !emb.multilingual() {
@@ -97,11 +100,13 @@ fn request(dir: &Path, req: Request, until: Instant) -> Result<Response> {
 }
 
 pub(super) fn current(db: &Connection) -> Result<Option<String>> {
-    Ok(db.query_row("SELECT value FROM meta WHERE key='embedding'", [], |r| r.get(0)).optional()?)
+    Ok(db
+        .query_row("SELECT value FROM meta WHERE key='embedding'", [], |r| r.get(0))
+        .optional()?)
 }
 
 /// Compare and switch under the writer lock. A late batch must never roll back a newer model.
-fn activate(db: &Connection, before: Option<&str>, stamp: &str) -> Result<()> {
+pub(super) fn activate(db: &Connection, before: Option<&str>, stamp: &str) -> Result<()> {
     let now = current(db)?;
     if now.as_deref() == Some(stamp) {
         return Ok(());
@@ -112,10 +117,21 @@ fn activate(db: &Connection, before: Option<&str>, stamp: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn profile(dir: &Path, until: Instant) -> Result<String> {
+    let Response { stamp, answer } = request(dir, Request::Profile, until)?;
+    ensure!(
+        matches!(answer, Answer::Profile) && !stamp.is_empty(),
+        "invalid journal model profile"
+    );
+    Ok(stamp)
+}
+
 fn passages(dir: &Path, texts: Vec<String>, until: Instant) -> Result<(String, Vec<Vec<u8>>)> {
     let n = texts.len();
     let Response { stamp, answer } = request(dir, Request::Passages(texts), until)?;
-    let Answer::Passages(v) = answer else { anyhow::bail!("expected passage vectors") };
+    let Answer::Passages(v) = answer else {
+        anyhow::bail!("expected passage vectors")
+    };
     ensure!(n == v.len(), "invalid vector batch");
     if stamp.contains("|granite-r2|") {
         ensure!(v.iter().all(|x| x.len() == 384), "unexpected Granite vector size");
@@ -143,7 +159,9 @@ fn english_passages(emb: &mut Embedder, texts: &[String]) -> Result<Answer> {
 // Preserve the index connection's regular busy timeout. Optional vector writes
 // must not sit behind a rebuild for the full ten seconds allowed to a hook.
 fn bounded<T>(db: &Connection, until: Instant, action: impl FnOnce() -> Result<T>) -> Result<T> {
-    let left = until.checked_duration_since(Instant::now()).ok_or_else(|| anyhow::anyhow!("embedding deadline"))?;
+    let left = until
+        .checked_duration_since(Instant::now())
+        .ok_or_else(|| anyhow::anyhow!("embedding deadline"))?;
     let old: u64 = db.pragma_query_value(None, "busy_timeout", |r| r.get(0))?;
     db.busy_timeout(left.min(Duration::from_millis(100)))?;
     let result = action();
@@ -153,36 +171,44 @@ fn bounded<T>(db: &Connection, until: Instant, action: impl FnOnce() -> Result<T
 
 /// Called by a writer after Git and the text index are durable. Address the exact
 /// event, even when other hooks have committed in the meantime. No lock during IPC.
-pub(super) fn on_insert(db: &Connection, commit: &str, text: &str) -> Result<()> {
-    let Some(dir) = model_dir() else { return Ok(()) };
+pub(super) fn on_insert(db: &Connection, commit: &str, text: &str) {
+    let Some(dir) = model_dir() else { return };
     if text.is_empty() {
-        return Ok(());
+        return;
     }
     let until = Instant::now() + HOOK_BUDGET;
-    let mut before = current(db)?;
-    for part in chunks(text).chunks(BATCH) {
-        let texts: Vec<String> = part.iter().map(|&(a, b)| text[a..b].to_owned()).collect();
-        let (stamp, vectors) = passages(&dir, texts, until)?;
-        bounded(db, until, || {
-            let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-            activate(&tx, before.as_deref(), &stamp)?;
-            for (&(start, _), v) in part.iter().zip(vectors) {
-                tx.execute(
-                    "INSERT OR IGNORE INTO vectors(chunk, vec)
+    let Ok(mut before) = current(db) else {
+        super::backfill::schedule(db, &dir, "");
+        return;
+    };
+    let mut attempt = || -> Result<()> {
+        for part in chunks(text).chunks(BATCH) {
+            let texts: Vec<String> = part.iter().map(|&(a, b)| text[a..b].to_owned()).collect();
+            let (stamp, vectors) = passages(&dir, texts, until)?;
+            bounded(db, until, || {
+                let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+                activate(&tx, before.as_deref(), &stamp)?;
+                for (&(start, _), v) in part.iter().zip(vectors) {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO vectors(chunk, vec)
                  SELECT c.id, ?3 FROM events e JOIN chunks c ON c.event=e.rowid
                  WHERE e.commit_sha=?1 AND c.start=?2 AND e.cold=0",
-                    params![commit, start as i64, v],
-                )?;
+                        params![commit, start as i64, v],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })?;
+            if before.as_ref().is_some_and(|previous| previous != &stamp) {
+                super::backfill::schedule(db, &dir, &stamp);
             }
-            tx.commit()?;
-            Ok(())
-        })?;
-        if before.as_ref().is_some_and(|previous| previous != &stamp) {
-            super::backfill::schedule(db, &dir, &stamp);
+            before = Some(stamp);
         }
-        before = Some(stamp);
+        Ok(())
+    };
+    if attempt().is_err() {
+        super::backfill::retry(db, &dir, before.as_deref());
     }
-    Ok(())
 }
 
 /// Prepared before opening the checkout. Qualifiers never leave the client.

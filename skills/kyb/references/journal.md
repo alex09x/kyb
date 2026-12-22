@@ -7,8 +7,8 @@ conversations unless explicitly requested. Keep sessions private.
 
 The five local MCP tools read history. They cannot record a turn. Hooks and search
 share a local embedding process over a Unix socket. The hook saves the returned
-vectors in SQLite. If embedding times out, the Git event survives and search can
-repair missing vectors later. A successful hook alone does not prove index readiness.
+vectors in SQLite. If embedding times out, the Git event survives and a background
+worker retries. A successful hook alone does not prove index readiness.
 
 ## Replay a recorded event
 
@@ -18,6 +18,13 @@ checkout and keep the session ID. Replay prompts, `PostToolUse` results and `Sto
 replies in order. Each invocation writes an event. Pass Unix seconds, never milliseconds.
 Live hooks use the system clock. Replay preserves the event time, while search and
 garbage collection still use today's clock. Keep replay separate from live capture.
+
+After the last hook exits, run `kyb journal wait --timeout 60` in that checkout.
+This CLI command updates the local index across branches. It can start the local
+model. Check for a successful exit, `ready: true` and `pending: 0`. Compare
+`events` with the expected count in a fresh repository. For complete vector
+coverage also require `skipped: 0`. The timeout is in seconds. A missing model
+or a failed wait means you cannot assume semantic search is complete.
 
 ## Capture and import
 
@@ -46,6 +53,8 @@ garbage collection still use today's clock. Keep replay separate from live captu
   `after:7d` uses a rolling window. `after:2026-01-01` starts at midnight UTC.
   In `show`, `clipped` means data was shortened. A partial answer is not a complete
   transcript. Check timestamps and branches when two runs disagree.
+  Among matching edits, a patch replacing earlier text in the same file and
+  session can rank first. Quote an exact phrase to look for the earlier wording.
 - A new checkout can be empty while history imports. During a model switch or
   index rebuild, semantic results can be incomplete. Try literal identifiers too.
   The journal stores events in Git and indexes them in SQLite. `kyb journal rebuild`

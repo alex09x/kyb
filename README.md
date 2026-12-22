@@ -237,6 +237,21 @@ The override sets the event time only. Search still measures age against the
 current clock. Replaying `Stop` skips automatic garbage collection. A subsequent
 `journal gc` drops vectors for events older than 90 days by default.
 
+When a hook runs out of time, KYB keeps the text and retries embedding in the
+background. After the last hook exits, run `kyb journal wait --timeout 60` before
+querying a replay. The command catches up with Git, fills missing vectors across
+the repository and reports a JSON snapshot. It needs a local model and exits
+with an error on timeout. The default timeout is 60 seconds.
+
+Check `ready` and `pending`, and compare `events` with your expected count.
+`eligible_chunks` excludes empty text and cold events. `vectors` counts embedded
+chunks. `skipped` counts chunks the model deliberately left for text search only.
+With Granite, expect both `pending` and `skipped` to be zero.
+
+When two matching edits touch the same file in the same session, branch and
+worktree, search can put the newer patch first if it explicitly replaces text
+from the earlier edit. Quoted searches keep the usual relevance ordering.
+
 ## Journal model
 
 On Apple Silicon the archive bundles [IBM Granite Embedding 97M Multilingual R2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2).
@@ -308,7 +323,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.7 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.8 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
