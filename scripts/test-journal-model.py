@@ -8,6 +8,7 @@
 
 """Run the actual release archive, with a private home and temporary repositories."""
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import hashlib
 import json
 import os
@@ -189,6 +190,19 @@ def check(archive, tmp):
     while sock.exists() and time.monotonic() < end:
         time.sleep(.1)
     assert not sock.exists()
+    # The last moment of a daemon: no socket any more, the lock not yet released. A client
+    # that starts then waits for the lock instead of giving up.
+    with sqlite3.connect(repo / ".git/kyb/index.sqlite") as db:
+        db.execute("DELETE FROM vectors")
+    with sock.with_suffix(".lock").open("w") as leaving, ThreadPoolExecutor(max_workers=1) as pool:
+        fcntl.flock(leaving, fcntl.LOCK_EX)
+        job = pool.submit(run, cli, "journal", "wait", "--timeout", "10")
+        time.sleep(1)
+        fcntl.flock(leaving, fcntl.LOCK_UN)
+        assert json.loads(job.result(timeout=12))["ready"]
+    end = time.monotonic() + 8
+    while sock.exists() and time.monotonic() < end:
+        time.sleep(.1)
     # Both search clients ask for the query vector before creating an index.
     # A failing daemon still leaves literal search available.
     probe = tmp / "empty"
