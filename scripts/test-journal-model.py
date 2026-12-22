@@ -253,6 +253,25 @@ def check(archive, tmp):
         assert json.loads(answer["result"]["content"][0]["text"])[0]["session"] == session
     assert counts(cross) == (4, 4, 4)
     assert "granite" in rows("SELECT value FROM meta WHERE key='embedding'", cross)[0][0]
+
+    # Quantized inference depends on the other texts in the batch. Keep the
+    # original live vectors as the oracle, including the short final batch.
+    sample = tmp / "batch-recovery"
+    sample.mkdir()
+    run("git", "init", "-q", "-b", "main", cwd=sample)
+    run("git", "commit", "--allow-empty", "-qm", "init", cwd=sample)
+    phrases = ["A blue whale in the sea. ", "Сборка пакета завершена. ", "let timeout = 130; ",
+               "Fresh bread and oranges. ", "Уменьшили окно. ", "Migration complete. "]
+    hook(40, cwd=sample, text="".join((s * 110)[:1050] for s in phrases))
+    snapshot = "SELECT chunk,vec FROM vectors ORDER BY chunk"
+    live = rows(snapshot, sample)
+    assert len(live) == 6
+    with sqlite3.connect(sample / ".git/kyb/index.sqlite") as db:
+        db.executemany("DELETE FROM vectors WHERE chunk=?", [(live[i][0],) for i in (1, 4, 5)])
+    assert counts(sample) == (1, 6, 3)
+    assert json.loads(run(cli, "journal", "wait", cwd=sample))["pending"] == 0
+    assert rows(snapshot, sample) == live, "partial repair changed the live batch vectors"
+    print("Granite repaired a middle chunk and a short tail byte for byte")
     print("Granite cross-language CLI/MCP and cache upgrade passed")
     print("Journal hooks, IPC, fallback, restart, CLI and MCP passed")
 

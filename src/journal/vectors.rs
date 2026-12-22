@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod batches;
+
 const BATCH: usize = 4;
 const HOOK_BUDGET: Duration = Duration::from_secs(3);
 const SEARCH_BUDGET: Duration = Duration::from_secs(5);
@@ -270,45 +272,32 @@ pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Q
     if matches!(policy, Repair::Pinned(Some(stamp)) if Some(stamp) != before.as_deref()) {
         return Ok(false);
     }
-    let (filters, mut args) = filter.filters();
-    let pending = {
-        let mut st = db.prepare(&format!(
-            "SELECT c.id,e.text,c.start,c.end FROM journal_pending p
-             CROSS JOIN chunks c ON c.id=p.chunk CROSS JOIN events e ON e.rowid=c.event
-             WHERE e.cold=0 AND e.text!='' {filters} ORDER BY p.chunk DESC LIMIT ?"
-        ))?;
-        args.push(rusqlite::types::Value::Integer((BATCH + 1) as i64));
-        let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
-            let t: String = r.get(1)?;
-            let a = r.get::<_, i64>(2)? as usize;
-            let b = r.get::<_, i64>(3)? as usize;
-            Ok((r.get::<_, i64>(0)?, t.get(a..b).unwrap_or_default().to_owned()))
+    let (groups, more) = batches::pending(db, filter)?;
+    let mut active = before;
+    let mut switched = false;
+    for group in groups {
+        let (got, vectors) = passages(dir, group.texts, until)?;
+        if let Repair::Pinned(expected) = &policy {
+            if expected.or(active.as_deref()).is_some_and(|stamp| stamp != got) {
+                return Ok(false);
+            }
+        }
+        bounded(db, until, || {
+            let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+            activate(&tx, active.as_deref(), &got)?;
+            for (id, v) in group.ids.into_iter().zip(vectors) {
+                let Some(id) = id else { continue };
+                tx.execute(
+                    "INSERT OR IGNORE INTO vectors(chunk, vec) SELECT c.id,?2 FROM chunks c JOIN events e ON e.rowid=c.event
+                     WHERE c.id=?1 AND e.cold=0 AND (SELECT value FROM meta WHERE key='embedding')=?3",
+                    params![id, v, got],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
         })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    if pending.is_empty() {
-        return Ok(false);
+        switched |= active.as_ref().is_some_and(|previous| previous != &got);
+        active = Some(got);
     }
-    let texts: Vec<String> = pending.iter().take(BATCH).map(|x| x.1.clone()).collect();
-    let (got, vectors) = passages(dir, texts, until)?;
-    if let Repair::Pinned(expected) = policy {
-        if expected.or(before.as_deref()).is_some_and(|stamp| stamp != got) {
-            return Ok(false);
-        }
-    }
-    bounded(db, until, || {
-        let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-        activate(&tx, before.as_deref(), &got)?;
-        for ((id, _), v) in pending.iter().zip(vectors) {
-            tx.execute(
-                "INSERT OR IGNORE INTO vectors(chunk, vec) SELECT c.id,?2 FROM chunks c JOIN events e ON e.rowid=c.event
-             WHERE c.id=?1 AND e.cold=0 AND (SELECT value FROM meta WHERE key='embedding')=?3",
-                params![id, v, got],
-            )?;
-        }
-        tx.commit()?;
-        // A switch cleared the entire previous vector set, including chunks that
-        // were outside this batch when we selected the pending rows.
-        Ok(pending.len() > BATCH || before.as_ref().is_some_and(|previous| previous != &got))
-    })
+    Ok(more || switched)
 }
