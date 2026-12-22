@@ -742,7 +742,7 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
     };
     let draft = write_guard::Draft::of(&r);
     if mode == Some(write_guard::Mode::Check) {
-        return write_guard::check(&st, &draft).await;
+        return write_guard::check(&st, &draft, &r).await;
     }
     let creating = mode == Some(write_guard::Mode::Create);
     let updating = mode == Some(write_guard::Mode::Update);

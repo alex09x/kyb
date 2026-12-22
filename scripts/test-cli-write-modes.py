@@ -63,7 +63,16 @@ def strict(server, tmp):
         assert call('DELETE', '/knowledge/lesson-small-steps', agent)[0] == 403
         fact = dict(key='orders-port', title='orders-api listens on 8080', body='Read from its unit file.')
         assert call('POST', '/knowledge', agent, **fact)[1]['reason'] == 'mode'
-        assert call('POST', '/knowledge', agent, mode='create', **fact)[0] == 200
+        status, made = call('POST', '/knowledge', agent, mode='create', tags=['orders-api'], **fact)
+        assert status == 200, made
+        # a base alone is an update here, and one keeps what the command does not name
+        said = subprocess.run(['bash', str(CLI), 'add', '--base', made['sha'], '--key', fact['key'], '--title', fact['title']],
+                              input='Read from its unit file today.', text=True, capture_output=True, timeout=30,
+                              env=dict(env, KYB_URL=f'http://127.0.0.1:{port}', KYB_TOKEN=agent))
+        assert json.loads(said.stdout)['action'] == 'updated', said
+        with urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}/knowledge/orders-port',
+                                                           headers={'authorization': 'Bearer ' + agent}), timeout=10) as reply:
+            assert json.load(reply)['tags'] == ['orders-api']
         print('PASS: only an admin token writes lessons, and a strict server asks what a write is')
     finally:
         process.terminate()

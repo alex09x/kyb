@@ -20,7 +20,7 @@
 //! never merges them. Without a mode a write lands as it always did, and the reply
 //! says what it wiped or doubled. `KYB_WRITE_MODE` makes a mode mandatory.
 
-use crate::{expiry, index, model, AppState, Reply, UpsertReq};
+use crate::{expiry, index, model, trust, AppState, Reply, UpsertReq};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Serialize;
@@ -303,21 +303,29 @@ pub fn guard_create(
 }
 
 /// `mode: "check"`: what a create would answer, without writing.
-pub async fn check(st: &AppState, d: &Draft) -> Reply {
+pub async fn check(st: &AppState, d: &Draft, r: &UpsertReq) -> Reply {
     if let Some(bad) = crate::bad_key(&d.key) {
         return bad;
     }
-    let entry = model::Entry {
+    let mut entry = model::Entry {
         key: d.key.clone(),
         title: d.title.clone(),
         body: d.body.clone(),
         tags: d.tags.clone(),
         refs: d.refs.clone(),
+        enforced_by: r.enforced_by.clone().unwrap_or_default(),
+        event_date: r.event_date.as_deref().map(str::trim).unwrap_or_default().into(),
         ..Default::default()
     };
-    if let Err(e) = entry.validate() {
+    let term = expiry::parse(r.expires.as_deref().unwrap_or_default(), chrono::Utc::now());
+    if let Err(e) = term.and_then(|_| entry.validate()) {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()})));
     }
+    let stored = st.store.get_committed(&d.key).ok().flatten();
+    let told = match trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers) {
+        Ok(told) => told,
+        Err(refused) => return refused,
+    };
     let near = by_meaning(st, d).await;
     let gathered = (|| -> anyhow::Result<_> {
         let head = match st.store.get_committed(&d.key)? {
@@ -334,7 +342,11 @@ pub async fn check(st: &AppState, d: &Draft) -> Reply {
                 (None, false) => "candidates",
                 (None, true) => "clear",
             };
-            (StatusCode::OK, Json(json!({"key": d.key, "verdict": verdict, "head": head, "candidates": close})))
+            let mut answer = json!({"key": d.key, "verdict": verdict, "head": head, "candidates": close});
+            if let Some(told) = told {
+                answer["warnings"] = json!([told]);
+            }
+            (StatusCode::OK, Json(answer))
         }
     }
 }
@@ -345,9 +357,11 @@ pub async fn point_at_candidates(st: &AppState, d: &Draft, answer: &mut Value) {
     match candidates(st, d, &near) {
         Ok(close) if !close.is_empty() => {
             answer["candidates"] = json!(close);
-            answer["warnings"] = json!([
-                "the entries in candidates may state this fact already. If one does, update it and retract this one"
-            ]);
+            let said = "the entries in candidates may state this fact already. If one does, update it and retract this one";
+            match answer["warnings"].as_array_mut() {
+                Some(warnings) => warnings.push(json!(said)),
+                None => answer["warnings"] = json!([said]),
+            }
         }
         Ok(_) => {}
         Err(e) => eprintln!("kyb: entries like {} not looked up: {e:#}", d.key),

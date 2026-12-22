@@ -644,8 +644,8 @@ req = {
 split = lambda s: [x.strip() for x in s.split(",") if x.strip()]
 given = os.environ["GIVEN"].split()
 for name, value in (("tags", tags), ("refs", refs)):
-    # an update keeps what it does not name; any other write says what it means
-    if name in given or os.environ["MODE"] != "update":
+    # an update keeps what it does not name, and a strict server takes a base for one
+    if name in given or not (os.environ["MODE"] == "update" or base):
         req[name] = split(value)
 if os.environ["MODE"]:
     req["mode"] = os.environ["MODE"]
