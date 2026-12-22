@@ -136,6 +136,9 @@ pub struct Candidate {
     pub words: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meaning: Option<f64>,
+    /// Tagged with nothing the draft is tagged with: shown, and never in the way of a create.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub other_scope: bool,
 }
 
 /// The text of a write as the comparison sees it.
@@ -145,6 +148,7 @@ pub struct Draft {
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
+    pub refs: Vec<String>,
     /// Entries the writer has read and found to state something else.
     pub distinct_from: Vec<String>,
 }
@@ -156,12 +160,14 @@ impl Draft {
             title: r.title.clone(),
             body: r.body.clone(),
             tags: r.tags.clone().unwrap_or_default(),
+            refs: r.refs.clone().unwrap_or_default(),
             distinct_from: r.distinct_from.iter().map(|k| k.trim().to_string()).collect(),
         }
     }
 
-    /// Tags carry the scope. Two entries that both have tags and share none belong to
-    /// different projects, and the same sentence can hold in one and not in the other.
+    /// Tags carry the scope. Two entries that both have tags and share none usually belong
+    /// to different projects, and the same sentence can hold in one and not in the other.
+    /// A tag can also be a mere topic, so such an entry is still shown to the writer.
     fn other_scope(&self, tags: &[String]) -> bool {
         !self.tags.is_empty()
             && !tags.is_empty()
@@ -205,7 +211,7 @@ pub fn candidates(st: &AppState, d: &Draft, near: &[(String, f32)]) -> anyhow::R
     let mut hits = if query.is_empty() { vec![] } else { st.index.search(&query.join(" "), &opts)? };
     for (key, _) in near {
         if !hits.iter().any(|h| h.key == *key) {
-            hits.extend(st.index.get_live(key)?);
+            hits.extend(st.index.get_live(key, false)?);
         }
     }
     let weight = |words: &mut dyn Iterator<Item = &String>| words.map(|w| st.index.rarity(w)).sum::<f64>();
@@ -217,7 +223,6 @@ pub fn candidates(st: &AppState, d: &Draft, near: &[(String, f32)]) -> anyhow::R
         if h.kind != model::KIND_KNOWLEDGE
             || h.key == d.key
             || d.distinct_from.contains(&h.key)
-            || d.other_scope(&h.tags)
             || !seen.insert(h.key.clone())
         {
             continue;
@@ -227,10 +232,12 @@ pub fn candidates(st: &AppState, d: &Draft, near: &[(String, f32)]) -> anyhow::R
         let words = if least > 0.0 { weight(&mut terms.intersection(&theirs)) / least } else { 0.0 };
         let meaning = near.iter().find(|(k, _)| *k == h.key).map(|(_, s)| *s as f64);
         let same = squeezed(&format!("{} {}", h.title, h.body)) == same_text;
-        if !same && words < SAME_WORDS && meaning.is_none() {
+        let other_scope = d.other_scope(&h.tags);
+        if !same && words < SAME_WORDS && (meaning.is_none() || other_scope) {
             continue;
         }
         found.push(Candidate {
+            other_scope,
             relation: if same { "same_text" } else { "close" },
             excerpt: h.body.chars().take(EXCERPT_CHARS).collect(),
             words: (words * 100.0).round() / 100.0,
@@ -243,7 +250,7 @@ pub fn candidates(st: &AppState, d: &Draft, near: &[(String, f32)]) -> anyhow::R
     }
     found.sort_by(|a, b| {
         let rank = |c: &Candidate| ((c.relation == "same_text") as u8 as f64) * 10.0 + c.words + c.meaning.unwrap_or(0.0);
-        rank(b).total_cmp(&rank(a)).then(a.key.cmp(&b.key))
+        a.other_scope.cmp(&b.other_scope).then(rank(b).total_cmp(&rank(a))).then(a.key.cmp(&b.key))
     });
     found.truncate(SHOWN);
     Ok(found)
@@ -251,12 +258,17 @@ pub fn candidates(st: &AppState, d: &Draft, near: &[(String, f32)]) -> anyhow::R
 
 /// Refuses a create whose key is taken or whose fact may be in the base. Runs under
 /// the writer lock, so of two agents filing one fact at once the second sees the first.
-pub fn guard_create(st: &AppState, d: &Draft, entry: &model::Entry, near: &[(String, f32)]) -> Result<(), Reply> {
+/// Returns the entries that say it under other tags, for the writer to look at.
+pub fn guard_create(
+    st: &AppState,
+    d: &Draft,
+    entry: &model::Entry,
+    near: &[(String, f32)],
+) -> Result<Vec<Candidate>, Reply> {
     if let Some(held) = st.store.get_committed(&d.key).map_err(crate::err500)? {
-        // a client that never saw the reply repeats its own create
-        let said = |e: &model::Entry| (squeezed(&e.title), squeezed(&e.body), e.tags.clone(), e.refs.clone());
-        if said(&held) == said(entry) {
-            return Ok(());
+        // a client that never saw the reply repeats its own create, and nothing is written
+        if held.same_content(entry) {
+            return Ok(vec![]);
         }
         let head = st.history_cached(&d.key).map_err(crate::err500)?.first().map(|v| v.sha.clone());
         return Err(refuse(
@@ -270,8 +282,8 @@ pub fn guard_create(st: &AppState, d: &Draft, entry: &model::Entry, near: &[(Str
         ));
     }
     let found = candidates(st, d, near).map_err(crate::err500)?;
-    if found.is_empty() {
-        return Ok(());
+    if found.iter().all(|c| c.other_scope) {
+        return Ok(found);
     }
     Err(refuse(
         StatusCode::CONFLICT,
@@ -288,6 +300,17 @@ pub async fn check(st: &AppState, d: &Draft) -> Reply {
     if let Some(bad) = crate::bad_key(&d.key) {
         return bad;
     }
+    let entry = model::Entry {
+        key: d.key.clone(),
+        title: d.title.clone(),
+        body: d.body.clone(),
+        tags: d.tags.clone(),
+        refs: d.refs.clone(),
+        ..Default::default()
+    };
+    if let Err(e) = entry.validate() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()})));
+    }
     let near = by_meaning(st, d).await;
     let gathered = (|| -> anyhow::Result<_> {
         let head = match st.store.get_committed(&d.key)? {
@@ -299,7 +322,7 @@ pub async fn check(st: &AppState, d: &Draft) -> Reply {
     match gathered {
         Err(e) => crate::err500(e),
         Ok((head, close)) => {
-            let verdict = match (&head, close.is_empty()) {
+            let verdict = match (&head, close.iter().all(|c| c.other_scope)) {
                 (Some(_), _) => "exists",
                 (None, false) => "candidates",
                 (None, true) => "clear",

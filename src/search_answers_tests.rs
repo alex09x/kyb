@@ -59,3 +59,28 @@ async fn a_shared_common_word_is_not_an_answer() {
     let (_, v) = call(&app, "GET", "/search?q=&weak=false", None).await;
     assert_eq!(v["count"], 2, "{v}");
 }
+
+#[tokio::test]
+async fn leaving_out_the_weak_ones_brings_up_the_answer_below_the_page() {
+    let (app, _data, _idx) = app_with_tmp();
+    // short, and loud with one of the asked words
+    for n in 0..4 {
+        put(&app, &format!("quota-{n}"), "Quota", "Quota quota quota.").await;
+    }
+    let long = "It has other duties too, described at length elsewhere in the runbook of the platform team. ".repeat(12);
+    put(&app, "nightly-export", "Nightly export", &format!("The warehouse bucket quota of the export. {long}")).await;
+    let ask = "q=warehouse+bucket+quota+export&limit=1";
+    let (_, v) = call(&app, "GET", &format!("/search?{ask}&weak=false"), None).await;
+    assert_eq!((&v["count"], &v["hits"][0]["key"]), (&json!(1), &json!("nightly-export")), "{v}");
+    let (_, v) = call(&app, "GET", "/search?q=quota+of+the+glacier+expedition+permits&limit=2&weak=false", None).await;
+    assert_eq!((&v["count"], &v["weak_left_out"]), (&json!(0), &json!(2)), "{v}");
+}
+
+#[tokio::test]
+async fn an_incident_is_found_by_the_knowledge_it_names() {
+    let (app, _data, _idx) = app_with_tmp();
+    let (st, v) = call(&app, "POST", "/incidents", Some(json!({"key": "inc-gateway-down", "title": "Gateway down",
+        "body": "No replies.", "service": "gateway", "severity": "high", "knowledge": ["heron-certificate-renewal"]}))).await;
+    assert!(st.is_success(), "{v}");
+    assert_eq!(keys(&app, "q=heron-certificate-renewal&weak=false").await, ["inc-gateway-down"]);
+}

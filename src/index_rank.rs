@@ -77,6 +77,7 @@ impl SearchIndex {
         let text = [
             &hit.key, &hit.title, &hit.body, &hit.service, &hit.resolution, &hit.detection, &hit.status, &hit.severity,
             &hit.priority, &hit.assignee, &hit.blocked_reason, &hit.tags.join(" "), &hit.hosts.join(" "),
+            &hit.knowledge.join(" "), &hit.deadline.waits_on,
         ]
         .map(String::as_str)
         .join("\n");

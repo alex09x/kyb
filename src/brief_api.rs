@@ -220,7 +220,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
         .into_iter()
         .filter_map(|(key, v, at)| {
             let before = st.store.get_at(key, &format!("{}^", v.sha)).ok().flatten()?;
-            scope.admits(&before.tags, &before.service).then(|| ChangeRow {
+            (before.origin.is_empty() && scope.admits(&before.tags, &before.service)).then(|| ChangeRow {
                 key: key.clone(),
                 title: before.title,
                 at: at.to_rfc3339(),

@@ -103,7 +103,7 @@ pub struct AppState {
     confident: confident_index::Index,
     /// Held by one `mode=create` at a time, from its comparison with the base to its
     /// vectors: the next one then compares itself with that entry too.
-    creating: Mutex<()>,
+    creating: Arc<Mutex<()>>,
     write_rule: write_guard::Rule,
     lesson_writers: trust::LessonWriters,
 }
@@ -324,7 +324,7 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         note_seq: std::sync::atomic::AtomicU64::new(0),
         auth,
         confident: confident_index::Index::default(),
-        creating: Mutex::new(()),
+        creating: Arc::new(Mutex::new(())),
         write_rule: write_guard::Rule::from_env()?,
         lesson_writers: trust::LessonWriters::from_env()?,
     });
@@ -614,6 +614,16 @@ type Built = Result<(model::Entry, Value), Reply>;
 /// model computation happens outside the lock and can install its vector only
 /// while that ticket still represents the newest committed version.
 async fn locked_write(st: &Arc<AppState>, build: impl FnOnce(&AppState) -> Built) -> Reply {
+    locked_write_in_turn(st, None, build).await
+}
+
+/// [`locked_write`] that gives `turn` back only once the vectors are in, however long the
+/// reply waited for them.
+async fn locked_write_in_turn(
+    st: &Arc<AppState>,
+    turn: Option<tokio::sync::OwnedMutexGuard<()>>,
+    build: impl FnOnce(&AppState) -> Built,
+) -> Reply {
     let mut w = st.writer.lock().await;
     let (entry, extra) = match build(st.as_ref()) {
         Ok(built) => built,
@@ -643,6 +653,7 @@ async fn locked_write(st: &Arc<AppState>, build: impl FnOnce(&AppState) -> Built
         // but not for the hundreds of pieces of a huge one.
         let st = st.clone();
         let vectors = tokio::spawn(async move {
+            let _turn = turn;
             let Some(sem) = st.semantic.as_ref() else { return };
             if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
                 eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
@@ -741,15 +752,15 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
     }
     let creating = mode == Some(write_guard::Mode::Create);
     let updating = mode == Some(write_guard::Mode::Update);
-    // until the reply: the next create has to find this one's vectors
-    let _turn = if creating { Some(st.creating.lock().await) } else { None };
+    // held until this entry has its vectors: the next create has to find them
+    let turn = if creating { Some(st.creating.clone().lock_owned().await) } else { None };
     let near = if creating { write_guard::by_meaning(&st, &draft).await } else { vec![] };
     // a new lesson is checked against the retired ones once the write is done
     let lesson = draft
         .tags
         .iter()
         .any(|t| t.eq_ignore_ascii_case(brief::LESSON_TAG));
-    let mut reply = locked_write(&st, |st| {
+    let mut reply = locked_write_in_turn(&st, turn, |st| {
         // an invalid key is refused by validate; it must not reach the disk first
         let stored = model::is_valid_key(&r.key)
             .then(|| st.store.get_committed(&r.key).ok().flatten())
@@ -783,10 +794,14 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
             check_base(st, &entry.key, base)?;
         }
         told.extend(trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers)?);
-        if creating {
-            write_guard::guard_create(st, &draft, &entry, &near)?;
-        }
         let mut extra = json!({});
+        if creating {
+            let elsewhere = write_guard::guard_create(st, &draft, &entry, &near)?;
+            if !elsewhere.is_empty() {
+                extra["candidates"] = json!(elsewhere);
+                told.push("the entries in candidates say much the same under other tags. If one states this very fact, update it and retract this one".into());
+            }
+        }
         if mode.is_none() {
             told.extend(write_guard::warnings(stored.as_ref(), &entry, base.is_some()));
         }
@@ -1937,6 +1952,11 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         && !q.trim().is_empty()
         && st.semantic.is_some()
         && p.semantic != Some(false);
+    // a page of listings, versions or a snapshot is not a set of answers to a question
+    let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
+    let only_answers = judged && p.weak == Some(false);
+    // without the weak ones an answer just below the page moves up into it
+    let pool = if want_semantic || only_answers { limit.max(24) } else { limit };
     // an empty ?kind= from the CLI is "no filter", not "match nothing"
     let norm = |o: &Option<String>| o.clone().filter(|s| !s.trim().is_empty());
     let opts = index::SearchOpts {
@@ -1945,7 +1965,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         as_of,
         changed_between: window,
         expired: p.expired.unwrap_or(false),
-        limit: if want_semantic { limit.max(24) } else { limit },
+        limit: pool,
         recent,
         kind: norm(&p.kind),
         status: norm(&p.status),
@@ -1960,23 +1980,25 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     };
     let mut semantic_used = false;
     if want_semantic {
-        semantic_used = hybrid(&st, q, &opts, limit, &mut hits).await;
+        semantic_used = hybrid(&st, q, &opts, if only_answers { pool } else { limit }, &mut hits).await;
     }
     // a query that is an entry's key or whole title is a lookup: that entry first.
     // Only for the current state - a past version is found by its words.
     if !recent && !history && as_of.is_none() && window.is_none() {
         exact_first(&st, q, &opts, &mut hits);
     }
-    hits.truncate(limit);
-    // a page of listings, versions or a snapshot is not a set of answers to a question
-    let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
+    if !only_answers {
+        hits.truncate(limit);
+    }
     let related = st.semantic.as_ref().and_then(|s| s.related);
     let answers: Vec<bool> = hits.iter().map(|h| !judged || st.index.answers(q, h, related)).collect();
     let mut weak_left_out = 0;
-    if p.weak == Some(false) {
+    if only_answers {
+        // counted on the page the reader would have seen
+        weak_left_out = answers.iter().take(limit).filter(|strong| !**strong).count();
         let mut keep = answers.iter();
         hits.retain(|_| *keep.next().unwrap_or(&true));
-        weak_left_out = answers.len() - hits.len();
+        hits.truncate(limit);
     }
     let count = hits.len();
     let mut hits = json!(hits);
@@ -2057,7 +2079,7 @@ fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<
             hits.insert(0, h);
         }
         None if model::is_valid_key(q.trim()) => {
-            if let Ok(Some(h)) = st.index.get_live(q.trim()) {
+            if let Ok(Some(h)) = st.index.get_live(q.trim(), opts.expired) {
                 if passes_filters(opts, &h) {
                     hits.insert(0, h);
                 }
@@ -2126,7 +2148,7 @@ async fn hybrid(
             // semantic-only candidate: materialize its live doc (tree version
             // or archived latest), but only if it passes the same filters the
             // lexical side applied
-            None => match st.index.get_live(&key) {
+            None => match st.index.get_live(&key, opts.expired) {
                 Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
                 _ => None,
             },

@@ -314,6 +314,12 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                     }
                     FactItem { hit: h, cue_score, matched_reasons }
                 })
+                // asked about a topic, an entry is not an answer for being new or sharing a common word
+                .filter(|item| {
+                    topic.is_empty()
+                        || context_cues::by_cue(&item.matched_reasons)
+                        || st.index.answers(topic, &item.hit, None)
+                })
                 .collect();
             ws_entries.sort_by(|a, b| {
                 b.cue_score

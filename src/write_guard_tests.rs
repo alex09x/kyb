@@ -167,3 +167,38 @@ fn the_rule_says_who_has_to_name_a_mode() {
     assert_eq!(asked("strict", json!({"base": "1234567"})), Ok(Some(Mode::Update)));
     assert!(Rule::parse("loose").is_err());
 }
+
+#[tokio::test]
+async fn the_same_fact_under_other_tags_is_shown_and_does_not_block() {
+    let (app, _data, _idx) = app_with_tmp();
+    post(&app, timeout_30()).await;
+    let mut twin = timeout_30();
+    twin["key"] = json!("gateway-timeout");
+    twin["tags"] = json!(["networking"]);
+    twin["mode"] = json!("check");
+    let (_, v) = post(&app, twin.clone()).await;
+    assert_eq!((v["verdict"].as_str(), keys(&v)), (Some("clear"), vec!["orders-api-timeout"]), "{v}");
+    twin["mode"] = json!("create");
+    let (st, v) = post(&app, twin).await;
+    assert_eq!((st, keys(&v)), (StatusCode::OK, vec!["orders-api-timeout"]), "{v}");
+    assert_eq!(v["candidates"][0]["other_scope"], true);
+    assert!(v["warnings"].to_string().contains("other tags"), "{v}");
+}
+
+#[tokio::test]
+async fn a_check_refuses_what_a_create_would_refuse() {
+    let (app, _data, _idx) = app_with_tmp();
+    let (st, v) = post(&app, json!({"key": "orders-api-note", "title": " ", "body": "text", "mode": "check"})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+}
+
+#[tokio::test]
+async fn a_create_with_other_content_is_no_retry() {
+    let (app, _data, _idx) = app_with_tmp();
+    let mut fact = timeout_30();
+    fact["mode"] = json!("create");
+    post(&app, fact.clone()).await;
+    fact["event_date"] = json!("2026-03-04");
+    let (st, v) = post(&app, fact).await;
+    assert_eq!((st, v["reason"].as_str()), (StatusCode::CONFLICT, Some("exists")), "{v}");
+}

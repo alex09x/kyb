@@ -229,6 +229,11 @@ fn push_unique(reasons: &mut Vec<String>, r: String) {
     }
 }
 
+/// Whether a cue other than the topic matched: repo, role, area, stack or failure.
+pub fn by_cue(reasons: &[String]) -> bool {
+    reasons.iter().any(|r| r == "failure" || ["repo:", "role:", "area:", "stack:"].iter().any(|cue| r.starts_with(cue)))
+}
+
 /// Score a hit against optional agent cues and return `(score, matched_reasons)`.
 /// `base_reasons` captures structural match reasons (e.g. `workspace:<ws>`, `scope:all`, `topic`).
 pub fn score_hit(

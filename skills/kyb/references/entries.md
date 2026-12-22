@@ -119,7 +119,9 @@ Body on stdin. Re-running with identical content is a safe no-op (`changed:false
 
 **A new fact: `--create`** (MCP: `mode: "create"`). Refused with 409 and nothing written when
 the key is taken (`reason: exists`) or when entries that may state the same fact are there
-already (`reason: candidates`: key, sha, title, excerpt). Read them, then decide:
+already (`reason: candidates`: key, sha, title, excerpt). An entry that shares no tag with yours
+does not stop the write; it comes back in `candidates` with `other_scope: true` and a warning.
+Read them, then decide:
 
 | What you found | Do |
 |---|---|

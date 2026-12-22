@@ -44,7 +44,7 @@ pub fn parse(raw: &str, now: DateTime<Utc>) -> Result<String> {
             'd' => Duration::try_days(count),
             _ => None,
         };
-        term.filter(|d| d.num_days() <= LONGEST_DAYS).map(|d| now + d)
+        term.filter(|d| d.num_days().abs() <= LONGEST_DAYS).and_then(|d| now.checked_add_signed(d))
     };
     let day = || {
         let day = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok().filter(|_| raw.len() == 10)?;
@@ -56,7 +56,9 @@ pub fn parse(raw: &str, now: DateTime<Utc>) -> Result<String> {
     if at <= now {
         bail!("expires: {raw} is already past. To take a fact back, retract the entry or write what replaced it");
     }
-    Ok(at.to_rfc3339_opts(SecondsFormat::Secs, true))
+    // stored to the second, rounded up: a term must not end before the writer said
+    let part = Duration::seconds((at.timestamp_subsec_nanos() > 0) as i64);
+    Ok(at.checked_add_signed(part).unwrap_or(at).to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
 /// Whether a stored term is one: a file edited by hand must not hide an entry by a typo.

@@ -534,3 +534,23 @@ async fn repo_scoping_and_exclude_repos_filter_lessons_and_facts_within_workspac
     assert!(!all_sources.contains(&"proj-alpha-repo-a-ci"), "{all_sources:?}");
     assert!(all_sources.contains(&"lesson-alpha-repo-b-merge"), "{all_sources:?}");
 }
+
+#[tokio::test]
+async fn a_topic_nothing_answers_brings_no_recent_entries_instead() {
+    let (_dir, app) = test_app();
+    for (key, title) in [("orders-port", "The orders API listens on port 8100"), ("orders-owner", "The orders API owner is the checkout team")] {
+        let (st, v) = call(&app, "POST", "/knowledge",
+            Some(json!({"key": key, "title": title, "body": "See the runbook.", "tags": ["orders-api"]}))).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    let facts = |v: &serde_json::Value| -> Vec<String> {
+        v["facts"].as_array().unwrap().iter().map(|f| f["key"].as_str().unwrap().to_string()).collect()
+    };
+    let (_, v) = call(&app, "GET", "/context?workspace=orders-api&topic=how%20is%20the%20sourdough%20bread%20baked", None).await;
+    assert!(facts(&v).is_empty(), "{v}");
+    let (_, v) = call(&app, "GET", "/context?workspace=orders-api&topic=which%20port", None).await;
+    assert_eq!(facts(&v), ["orders-port"], "{v}");
+    // no topic: the newest entries of the workspace, as before
+    let (_, v) = call(&app, "GET", "/context?workspace=orders-api", None).await;
+    assert_eq!(facts(&v).len(), 2, "{v}");
+}

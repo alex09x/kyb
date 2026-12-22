@@ -90,7 +90,7 @@ async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
                     if found.len() >= LESSONS_IN_CHECK {
                         break;
                     }
-                    if let Ok(Some(h)) = st.index.get_live(&key) {
+                    if let Ok(Some(h)) = st.index.get_live(&key, false) {
                         if is_lesson(&h) {
                             found.push(h);
                         }

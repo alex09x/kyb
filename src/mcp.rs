@@ -788,8 +788,10 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                         body["event_date"] = json!(text_arg(args, "event_date"));
                     }
                     for name in ["expires", "origin"] {
-                        if args.get(name).is_some_and(|v| !v.is_null()) {
-                            body[name] = json!(text_arg(args, name).unwrap_or_default());
+                        match args.get(name) {
+                            None | Some(Value::Null) => {}
+                            Some(Value::String(s)) => body[name] = json!(s),
+                            Some(_) => return Err(format!("`{name}` must be a string")),
                         }
                     }
                     body

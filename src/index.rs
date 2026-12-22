@@ -623,8 +623,9 @@ impl SearchIndex {
         Ok((live, hist.len()))
     }
 
-    /// The live doc of one key (tree version, or the archived latest) while it holds.
-    pub fn get_live(&self, key: &str) -> Result<Option<Hit>> {
+    /// The live doc of one key (tree version, or the archived latest). One past its term
+    /// only when `expired` asks for it.
+    pub fn get_live(&self, key: &str, expired: bool) -> Result<Option<Hit>> {
         let searcher = self.reader.searcher();
         let q = TermQuery::new(
             Term::from_field_text(self.fields.doc_id, &head_doc_id(key)),
@@ -633,7 +634,7 @@ impl SearchIndex {
         let top = searcher.search(&q, &TopDocs::with_limit(1))?;
         match top.first() {
             None => Ok(None),
-            Some((score, addr)) => Ok(Some(self.to_hit(&searcher, *addr, *score)?).filter(|h| !h.expired)),
+            Some((score, addr)) => Ok(Some(self.to_hit(&searcher, *addr, *score)?).filter(|h| expired || !h.expired)),
         }
     }
 
@@ -1304,7 +1305,7 @@ mod tests {
         assert_eq!(hits[0].key, "inc-2026-07-20-oom");
         assert!(hits[0].is_head);
         assert_eq!(hits[0].status, "resolved");
-        assert!(index.get_live("inc-2026-07-20-oom").unwrap().is_some());
+        assert!(index.get_live("inc-2026-07-20-oom", false).unwrap().is_some());
 
         // the retracted note is not, while the kept one answers the same query;
         // history still holds both
@@ -1316,7 +1317,7 @@ mod tests {
         let mut past = keys(index.search("retracted statement", &o(true)).unwrap());
         past.sort();
         assert_eq!(past, ["gone-note", "kept-note"]);
-        assert!(index.get_live("gone-note").unwrap().is_none());
+        assert!(index.get_live("gone-note", false).unwrap().is_none());
     }
 
     // the key set a filtered hybrid search picks from: live documents only

@@ -136,10 +136,11 @@ pub fn settle(
     if lesson || stored.is_some_and(|s| is_lesson(&s.tags)) {
         lessons.admit()?;
     }
-    let said = said.map(str::trim);
+    // an empty value vouches for nothing
+    let said = said.map(str::trim).filter(|s| !s.is_empty());
     entry.origin = match said {
         None => stored.map(|s| s.origin.clone()).unwrap_or_default(),
-        Some("" | OWN) => String::new(),
+        Some(OWN) => String::new(),
         Some(UNTRUSTED) => UNTRUSTED.into(),
         Some(other) => {
             let error = format!("origin must be {UNTRUSTED} or {OWN}, got '{other}'");
@@ -175,6 +176,14 @@ pub fn settle(
     }
     if said.is_some() {
         return Ok(None);
+    }
+    if stored.is_some() {
+        let error = format!(
+            "the new text gives orders to the agent that reads it (\"{words}\"), and this entry was written by someone \
+             who vouched for it. If these are your own words, pass origin={OWN}. If not, file them under a key of \
+             their own with origin={UNTRUSTED}"
+        );
+        return Err(refuse(StatusCode::CONFLICT, "untrusted_update", &error));
     }
     entry.origin = UNTRUSTED.into();
     Ok(Some(format!(

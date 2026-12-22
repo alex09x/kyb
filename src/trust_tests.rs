@@ -112,6 +112,16 @@ async fn an_unmarked_order_is_stored_as_untrusted_until_vouched_for() {
     assert_eq!(call(&app, "GET", "/knowledge/ticket", None).await.1["origin"], Value::Null);
     let (st, _) = write(&app, "ticket", "x", json!({"origin": "website"})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // an empty origin vouches for nothing, and a vouched-for entry is not replaced by an order
+    write(&app, "empty", ATTACK, json!({"origin": ""})).await;
+    assert_eq!(call(&app, "GET", "/knowledge/empty", None).await.1["origin"], "untrusted");
+    write(&app, "port", "The port is 8080.", json!({})).await;
+    let (st, v) = write(&app, "port", ATTACK, json!({})).await;
+    assert_eq!((st, &v["reason"]), (StatusCode::CONFLICT, &json!("untrusted_update")));
+    // a retracted one does not bring its title into the brief either
+    call(&app, "DELETE", "/knowledge/empty", None).await;
+    let brief = call(&app, "GET", "/brief", None).await.1.to_string();
+    assert!(!brief.contains("empty note"), "{brief}");
 }
 
 #[test]

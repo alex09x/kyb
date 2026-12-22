@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 #[case("30d", "2026-05-31T12:00:00Z")]
 #[case("2026-05-01", "2026-05-02T00:00:00Z")] // a day holds through its end
 #[case("2026-05-01T14:00:00+01:00", "2026-05-01T13:00:00Z")]
+#[case("2026-05-01T12:00:00.5Z", "2026-05-01T12:00:01Z")] // never earlier than said
 #[case("", "")]
 fn a_term_is_stored_as_one_instant(#[case] raw: &str, #[case] stored: &str) {
     let now: DateTime<Utc> = "2026-05-01T12:00:00Z".parse().unwrap();
@@ -37,6 +38,7 @@ fn a_term_is_stored_as_one_instant(#[case] raw: &str, #[case] stored: &str) {
 #[case("30")]
 #[case("2026-02-30")]
 #[case("99999999999d")]
+#[case("-100000000000000s")]
 fn a_term_that_is_past_or_unreadable_is_refused(#[case] raw: &str) {
     let now: DateTime<Utc> = "2026-05-01T12:00:00Z".parse().unwrap();
     assert!(parse(raw, now).is_err(), "{raw}");
@@ -74,7 +76,8 @@ async fn an_expired_entry_leaves_the_present_and_stays_in_the_past() {
     for uri in current {
         assert!(found(&app, uri).await.contains(&"limit-short".to_string()), "{uri}");
     }
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    // the term is rounded up to a whole second
+    tokio::time::sleep(std::time::Duration::from_millis(3100)).await;
 
     for uri in current {
         let keys = found(&app, uri).await;
@@ -129,7 +132,7 @@ async fn a_rewrite_keeps_a_running_term_and_drops_a_past_one() {
     assert_eq!(term().await, Value::Null);
 
     write(&app, "window", "Writes are frozen.", json!({"expires": "1s"})).await;
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
     let reply = write(&app, "window", "Writes are frozen again.", json!({})).await;
     assert!(reply["warnings"].to_string().contains("expired"), "{reply}");
     assert_eq!(term().await, Value::Null);
