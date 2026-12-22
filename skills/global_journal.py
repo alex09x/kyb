@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from trust_codex import codex_hooks
-from journal_mcp import add_servers, codex_servers, server_configs
+from journal_mcp import add_servers, codex_file, codex_servers, server_configs
 
 HOME = Path.home()
 XDG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
@@ -51,7 +51,9 @@ def profiles():
                     for sub in ("antigravity", "antigravity-cli", "antigravity-ide"))):
                 continue
         elif name == "gemini":
-            if not (directory / "settings.json").exists() and not (directory.is_dir() and shutil.which("gemini")):
+            if not (directory / "settings.json").exists() and not (directory / "installation_id").is_file() and not (
+                directory.is_dir() and shutil.which("gemini")
+            ):
                 continue
         elif name == "opencode" and (HOME / ".opencode").is_dir():
             pass
@@ -184,8 +186,13 @@ def setup(agent, directory, config, servers, exe, url):
         before = read(state)
         owned = json.loads(before or b"{}")
         if agent == "codex":
-            if not codex_servers(entries, owned):
-                return
+            if shutil.which("codex"):
+                codex_servers(entries, owned)
+            else:
+                path = directory / "config.toml"
+                old = read(path)
+                replace(path, old, codex_file(old or b"", entries, owned))
+                print("kyb: Codex CLI unavailable. Rerun setup with Codex for hook trust.")
         else:
             if agent == "claude":
                 servers = directory / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"

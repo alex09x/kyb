@@ -55,7 +55,7 @@ def check(tmp):
     for rel in [".claude", ".codex", ".qwen", ".gemini/config", ".config/muse", ".copilot", ".cursor",
                 ".pi/agent", ".omp/agent", ".config/opencode"]:
         (home / rel).mkdir(parents=True)
-    (home / ".gemini/settings.json").write_text("{}")
+    (home / ".gemini/installation_id").write_text("fixture")
     old = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}
     (home / HOOKS["codex"]).write_text(json.dumps(old))
     other = {"mcpServers": {"kyb": {"httpUrl": "http://example.invalid/mcp"}, "existing": {}}}
@@ -65,6 +65,12 @@ def check(tmp):
         assert result.returncode == 0, result.stderr
         return {f: (home / f).read_bytes() for f in set(HOOKS.values()) | set(SERVERS.values()) | set(EXTENSIONS)}
     first = install()
+    headless = home / ".codex/config.toml"
+    assert '[mcp_servers.kyb-journal]' in headless.read_text()
+    assert '[mcp_servers.kyb]' in headless.read_text()
+    assert 'args = ["journal", "mcp"]' in headless.read_text()
+    original = headless.read_text() + "\n# user setting\n"
+    headless.write_text(original)
     managed = home / ".local/libexec/kyb-agents/kyb-server"
     assert managed.samefile(EXE)
     env.pop("KYB_SERVER")
@@ -73,6 +79,7 @@ def check(tmp):
     moved.parent.mkdir(parents=True)
     shutil.copy2(EXE, moved)
     assert first == install() and managed.samefile(moved)
+    assert headless.read_text() == original
     assert run(env, home, home / ".local/bin/kyb", "journal", "help").returncode == 0
     assert json.loads(first[HOOKS["codex"]])["hooks"]["Stop"][0] == old["hooks"]["Stop"][0]
     assert (home / ".agents/skills/kyb/references/journal.md").is_file()
@@ -88,6 +95,37 @@ def check(tmp):
         assert b'"global-hook"' in first[rel] and b"__KYB_EXECUTABLE__" not in first[rel]
     env["KYB_SERVER"] = "localhost"
     changed = install()
+    assert 'url = "http://localhost:1/mcp"' in headless.read_text()
+    assert "# user setting" in headless.read_text()
+    # With a TOML reader, keep custom servers and fill the other slot.
+    sys.path.insert(0, str(REPO / "skills"))
+    from journal_mcp import codex_file
+    owned = {}
+    shared = {"kyb": {"url": "http://localhost:1/mcp"}}
+    local = {"kyb-journal": {"command": str(managed), "args": ["journal", "mcp"]}}
+    head = codex_file(b"", shared, owned)
+    both = codex_file(head, {**local, **shared}, owned)
+    assert both == codex_file(both, local, owned)
+    assert both == codex_file(both, {**local, **shared}, owned)
+    try:
+        import tomllib
+    except ImportError:
+        tomllib = None
+    if tomllib:
+        for raw in (b'[profiles.work]\nmcp_servers = {}\n',
+                    b'mcp_servers = {} # }\n',
+                    b'notes = """\nmcp_servers = {}\n"""\n'):
+            state = {}
+            config = codex_file(raw, {**local, **shared}, state)
+            assert tomllib.loads(config.decode())["mcp_servers"] == {**local, **shared}
+            custom = config.replace(b'url = "http://localhost:1/mcp"', b"url  =  'http://localhost:1/mcp'")
+            updated = codex_file(custom, {"kyb": {"url": "http://localhost:2/mcp"}}, state)
+            assert tomllib.loads(updated.decode())["mcp_servers"]["kyb"]["url"] == "http://localhost:2/mcp"
+        for raw in (b'mcp_servers = { kyb = { url = "custom" } }\n',
+                    b'[mcp_servers.kyb]\nurl = "custom"\n'):
+            config = codex_file(raw, {**local, **shared}, {})
+            entries = tomllib.loads(config.decode())["mcp_servers"]
+            assert entries["kyb"]["url"] == "custom" and entries["kyb-journal"] == local["kyb-journal"]
     assert json.loads(changed[".claude.json"])["mcpServers"]["kyb"]["url"] == "http://localhost:1/mcp"
     assert json.loads(changed[SERVERS["qwen"]])["mcpServers"]["kyb"] == other["mcpServers"]["kyb"]
     assert rpc(env, home) is None

@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# The full KYB deploy: push -> CI -> server -> skill+CLI to every agent machine.
-# This is what "deploy" means for this project. Idempotent — safe to rerun.
+# KYB (Know Your Business) — server and fleet client deployment
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/kyb
+# SPDX-License-Identifier: MIT
 #
 #   scripts/deploy.sh            # everything
-#   scripts/deploy.sh --skills   # skip server build/deploy, only roll skills+CLI
+#   scripts/deploy.sh --skills   # update full clients without restarting the server
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -122,7 +126,7 @@ REMOTE
       last_note=$SECONDS
       # a crash loop under restart:unless-stopped shows as "restarting" or as a growing restart count, not as "exited"
       st=$(ssh -o ConnectTimeout=10 -o BatchMode=yes "$SERVER" "docker inspect --format '{{.Id}} {{.State.Status}} {{.RestartCount}}' kyb 2>/dev/null" || echo "? unknown ?")
-      set -- $st; cur_id=$1; state=$2; restarts=$3
+      read -r cur_id state restarts <<< "$st"
       echo "  ${SECONDS}s: container $state restarts=$restarts"
       if [ "$cur_id" != "$new_id" ] || [ "$state" = restarting ] || [ "$state" = exited ] || [ "$state" = dead ] || { [ "$restarts" != "?" ] && [ "$restarts" -gt "$base_restarts" ]; }; then
         echo "deploy: the container is not coming up (state=$state, restarts $base_restarts -> $restarts); last log lines:" >&2
@@ -144,7 +148,7 @@ if h.get("version") != want: sys.exit("deploy: healthz version is %r, Cargo.toml
   # the running container's image must be the pinned digest's image: compare image ids, not
   # the first of possibly several RepoDigests one image can carry
   ids=$(ssh -o ConnectTimeout=10 -o BatchMode=yes "$SERVER" "docker inspect --format '{{.Image}}' kyb; docker image inspect --format '{{.Id}}' '$image@$digest'")
-  set -- $ids; running_id=$1; wanted_id=$2
+  read -r running_id wanted_id <<< "${ids//$'\n'/ }"
   [ -n "$running_id" ] && [ "$running_id" = "$wanted_id" ] || { echo "deploy: running image id $running_id is not the pinned digest's id $wanted_id" >&2; exit 1; }
   echo "running: $image@$digest (image ${running_id:7:12})"
   # the page people open must be this release's, not a file left on the volume
@@ -158,33 +162,7 @@ fi
 # the CLI's server address comes from the fleet config, never from the repo
 KYB_SERVER="${SERVER#*@}"
 
-step "skills + CLI: this machine"
-KYB_SERVER="$KYB_SERVER" bash "$REPO/skills/install.sh"
-
-# a sleeping laptop must not abort the whole rollout — skip dead hosts
-for h in "${FLEET[@]}"; do
-  step "skills + CLI: $h"
-  if ! scp -q -r -o ConnectTimeout=8 -o BatchMode=yes "$REPO/skills" "$h:/tmp/kyb-skills-rollout" 2>/dev/null; then
-    echo "  skipped: $h is unreachable"
-    continue
-  fi
-  # single quotes: several hosts run fish as the login shell
-  ssh -o ConnectTimeout=8 -o BatchMode=yes "$h" \
-    "bash -lc 'KYB_SERVER=$KYB_SERVER bash /tmp/kyb-skills-rollout/install.sh; rm -rf /tmp/kyb-skills-rollout'" \
-    | grep -E '✓|ready|warning' || true
-done
-
-step "verify: kyb answers from every machine"
-ok=0; fail=0; skipped=0
-for h in "${FLEET[@]}"; do
-  if ! ssh -o ConnectTimeout=8 -o BatchMode=yes "$h" true 2>/dev/null; then
-    echo "  $h  SKIP (unreachable)"; skipped=$((skipped+1))
-  elif ssh -o ConnectTimeout=8 -o BatchMode=yes "$h" 'bash -lc "kyb health 2>/dev/null"' | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then
-    echo "  $h  ok"; ok=$((ok+1))
-  else
-    echo "  $h  FAIL"; fail=$((fail+1))
-  fi
-done
-echo
-echo "deploy done: $ok ok, $fail failed, $skipped unreachable"
-[ "$fail" -eq 0 ]
+step "journal, model, hooks, MCP, skills and CLI"
+export KYB_SERVER KYB_LINUX_NODE KYB_LINUX_ORT
+cd "$REPO"
+python3 -B scripts/deploy-clients.py "${FLEET[@]}"
