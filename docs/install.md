@@ -27,6 +27,22 @@ On Linux with a Rust toolchain and Mitts, install the host binary with
 search. For multilingual search, follow the [model setup instructions](https://github.com/alex09x/kyb#journal-model).
 A server inside Docker cannot serve as the host executable for repository hooks.
 
+### Fleet updates
+
+For a published release, `bash scripts/deploy.sh --skills` updates client machines
+without restarting the shared service. It installs the CLI, local journal, Granite,
+skills and agent integration. It verifies a new event and local MCP search in a
+temporary repository on each host. The command reports unreachable hosts separately
+and exits nonzero if any machine missed the update.
+
+Run from the release checkout with GitHub CLI access. Define `SERVER` and the
+`FLEET` array in the ignored `scripts/fleet.local.sh`. Apple Silicon uses the
+published archive. For Linux x86-64, set `KYB_LINUX_NODE` to a compatible
+prod-code build node and `KYB_LINUX_ORT` to the ONNX Runtime directory on that
+node. The client ships with its runtime libraries. Check the build node's glibc
+against the oldest target. Run setup again after installing Codex if its CLI
+was unavailable during deployment, so Codex can verify hook trust.
+
 The agent installer configures new-event capture in Git checkouts across this user
 account. It also installs the skill and registers local MCP. With Homebrew, run
 `bash "$(brew --prefix kyb)/share/kyb/skills/install.sh"`. From source, run

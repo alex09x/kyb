@@ -51,7 +51,9 @@ def profiles():
                     for sub in ("antigravity", "antigravity-cli", "antigravity-ide"))):
                 continue
         elif name == "gemini":
-            if not (directory / "settings.json").exists() and not (directory.is_dir() and shutil.which("gemini")):
+            if not (directory / "settings.json").exists() and not (directory / "installation_id").is_file() and not (
+                directory.is_dir() and shutil.which("gemini")
+            ):
                 continue
         elif name == "opencode" and (HOME / ".opencode").is_dir():
             pass
@@ -184,8 +186,20 @@ def setup(agent, directory, config, servers, exe, url):
         before = read(state)
         owned = json.loads(before or b"{}")
         if agent == "codex":
-            if not codex_servers(entries, owned):
+            if not shutil.which("codex"):
+                # A headless profile can precede the CLI. Create only a new
+                # config and never rewrite a user's TOML without Codex.
+                path = directory / "config.toml"
+                if read(path) is None:
+                    lines = []
+                    for key, entry in entries.items():
+                        lines.append(f"[mcp_servers.{key}]")
+                        lines.extend(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in entry.items())
+                    with path.open("x", encoding="utf-8") as stream:
+                        stream.write("\n".join(lines) + "\n")
+                print("kyb: Codex CLI unavailable. Existing TOML is preserved. Rerun setup with Codex for hook trust.")
                 return
+            codex_servers(entries, owned)
         else:
             if agent == "claude":
                 servers = directory / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"

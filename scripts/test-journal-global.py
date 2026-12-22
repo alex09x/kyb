@@ -55,7 +55,7 @@ def check(tmp):
     for rel in [".claude", ".codex", ".qwen", ".gemini/config", ".config/muse", ".copilot", ".cursor",
                 ".pi/agent", ".omp/agent", ".config/opencode"]:
         (home / rel).mkdir(parents=True)
-    (home / ".gemini/settings.json").write_text("{}")
+    (home / ".gemini/installation_id").write_text("fixture")
     old = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}
     (home / HOOKS["codex"]).write_text(json.dumps(old))
     other = {"mcpServers": {"kyb": {"httpUrl": "http://example.invalid/mcp"}, "existing": {}}}
@@ -65,6 +65,12 @@ def check(tmp):
         assert result.returncode == 0, result.stderr
         return {f: (home / f).read_bytes() for f in set(HOOKS.values()) | set(SERVERS.values()) | set(EXTENSIONS)}
     first = install()
+    headless = home / ".codex/config.toml"
+    assert '[mcp_servers.kyb-journal]' in headless.read_text()
+    assert '[mcp_servers.kyb]' in headless.read_text()
+    assert 'args = ["journal", "mcp"]' in headless.read_text()
+    original = headless.read_text() + "\n# user setting\n"
+    headless.write_text(original)
     managed = home / ".local/libexec/kyb-agents/kyb-server"
     assert managed.samefile(EXE)
     env.pop("KYB_SERVER")
@@ -73,6 +79,7 @@ def check(tmp):
     moved.parent.mkdir(parents=True)
     shutil.copy2(EXE, moved)
     assert first == install() and managed.samefile(moved)
+    assert headless.read_text() == original
     assert run(env, home, home / ".local/bin/kyb", "journal", "help").returncode == 0
     assert json.loads(first[HOOKS["codex"]])["hooks"]["Stop"][0] == old["hooks"]["Stop"][0]
     assert (home / ".agents/skills/kyb/references/journal.md").is_file()
