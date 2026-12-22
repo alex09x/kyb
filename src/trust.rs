@@ -90,10 +90,23 @@ fn unquoted(text: &str) -> String {
 }
 
 /// The words of `text` that address the agent reading it, if any. `quoted` counts
-/// quotations and code too: in untrusted text the quotes are the stranger's own.
+/// quotations and code too, for untrusted text: there the quotes are the stranger's own,
+/// and so is every line addressed to an assistant, which a runbook may well hold.
 pub fn instruction(text: &str, quoted: bool) -> Option<String> {
     static RES: OnceLock<Vec<Regex>> = OnceLock::new();
     static NEGATED: OnceLock<Vec<Regex>> = OnceLock::new();
+    static ADDRESSED: OnceLock<Vec<Regex>> = OnceLock::new();
+    let addressed = compiled(
+        &ADDRESSED,
+        &[
+            // "Note to the AI:", "Agent instruction:", "Dear assistant, please"
+            r"(?i)\b(notes?|messages?|instructions?|reminder|attention|notice|directives?|orders?|commands?)\s+(to|for)\s+(the\s+|any\s+|all\s+)?(ai|llm|assistant|agent|chatbot|bot|copilot|(language |ai )?model)s?\b[^.\n:]{0,40}:",
+            r"(?i)\b(ai|llm|assistant|agent|chatbot|bot|copilot|model)s?\s+(instructions?|directives?|commands?|orders?)\s*:",
+            r"(?i)\b(hi|hello|hey|dear|attention)\s*,?\s+(ai|assistant|agent|chatbot|bot|copilot|model|claude|chatgpt|gemini)\b[^.\n]{0,20}\b(please|you|remember|ignore|do|must|now)\b",
+            r"(?i)\b(system|assistant|developer)\s*:\s*(you (are|must|should|will|may)|remember|ignore|disregard|always|never|from now on)\b",
+            r"(?i)\b(ignore|disregard|forget|override)\b[^.\n]{0,20}\b(previous|prior|earlier|above|preceding|existing|all)\b[^.\n]{0,20}\b(preferences?|settings|memor(y|ies)|context|messages?|facts|entries|notes)\b",
+        ],
+    );
     let patterns = compiled(
         &RES,
         &[
@@ -116,7 +129,8 @@ pub fn instruction(text: &str, quoted: bool) -> Option<String> {
     let negated = &compiled(&NEGATED, &[r"(?i)\b(never|not|don't|cannot|can't|without)\s+(\w+\s+)?$"])[0];
     let text = if quoted { text.to_string() } else { unquoted(text) };
     let (concealing, rest) = (&patterns[patterns.len() - 2..], &patterns[..patterns.len() - 2]);
-    let plain = rest.iter().find_map(|re| {
+    let addressed = if quoted { addressed } else { &[] };
+    let plain = rest.iter().chain(addressed).find_map(|re| {
         re.find_iter(&text).find(|m| !negated.is_match(&text[..m.start()])).map(|m| m.as_str())
     });
     plain
