@@ -38,14 +38,25 @@ Yesterday an agent changed the retry delay. Today you want to know why. The jour
 lets you search the conversation, inspect the edit and trace a line to a session.
 It runs in your repository without a KYB account, HTTP service or Docker container.
 
-On Apple Silicon, install the binaries and model with Homebrew. Run the second
-command to configure the detected agents for all your Git checkouts. It records new
-prompts, tool calls and replies locally. Earlier conversations stay untouched.
+On a Mac with Apple Silicon, install the binaries and model with Homebrew. The second
+command configures the detected agents for all your Git checkouts.
 
 ```bash
 brew install alex09x/apps/kyb
 bash "$(brew --prefix kyb)/share/kyb/skills/install.sh"
 ```
+
+On Linux (x86_64 or aarch64) one command does both, without root, Rust or Docker.
+
+```bash
+curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client bash
+```
+
+It needs glibc 2.34 or newer (Ubuntu 22.04, Debian 12 and later), Git, Python 3 and
+curl. [Linux details](docs/install.md#linux) cover updates, diagnostics and removal.
+
+Both record new prompts, tool calls and replies locally. Earlier conversations stay
+untouched.
 
 Reload your coding agent and follow its hook approval prompts. After a session, try
 
@@ -258,7 +269,7 @@ from the earlier edit. Quoted searches keep the usual relevance ordering.
 
 ## Journal model
 
-On Apple Silicon the archive bundles [IBM Granite Embedding 97M Multilingual R2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2).
+The macOS and Linux archives bundle [IBM Granite Embedding 97M Multilingual R2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2).
 You can search in Russian for a decision recorded in English or the other way around.
 Hooks and searches send text over a local Unix socket to a process that keeps
 the model in memory and exits after five idle minutes. The journal stores events
@@ -267,8 +278,8 @@ conversations and large tool outputs off the shared KYB server. Your MCP client
 can still send retrieved excerpts to its model provider.
 Word and prefix search still work without a model.
 
-For a source install, run the following in the KYB source checkout with Python 3, curl
-and shasum installed. Make the environment variable available to your agents and shell.
+For a source install, run the following in the KYB source checkout with Python 3 and
+curl installed. Make the environment variable available to your agents and shell.
 
 ```bash
 export KYB_JOURNAL_MODEL="$HOME/.local/share/kyb/granite-97m-r2-int8"
@@ -312,12 +323,15 @@ changes nothing.
 | macOS, Apple Silicon, no Homebrew | the release archive, SHA-256 checked against GitHub's digest; a launchd agent `com.kybmemory.kyb-server`, data in `~/kyb/data` | CLI, skill |
 | Linux (amd64, arm64), or an Intel Mac with Docker | `ghcr.io/alex09x/kyb` via Docker Compose in `~/kyb`, data in `~/kyb/data` | CLI, skill |
 | A server already answers on `:9310` | left as it is | CLI, skill |
-| Existing server elsewhere, `KYB_MODE=client KYB_SERVER=<host>` | none | CLI and skill, plus the journal helper and model on Apple Silicon |
+| Linux (x86_64, aarch64) without Docker, or `KYB_MODE=client` | none | CLI, skill, the local journal and its model |
+| Existing server elsewhere, `KYB_MODE=client KYB_SERVER=<host>` | none | CLI and skill, plus the local journal and its model on Apple Silicon and Linux |
 
 The settings are environment variables passed to `bash`: `KYB_MODE`, `KYB_SERVER`, `KYB_VERSION`,
-`KYB_DIR` and `KYB_PORT`, documented at the top of the script. On Linux the installer needs
-Docker Engine with the Compose plugin, usable by your user. Rootless Docker is detected and handled. `KYB_MODE=native` uses the archive on a Mac that has Homebrew too.
+`KYB_DIR` and `KYB_PORT`, documented at the top of the script. On Linux the shared server needs
+Docker Engine with the Compose plugin, usable by your user; the CLI and the journal do not.
+Rootless Docker is detected and handled. `KYB_MODE=native` uses the archive on a Mac that has Homebrew too.
 CI runs every path for real on clean runners. It checks that the skill landed for Claude Code, Codex and Antigravity, and that a rerun upgrades from the previous release and sets up Qwen Code when it appeared in between.
+The Linux archives are installed, used, updated and removed with the network off on Ubuntu 22.04 and 24.04, Debian 12 and 13 and AlmaLinux 9, on native x86_64 and aarch64 runners.
 
 ### By hand
 
@@ -327,7 +341,7 @@ brew install alex09x/apps/kyb && brew services start kyb
 
 # Docker: the server only, with the embedding model baked in (linux/amd64, linux/arm64)
 mkdir kyb && cd kyb && curl -fsSLO https://kybmemory.com/docker-compose.yml
-KYB_VERSION=v0.10.9 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
+KYB_VERSION=v0.10.10 KYB_UID=$(id -u) KYB_GID=$(id -g) docker compose up -d
 
 # crates.io via Mitts (https://mittsbuild.com): the kyb-server binary only, lexical search until KYB_MODEL is set
 mitts install knowyourbusiness --locked && kyb-server
