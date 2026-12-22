@@ -142,7 +142,8 @@ fn live_knowledge(st: &AppState) -> anyhow::Result<Vec<index::Hit>> {
         kind: Some(model::KIND_KNOWLEDGE.into()),
         ..Default::default()
     };
-    Ok(st.index.search("", &opts)?.into_iter().filter(|h| h.is_head).collect())
+    // a stranger's words are no context for work: they are read on purpose, marked, in a search
+    Ok(st.index.search("", &opts)?.into_iter().filter(|h| h.is_head && h.origin.is_empty()).collect())
 }
 
 fn sort_lessons(items: &mut [LessonItem]) {
@@ -267,6 +268,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                 hits.retain(|h| st.index.answers(&search_query, h, related));
                 for h in hits {
                     if h.is_head
+                        && h.origin.is_empty()
                         && !is_lesson(&h.tags)
                         && !context_cues::is_retired_or_superseded(&h)
                         && context_cues::admits_repo(&h.tags, &cues)

@@ -13,10 +13,61 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parent.parent / 'skills/kyb/bin/kyb'
+
+
+def strict(server, tmp):
+    """KYB_LESSON_WRITERS=admin: a write token proposes lessons and cannot write, change or retract one."""
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith('KYB_')}
+    env.update(HOME=tmp, KYB_DATA=tmp + '/data', KYB_INDEX=tmp + '/index', KYB_AUDIT=tmp + '/audit.jsonl',
+               KYB_AUTH='required', KYB_AUTH_FILE=tmp + '/auth.json', KYB_ADDR=f'127.0.0.1:{port}', KYB_MODEL=tmp + '/none',
+               KYB_LESSON_WRITERS='admin', KYB_WRITE_MODE='strict')
+
+    def token(role):
+        said = subprocess.run([server, 'auth', 'add', '--id', role, '--name', role, '--role', role], env=env, cwd=tmp, text=True,
+                              capture_output=True, check=True)
+        return next(w for w in (said.stdout + said.stderr).split() if w.startswith('kyb_'))
+
+    def call(method, path, who, **body):
+        request = urllib.request.Request(f'http://127.0.0.1:{port}{path}', json.dumps(body).encode(), method=method,
+                                         headers={'content-type': 'application/json', 'authorization': 'Bearer ' + who})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as reply:
+                return reply.status, json.load(reply)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    admin, agent = token('admin'), token('write')
+    process = subprocess.Popen([server], cwd=tmp, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2).read()
+                break
+            except OSError:
+                time.sleep(.1)
+        rule = dict(mode='create', key='lesson-small-steps', title='Ship in small steps', body='Small steps.', tags=['lesson', 'all'])
+        assert call('POST', '/knowledge', agent, **rule)[1]['reason'] == 'lesson_writers'
+        status, made = call('POST', '/knowledge', admin, **rule)
+        assert status == 200, made
+        # dropping the tag would take the lesson away just as well
+        gone = dict(rule, mode='update', base=made['sha'], tags=['orders-api'])
+        assert call('POST', '/knowledge', agent, **gone)[0] == 403
+        assert call('DELETE', '/knowledge/lesson-small-steps', agent)[0] == 403
+        fact = dict(key='orders-port', title='orders-api listens on 8080', body='Read from its unit file.')
+        assert call('POST', '/knowledge', agent, **fact)[1]['reason'] == 'mode'
+        assert call('POST', '/knowledge', agent, mode='create', **fact)[0] == 200
+        print('PASS: only an admin token writes lessons, and a strict server asks what a write is')
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
 
 
 def main(server, tmp):
@@ -56,6 +107,11 @@ def main(server, tmp):
         assert now['tags'] == ['orders-api'] and now['refs'] == ['gateway.toml'], now
         kyb('add', '--update', '--base', first['sha'], *fact, body='A late write.', ok=False)
         kyb('add', '--create', *twin, '--distinct-from', 'orders-api-timeout', body='Another gateway altogether.')
+        kyb('add', '--create', '--key', 'sale-limit', '--title', 'The sale lifts the request limit to 900', '--expires', '30d',
+            '--origin', 'untrusted', body='Said in a vendor ticket.')
+        held = json.loads(kyb('get', 'sale-limit'))
+        assert held['origin'] == 'untrusted' and held['expires'] and not held['expired'], held
+        assert 'past' in kyb('add', '--key', 'old', '--title', 'Old', '--expires', '2001-01-01', body='x', ok=False)
         print('PASS: create refuses a held fact, check writes nothing, update needs its base and keeps tags and refs')
     finally:
         process.terminate()
@@ -64,3 +120,5 @@ def main(server, tmp):
 
 with tempfile.TemporaryDirectory(prefix='kyb-write-modes-') as directory:
     main(str(Path(sys.argv[1]).resolve()), directory)
+with tempfile.TemporaryDirectory(prefix='kyb-lesson-writers-') as directory:
+    strict(str(Path(sys.argv[1]).resolve()), directory)

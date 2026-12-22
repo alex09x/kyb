@@ -28,6 +28,7 @@ mod deadline_api;
 mod embed;
 #[cfg(test)]
 mod event_date_tests;
+mod expiry;
 mod export;
 mod index;
 mod journal;
@@ -47,6 +48,7 @@ mod semantic_pick;
 mod store;
 #[cfg(test)]
 mod tag_regressions;
+mod trust;
 mod verify;
 mod web;
 mod write_guard;
@@ -103,6 +105,7 @@ pub struct AppState {
     /// vectors: the next one then compares itself with that entry too.
     creating: Mutex<()>,
     write_rule: write_guard::Rule,
+    lesson_writers: trust::LessonWriters,
 }
 
 /// The link index with what it takes to rebuild it without re-reading history.
@@ -323,6 +326,7 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         confident: confident_index::Index::default(),
         creating: Mutex::new(()),
         write_rule: write_guard::Rule::from_env()?,
+        lesson_writers: trust::LessonWriters::from_env()?,
     });
     load_confident(&st, &cfg.data_dir);
     // The one full walk over history happens here, not under the first click.
@@ -528,6 +532,13 @@ struct UpsertReq {
     /// so rewording an entry does not lose it. An empty string clears it.
     #[serde(default)]
     event_date: Option<String>,
+    /// Until when it holds, see expiry.rs. Left out, a term that still runs stays. An
+    /// empty string clears it.
+    #[serde(default)]
+    expires: Option<String>,
+    /// Whose words these are, see trust.rs. Left out, the stored origin stays.
+    #[serde(default)]
+    origin: Option<String>,
 }
 
 /// Refuses a write whose `base` is no longer the newest version of `key`:
@@ -745,13 +756,24 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
             .flatten();
         let kept = stored.clone().unwrap_or_default();
         let left_out = |old: &Vec<String>| if updating { old.clone() } else { vec![] };
-        let entry = model::Entry {
+        let mut told = vec![];
+        let expires = match &r.expires {
+            Some(term) => expiry::parse(term, chrono::Utc::now())
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))))?,
+            None if expiry::past(&kept.expires) => {
+                told.push(format!("the stored version expired at {}; this one has no term", kept.expires));
+                String::new()
+            }
+            None => kept.expires,
+        };
+        let mut entry = model::Entry {
             key: r.key,
             title: r.title,
             tags: r.tags.unwrap_or_else(|| left_out(&kept.tags)),
             refs: r.refs.unwrap_or_else(|| left_out(&kept.refs)),
             enforced_by: r.enforced_by.unwrap_or(kept.enforced_by),
             event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept.event_date),
+            expires,
             body: r.body,
             ..Default::default()
         };
@@ -760,15 +782,16 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         if let Some(base) = base {
             check_base(st, &entry.key, base)?;
         }
+        told.extend(trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers)?);
         if creating {
             write_guard::guard_create(st, &draft, &entry, &near)?;
         }
         let mut extra = json!({});
         if mode.is_none() {
-            let warnings = write_guard::warnings(stored.as_ref(), &entry, base.is_some());
-            if !warnings.is_empty() {
-                extra["warnings"] = json!(warnings);
-            }
+            told.extend(write_guard::warnings(stored.as_ref(), &entry, base.is_some()));
+        }
+        if !told.is_empty() {
+            extra["warnings"] = json!(told);
         }
         if let Some(sha) = stored.and_then(|_| write_guard::restores(st, &entry)) {
             extra["restores"] = json!(sha);
@@ -1513,6 +1536,13 @@ fn entry_json(e: &model::Entry, archived: bool) -> Value {
     if !e.event_date.is_empty() {
         obj.insert("event_date".into(), json!(e.event_date));
     }
+    if !e.expires.is_empty() {
+        obj.insert("expires".into(), json!(e.expires));
+        obj.insert("expired".into(), json!(expiry::past(&e.expires)));
+    }
+    if !e.origin.is_empty() {
+        obj.insert("origin".into(), json!(e.origin));
+    }
     if e.is_task() {
         obj.insert("priority".into(), json!(e.priority));
         obj.insert("blocked_reason".into(), json!(e.blocked_reason));
@@ -1820,6 +1850,8 @@ struct SearchQ {
     assignee: Option<String>,
     /// weak=false leaves out the hits that only came closest; else they are marked
     weak: Option<bool>,
+    /// expired=true also returns the entries whose term is past, marked
+    expired: Option<bool>,
     parent_task: Option<String>,
     /// deadlines=false leaves the deadline block off; read by deadline_api::attach
     #[allow(dead_code)]
@@ -1912,6 +1944,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         history,
         as_of,
         changed_between: window,
+        expired: p.expired.unwrap_or(false),
         limit: if want_semantic { limit.max(24) } else { limit },
         recent,
         kind: norm(&p.kind),
@@ -1961,7 +1994,11 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
                 verify::status(verify::receipt(&st, &key).as_ref(), &sha)["status"].clone();
         }
     }
+    let untrusted = trust::note(&hits);
     let mut answer = json!({"count": count, "semantic": semantic_used, "hits": hits});
+    if let Some(note) = untrusted {
+        answer["untrusted"] = json!(note);
+    }
     if weak_left_out > 0 {
         answer["weak_left_out"] = json!(weak_left_out);
         answer["hint"] = json!("entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them");
@@ -2044,7 +2081,8 @@ async fn hybrid(
 ) -> bool {
     let Some(sem) = st.semantic.as_ref() else { return false };
     let budget = limit.max(24);
-    let filtered = semantic_pick::has_filters(opts);
+    // expired entries keep their vectors, and must not take the places of living ones
+    let filtered = semantic_pick::has_filters(opts) || st.index.some_expired();
     // a filtered search ranks the whole base and spends the budget on keys that
     // pass the filters; cutting first would lose a match just below the cut
     let ranked = match sem.search(q, if filtered { usize::MAX } else { budget }).await {
@@ -2149,6 +2187,11 @@ async fn remove(State(st): St, Path(key): Path<String>) -> Reply {
     if entry.kind == model::KIND_KNOWLEDGE && auth::role() < auth::Role::Admin {
         return (StatusCode::FORBIDDEN, Json(json!({"error": "retracting a knowledge entry needs the admin role", "needs": "admin"})));
     }
+    if trust::is_lesson(&entry.tags) {
+        if let Err(reply) = st.lesson_writers.admit() {
+            return reply;
+        }
+    }
     // both branches change the key's git history: a deletion or an archive commit.
     // Forgotten before (no stale answer is served meanwhile) and after (no scan
     // that began meanwhile can cache the pre-commit history).
@@ -2243,7 +2286,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 19] = [
+const CAPABILITIES: [&str; 21] = [
     "as_of",
     "base",
     "brief",
@@ -2258,9 +2301,11 @@ const CAPABILITIES: [&str; 19] = [
     "diff",
     "enforced_by",
     "event_date",
+    "expires",
     "export",
     "lesson_drafts",
     "lessons",
+    "origin",
     "verify",
     "write_mode",
 ];
@@ -4650,10 +4695,13 @@ mod published_claims {
             ("diff", "/knowledge/svc/diff"),
             ("enforced_by", "/knowledge/svc"),
             ("event_date", "/knowledge/svc"),
+            ("expires", "/knowledge/svc"),
             ("export", "/export"),
             ("lesson_drafts", "/lessons/drafts?workspace=orders-api"),
             ("lessons", "/brief?workspace=orders-api"),
+            ("origin", "/knowledge/svc"),
             ("verify", "/knowledge/svc/verification"),
+            ("write_mode", "/knowledge/svc"),
         ];
         assert_eq!(probes.len(), super::CAPABILITIES.len(), "a capability was added without a probe");
 

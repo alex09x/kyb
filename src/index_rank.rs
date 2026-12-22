@@ -13,14 +13,23 @@
 use super::{Hit, SearchIndex};
 use anyhow::Result;
 use std::collections::HashMap;
-use tantivy::collector::TopDocs;
-use tantivy::query::Query;
+use tantivy::collector::{Count, TopDocs};
+use tantivy::query::{BooleanQuery, Occur, Query, RangeQuery};
 use tantivy::{DocAddress, Searcher};
 
 /// The share of a question's rare words an entry has to hold to answer it by words alone.
 const WORDS: f64 = 0.4;
 
 impl SearchIndex {
+    /// Whether any live entry is past its term.
+    pub fn some_expired(&self) -> bool {
+        let now = std::ops::Bound::Included(chrono::Utc::now().timestamp());
+        let past = RangeQuery::new_i64_bounds("expires_at".to_string(), std::ops::Bound::Unbounded, now);
+        let live = RangeQuery::new_u64("is_head".to_string(), 1..2);
+        let both = BooleanQuery::new(vec![(Occur::Must, Box::new(past)), (Occur::Must, Box::new(live))]);
+        self.generation().searcher.search(&both, &Count).is_ok_and(|n| n > 0)
+    }
+
     /// The best `limit` documents; of equal ones the newest first. Left to itself the
     /// index orders equals by where they lie on disk, which changes from run to run.
     pub(super) fn ranked(&self, searcher: &Searcher, query: &dyn Query, limit: usize) -> Result<Vec<(f32, DocAddress)>> {

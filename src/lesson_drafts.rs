@@ -531,7 +531,7 @@ pub async fn promote_draft(
             lesson_tags.push(t.clone());
         }
     }
-    let lesson_entry = model::Entry {
+    let mut lesson_entry = model::Entry {
         key: target_key.clone(),
         title: rec.title.clone(),
         tags: lesson_tags,
@@ -541,6 +541,10 @@ pub async fn promote_draft(
     };
     if let Err(e) = lesson_entry.validate() {
         return bad_req(e.to_string());
+    }
+    let stored = st.store.get_committed(&target_key).ok().flatten();
+    if let Err(rep) = crate::trust::settle(&mut lesson_entry, stored.as_ref(), Some("own"), st.lesson_writers) {
+        return rep;
     }
     if let Err(rep) = editor_safety::guard_clean_tree(&st, &target_key, Some(&lesson_entry)) {
         return rep;

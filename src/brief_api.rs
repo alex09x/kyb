@@ -189,7 +189,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
         .iter()
         .filter_map(|h| {
             let at = instant(&h.committed_at)?;
-            (at >= since && scope.admits(&h.tags, &h.service)).then(|| ChangeRow {
+            (at >= since && h.origin.is_empty() && scope.admits(&h.tags, &h.service)).then(|| ChangeRow {
                 key: h.key.clone(),
                 title: h.title.clone(),
                 at: at.to_rfc3339(),
@@ -239,6 +239,7 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
     let workspace = q.workspace.as_deref().map(str::trim).filter(|w| !w.is_empty());
     let mut lessons: Vec<LessonRow> = knowledge
         .iter()
+        .filter(|h| h.origin.is_empty())
         .filter_map(|h| {
             brief::lesson_scope(&h.tags, workspace).map(|scope| LessonRow {
                 key: h.key.clone(),

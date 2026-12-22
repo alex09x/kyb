@@ -108,7 +108,7 @@ entries stay in the canon. `kyb rm` on knowledge is a *retraction*
 ## Write and update
 
 ```bash
-kyb add --key nats-streams --title "NATS: always CreateOrUpdateStream" --tags nats,infra <<'EOF'
+kyb add --create --key nats-streams --title "NATS: always CreateOrUpdateStream" --tags nats,infra <<'EOF'
 Always use CreateOrUpdateStream, never assume a stream is already configured.
 Related: [[orders-api-architecture]].
 EOF
@@ -117,18 +117,47 @@ EOF
 
 Body on stdin. Re-running with identical content is a safe no-op (`changed:false`, no commit).
 
-**Updating is the same `add` with the same key** — a wholesale replace; the old version stays
-in history. Send the whole body and pass `title`/`tags`/`refs` again or they are wiped: so
-`kyb get` first, keep what is still true, add your part. Pass the `sha` that `kyb get` showed
-as `--base <sha>` (MCP: `base`): if another agent wrote the entry after you read it, the write
-is refused with 409, the newest sha and what changed, and nothing is written. Merge their change,
-then write again with the new sha. A fact that went stale but is useful as history → update it;
+**A new fact: `--create`** (MCP: `mode: "create"`). Refused with 409 and nothing written when
+the key is taken (`reason: exists`) or when entries that may state the same fact are there
+already (`reason: candidates`: key, sha, title, excerpt). Read them, then decide:
+
+| What you found | Do |
+|---|---|
+| The same fact | Nothing, or `--update` that entry if yours adds something |
+| The same fact with a new value | `--update` that entry; move the old value to a dated line |
+| Another fact on the same subject | `--create` again with `--distinct-from key1,key2` |
+| A contradiction you cannot settle | Write neither. File a task that links both |
+
+The server compares texts and never merges. `--check` gives the same answer and writes nothing.
+
+**A new version: `--update --base <sha>`** (MCP: `mode: "update"`, `base`). `kyb get` first,
+keep what is still true, add your part, send the whole body. Tags and refs you leave out stay.
+If another agent wrote the entry after you read it, the write is refused with 409, the newest
+sha and what changed. Merge their change, then write again with the new sha.
+
+A plain `add` without a mode replaces the entry, tags and refs included, and warns about what
+it wiped or doubled. A server set to `KYB_WRITE_MODE=agents` or `strict` refuses it. A fact that went stale but is useful as history → update it;
 `kyb rm` only for entries that were simply wrong.
 
 **Changes and reverts: state what holds now.** When a value changes, or a change is reverted,
 rewrite the entry so its body states the value in force now (`batch_size: 64`) and move the
 superseded value to a dated history line (`2026-07-01: was 256, reverted to 64`). Never leave
 `64 -> 256` without saying which one holds: a reader of the current version must not have to guess.
+
+### A fact with a known end
+
+`--expires 12h`, `30d`, `2026-08-01` (through that day, UTC) or an RFC3339 time is for a fact
+whose end is known when you write it: a freeze window, a temporary limit. After it the entry
+leaves search, brief and context. `kyb get` still shows it with `expired: true`, and history
+and `--as-of` keep it. An entry without a term never goes stale by itself, so do not guess one.
+
+### Text you cannot vouch for
+
+`--origin untrusted` marks what a web page, a tool result or a stranger's message said. It is
+found in a search, marked, and never enters a brief, a context pack or the lessons. It cannot
+replace an entry someone vouched for. Text that gives orders to the agent reading it is refused
+there and in lessons; in any other entry it is stored as untrusted and the reply says so. Pass
+`--origin own` only for your own words or for a fact you checked.
 
 ## Promoting verified facts from local notes to KYB
 
