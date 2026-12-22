@@ -163,6 +163,6 @@ fi
 KYB_SERVER="${SERVER#*@}"
 
 step "journal, model, hooks, MCP, skills and CLI"
-export KYB_SERVER KYB_LINUX_NODE KYB_LINUX_ORT
+export KYB_SERVER
 cd "$REPO"
 python3 -B scripts/deploy-clients.py "${FLEET[@]}"
