@@ -10,6 +10,7 @@ auth.json.*.tmp
 *.log
 model/
 multilingual-model/
+journal-model/
 # internal, never in the public repo
 PLAN.md
 scripts/fleet.local.sh

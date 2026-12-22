@@ -83,9 +83,17 @@ impl Recipe {
     /// 0.10.3: changing it re-embeds every one of them.
     fn stamp(&self) -> String {
         let Recipe { name, query_prefix, pad, .. } = self;
-        format!("{name}|all-scripts|q={query_prefix}|p=|max_tokens={MAX_TOKENS}|pool=cls|pad={pad}")
+        // 0.10.10 stored saturated vectors on x86 without VNNI (see X64_PRECISION); the
+        // suffix re-embeds what it left behind.
+        let cpu = if cfg!(target_arch = "x86_64") { "|x64-precise" } else { "" };
+        format!("{name}|all-scripts|q={query_prefix}|p=|max_tokens={MAX_TOKENS}|pool=cls|pad={pad}{cpu}")
     }
 }
+
+/// On x86 without VNNI, ONNX Runtime multiplies 8-bit weights in 16-bit sums that saturate.
+/// Granite's weights use the whole range, and every pair of its vectors came out about 0.99
+/// alike. This takes the slower exact path there; other CPUs ignore it.
+const X64_PRECISION: (&str, &str) = ("session.x64quantprecision", "1");
 
 /// ONNX Runtime threads for one embedding run: KYB_EMBED_THREADS (1 to 64), else `default`.
 pub fn intra_threads(default: usize) -> usize {
@@ -120,6 +128,8 @@ impl Embedder {
             .map_err(|e| anyhow!("ort opt level: {e}"))?
             .with_intra_threads(threads)
             .map_err(|e| anyhow!("ort threads: {e}"))?
+            .with_config_entry(X64_PRECISION.0, X64_PRECISION.1)
+            .map_err(|e| anyhow!("ort precision: {e}"))?
             .commit_from_file(&model)
             .map_err(|e| anyhow!("load {}: {e}", model.display()))?;
         let mut tokenizer = tokenizers::Tokenizer::from_file(&tok)
@@ -939,13 +949,49 @@ mod tests {
     /// model's own, and the stamp the journals carry must not move.
     #[test]
     fn a_multilingual_model_has_its_own_recipe_and_the_journal_stamp_is_unchanged() {
-        assert_eq!(
-            MULTILINGUAL[0].stamp(),
-            "granite-r2|all-scripts|q=|p=|max_tokens=512|pool=cls|pad=179935"
-        );
+        let journals = "granite-r2|all-scripts|q=|p=|max_tokens=512|pool=cls|pad=179935";
+        let expected = if cfg!(target_arch = "x86_64") {
+            format!("{journals}|x64-precise")
+        } else {
+            journals.to_string()
+        };
+        assert_eq!(MULTILINGUAL[0].stamp(), expected);
         for r in &MULTILINGUAL {
             assert_ne!(r.stamp(), embedding_recipe());
             assert!(r.stamp().contains(&format!("|q={}|", r.query_prefix)), "{}", r.stamp());
+        }
+    }
+
+    /// Fails on an x86 CPU without VNNI when X64_PRECISION is not set: every pair is 0.99
+    /// alike there. `scripts/journal-model.sh journal-model --fetch` gets the model.
+    #[test]
+    fn granite_tells_related_text_from_unrelated() {
+        let dir = std::path::PathBuf::from(
+            std::env::var("KYB_GRANITE_MODEL").unwrap_or_else(|_| "./journal-model".into()),
+        );
+        if !dir.join("model.onnx").exists() {
+            eprintln!("granite_tells_related_text_from_unrelated: no model at {}, skipped", dir.display());
+            return;
+        }
+        let (mut model, _) = Embedder::load_server(&dir).expect("model present but unloadable");
+        let texts = [
+            "Keep the compiler cache under 37 gigabytes",
+            "The compiler cache limit is 37 GB.",
+            "In spring plant the radishes",
+            "Radishes go in the ground in April.",
+        ];
+        let texts = model.embed_passages(&texts.map(String::from)).unwrap();
+        for (question, related) in [
+            ("what is the limit of the compiler cache", [0, 1]),
+            ("какое ограничение у кэша компилятора", [0, 1]),
+            ("что сажать весной", [2, 3]),
+        ] {
+            let q = model.embed_query(question).unwrap();
+            let score: Vec<f32> = texts.iter().map(|t| cosine(&q, t)).collect();
+            let low = related.map(|i| score[i]).into_iter().fold(f32::MAX, f32::min);
+            let high = (0..4).filter(|i| !related.contains(i)).map(|i| score[i]).fold(f32::MIN, f32::max);
+            eprintln!("{question}: {score:?}");
+            assert!(low > high + 0.05, "{question}: {score:?}");
         }
     }
 
