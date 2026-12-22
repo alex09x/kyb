@@ -69,7 +69,7 @@ fn tools() -> Value {
             "description": "Find turns by phrase, identifier, command or error. Granite supports cross-language queries. \
     Without embeddings, use words or prefixes in the original language. Search returns excerpts. \
     Use journal_show with the session and turn_events range for surrounding events. Newer matches \
-    get a modest boost. During indexing, semantic matches may be incomplete.",
+    get a modest boost. A matching patch can precede the edit it replaces. During indexing, semantic matches may be incomplete.",
             "inputSchema": {"type":"object","required":["q"],"properties":{
                 "q":{"type":"string","description":"Free text and optional file:PATH agent:NAME after:7d after:YYYY-MM-DD session:PREFIX type:prompt|reply|edit|tool|commit. Use scope:all only to include other branches. With filters alone, return recent matches."},
                 "limit":{"type":"integer","minimum":1,"maximum":8,"default":5,"description":"Maximum number of turns. The character budget may shorten the response."}

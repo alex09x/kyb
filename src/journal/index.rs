@@ -146,10 +146,12 @@ pub fn chunks(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// The hook writes the vector itself, without holding a SQLite lock during
-/// inference. Git and FTS survive a timeout. Search can fill any gaps later.
+/// inference. Git and FTS survive a timeout. Retry missed batches off the hook path.
 pub(super) fn add_live(db: &Connection, commit: &str, ev: &Value) -> Result<()> {
     add(db, commit, ev)?;
-    let _ = super::vectors::on_insert(db, commit, &event_text(ev));
+    if super::vectors::on_insert(db, commit, &event_text(ev)).is_err() {
+        super::backfill::retry(db);
+    }
     Ok(())
 }
 

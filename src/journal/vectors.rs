@@ -52,12 +52,14 @@ pub(super) fn model_dir() -> Option<PathBuf> {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    Profile,
     Passages(Vec<String>),
     Query(String),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Answer {
+    Profile,
     Passages(Vec<Vec<u8>>),
     Query(Vec<f32>),
 }
@@ -71,6 +73,7 @@ pub(super) struct Response {
 #[cfg(unix)]
 pub(super) fn compute(emb: &mut Embedder, req: Request) -> Result<Answer> {
     match req {
+        Request::Profile => Ok(Answer::Profile),
         Request::Passages(texts) => {
             ensure!(!texts.is_empty() && texts.len() <= BATCH, "invalid batch size");
             if !emb.multilingual() {
@@ -101,7 +104,7 @@ pub(super) fn current(db: &Connection) -> Result<Option<String>> {
 }
 
 /// Compare and switch under the writer lock. A late batch must never roll back a newer model.
-fn activate(db: &Connection, before: Option<&str>, stamp: &str) -> Result<()> {
+pub(super) fn activate(db: &Connection, before: Option<&str>, stamp: &str) -> Result<()> {
     let now = current(db)?;
     if now.as_deref() == Some(stamp) {
         return Ok(());
@@ -110,6 +113,12 @@ fn activate(db: &Connection, before: Option<&str>, stamp: &str) -> Result<()> {
     db.execute("DELETE FROM vectors", [])?;
     db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('embedding',?1)", [stamp])?;
     Ok(())
+}
+
+pub(super) fn profile(dir: &Path, until: Instant) -> Result<String> {
+    let Response { stamp, answer } = request(dir, Request::Profile, until)?;
+    ensure!(matches!(answer, Answer::Profile) && !stamp.is_empty(), "invalid journal model profile");
+    Ok(stamp)
 }
 
 fn passages(dir: &Path, texts: Vec<String>, until: Instant) -> Result<(String, Vec<Vec<u8>>)> {

@@ -36,10 +36,12 @@ pub mod mcp;
 mod notes;
 mod recovery;
 pub mod redact;
+mod revisions;
 pub mod search;
 mod transcript;
 pub mod turns;
 mod vectors;
+mod wait;
 pub mod why;
 
 pub mod merge;
@@ -94,6 +96,7 @@ pub const USAGE: &str = "kyb-server journal <command>
   digest [--all] SESSION                   a session condensed, for keeping verified facts in KYB
   import                                   events as JSON lines on stdin (session, type, at, agent, data)
   rebuild                                  recreate the index from the journal
+  wait [--timeout SECONDS]                 finish local embeddings, default 60 seconds
   gc                                       turn old events cold and pack the store
   mcp                                      the read tools as an MCP server on stdio
 
@@ -258,8 +261,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
     }
     let cwd = std::env::current_dir()?;
     if cmd == "mcp" {
-        mcp::serve(Repo::find(&cwd).ok())?;
-        return Ok(0);
+        return mcp::serve(Repo::find(&cwd).ok()).map(|_| 0);
     }
     let repo = Repo::find(&cwd)?;
     match cmd.as_str() {
@@ -330,6 +332,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
             println!("{} events imported", capture::import_all(&repo, lines)?);
         }
         "rebuild" => println!("{} events indexed", index::rebuild(&repo)?),
+        "wait" => print(&wait::run(&repo, rest)?),
         "gc" => print(&maintain::gc(&repo)?),
         "install" => {
             let mut agents = vec![];
@@ -372,9 +375,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
                 log_failure(&e);
                 e
             })?;
-            for line in lines {
-                println!("{line}");
-            }
+            lines.iter().for_each(|line| println!("{line}"));
         }
         // from git post-checkout: a new worktree gets the agent hooks the project was installed with
         "checkout" => {

@@ -39,7 +39,7 @@ fn fresh(at: i64, now: i64) -> f32 {
 }
 
 /// Best first by `score` weighed by age, the newer event first on a tie.
-fn by_weighed(mut hits: Vec<(Hit, f32)>, now: i64, limit: usize) -> Vec<Hit> {
+fn by_weighed(mut hits: Vec<(Hit, f32)>, now: i64, limit: usize, query: &Query) -> Vec<Hit> {
     let w = |h: &Hit, s: f32| s * fresh(h.at, now);
     hits.sort_by(|(a, x), (b, y)| {
         w(b, *y)
@@ -49,11 +49,14 @@ fn by_weighed(mut hits: Vec<(Hit, f32)>, now: i64, limit: usize) -> Vec<Hit> {
             .then(b.seq.cmp(&a.seq))
             .then(a.commit.cmp(&b.commit))
     });
+    super::revisions::prefer_updates(&mut hits, query);
     hits.into_iter().take(limit).map(|(h, _)| h).collect()
 }
 
 #[derive(Clone, Debug)]
 pub struct Hit {
+    pub branch: String,
+    pub worktree: String,
     pub commit: String,
     pub session: String,
     pub seq: i64,
@@ -69,6 +72,8 @@ pub struct Hit {
 #[test]
 fn tied_events_from_a_fused_map_keep_the_same_order() {
     let hit = |seq| Hit {
+        branch: String::new(),
+        worktree: String::new(),
         commit: format!("event{seq}"),
         session: "same".into(),
         seq,
@@ -81,15 +86,17 @@ fn tied_events_from_a_fused_map_keep_the_same_order() {
     };
     for pair in [[1, 2], [2, 1]] {
         let scores = pair.into_iter().map(|seq| (hit(seq), 0.1)).collect();
-        assert_eq!(by_weighed(scores, 100, 1)[0].seq, 2);
+        assert_eq!(by_weighed(scores, 100, 1, &Query::default())[0].seq, 2);
     }
 }
 
-const HIT_SQL: &str = "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, c.start";
+const HIT_SQL: &str = "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, c.start, e.branch, e.worktree";
 
 fn hit_of(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
     // column 0 is the event's rowid, read by the queries that select into this
     Ok(Hit {
+        branch: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
+        worktree: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
         commit: r.get(1)?,
         session: r.get(2)?,
         seq: r.get(3)?,
@@ -108,7 +115,7 @@ fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<(Hit, 
     // the best chunk of each event first, then the limit, so one long event cannot take every
     // slot; equal scores go to the newer event. Event text is read for the winners only.
     let sql = format!(
-        "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, b.start, b.score
+        "SELECT e.rowid, e.commit_sha, e.session, e.seq, e.type, COALESCE(e.agent, ''), e.at, e.files, e.text, b.start, e.branch, e.worktree, b.score
          FROM (SELECT rid, start, score, ROW_NUMBER() OVER (PARTITION BY rid ORDER BY score) AS rn
                FROM (SELECT c.event AS rid, c.start AS start, bm25(chunks_fts) AS score
                      FROM chunks_fts f JOIN chunks c ON c.id = f.rowid JOIN events e ON e.rowid = c.event
@@ -120,7 +127,7 @@ fn lexical(db: &Connection, q: &Query, fts: &str, n: usize) -> Result<Vec<(Hit, 
     let mut st = db.prepare(&sql)?;
     // bm25 is lower for a better match
     let rows = st
-        .query_map(params_from_iter(args), |r| Ok((hit_of(r)?, -(r.get::<_, f64>(10)? as f32))))?
+        .query_map(params_from_iter(args), |r| Ok((hit_of(r)?, -(r.get::<_, f64>(12)? as f32))))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -254,7 +261,7 @@ pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vect
         return latest(db, &query, limit);
     };
     let Some((stamp, qvec)) = vector.and_then(|v| vectors::query(db, v, &query).ok()) else {
-        return Ok(by_weighed(lexical(db, &query, &fts, BUDGET.max(limit))?, now, limit));
+        return Ok(by_weighed(lexical(db, &query, &fts, BUDGET.max(limit))?, now, limit, &query));
     };
     let budget = BUDGET.max(limit);
     db.execute_batch("BEGIN")?;
@@ -286,5 +293,5 @@ pub(super) fn search(db: &Connection, q: &str, limit: usize, vector: Option<vect
         by_id.entry(h.commit.clone()).or_insert(h);
     }
     let hits: Vec<(Hit, f32)> = by_id.into_iter().map(|(id, h)| (h, score[&id])).collect();
-    Ok(by_weighed(hits, now, limit))
+    Ok(by_weighed(hits, now, limit, &query))
 }

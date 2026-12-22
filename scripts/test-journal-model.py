@@ -82,6 +82,8 @@ def check(archive, tmp):
     model.rename(hidden)
     hook(0, text="Lexical first")
     assert counts() == (1, 1, 0) and not cache.exists()
+    unavailable = subprocess.run([server, "journal", "wait"], cwd=repo, env=env, capture_output=True, timeout=5)
+    assert unavailable.returncode and b"local embedding model" in unavailable.stderr
     assert json.loads(run(cli, "journal", "search", "--events", "Lexical"))[0]["session"] == "fixture0"
     hidden.rename(model)
 
@@ -136,9 +138,25 @@ def check(archive, tmp):
         elapsed = hook(22, text="Survive unavailable inference")
         assert 2500 < elapsed < 8000, elapsed
         assert counts() == (12, 14, 13)
+        expired = subprocess.run([server, "journal", "wait", "--timeout", "1"],
+                                 cwd=repo, env=env, capture_output=True, timeout=5)
+        assert expired.returncode and not expired.stdout
+    # No search, import or manual wait is allowed to kick off the repair here.
+    end = time.monotonic() + 20
+    while counts()[2] != 14 and time.monotonic() < end:
+        time.sleep(.1)
+    assert counts() == (12, 14, 14), counts()
+    with sqlite3.connect(repo / ".git/kyb/index.sqlite") as db:
+        db.execute("DELETE FROM vectors")
+    ready = json.loads(run(cli, "journal", "wait", "--timeout", "10"))
+    assert ready == dict(ready=True, events=12, eligible_chunks=14, pending=0, skipped=0, vectors=14), ready
+    assert counts() == (12, 14, 14)
+    end = time.monotonic() + 8
+    while sock.exists() and time.monotonic() < end:
+        time.sleep(.1)
+    assert not sock.exists()
     # Both search clients ask for the query vector before creating an index.
     # A failing daemon still leaves literal search available.
-    sock.unlink()
     probe = tmp / "empty"
     probe.mkdir()
     run("git", "init", "-q", "-b", "main", cwd=probe)
@@ -163,7 +181,7 @@ def check(archive, tmp):
     # A stale socket left by a crashed daemon is safe to replace.
     hook(23)
     assert daemon_pid() != pid
-    assert counts() == (13, 15, 14)
+    assert counts() == (13, 15, 15)
     assert json.loads(run(cli, "journal", "search", "--events", "Survive"))
     assert counts() == (13, 15, 15)
     check_client(archive, tmp, repo, env)
@@ -182,6 +200,11 @@ def check(archive, tmp):
     hook(31, cwd=cross, text="Резервные копии хранятся в каталоге архива каждую ночь.")
     hook(32, cwd=cross, text="In spring plant the radishes.")
     hook(33, cwd=cross, text="При заваривании чая подождите пять минут.")
+    assert counts(cross) == (4, 4, 4)
+    with sqlite3.connect(cross / ".git/kyb/index.sqlite") as db:
+        db.execute("UPDATE meta SET value='prior-bge' WHERE key='embedding'")
+        db.execute("UPDATE vectors SET vec=zeroblob(768)")
+    assert json.loads(run(server, "journal", "wait", cwd=cross))["vectors"] == 4
     assert counts(cross) == (4, 4, 4)
     with sqlite3.connect(cross / ".git/kyb/index.sqlite") as db:
         db.execute("UPDATE meta SET value='prior-bge' WHERE key='embedding'")

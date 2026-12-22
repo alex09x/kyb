@@ -23,6 +23,12 @@ fn all() -> Query {
     Query { all: true, ..Query::default() }
 }
 
+pub(super) fn retry(db: &Connection) {
+    let Some(dir) = vectors::model_dir() else { return };
+    let stamp = vectors::current(db).ok().flatten().unwrap_or_default();
+    schedule(db, &dir, &stamp);
+}
+
 /// One deadline for the entire import, even if the daemon has stopped answering. Whatever
 /// is left (more than one batch, or a daemon that did not answer in time) goes to a
 /// background pass, so the vectors never wait for the next search.
@@ -83,9 +89,18 @@ pub(super) fn run() -> Result<()> {
         .create(true)
         .truncate(false)
         .open(path.with_extension(format!("backfill-{generation:x}.lock")))?;
-    if guard.try_lock().is_err() {
+    // At most one successor waits for a worker finishing its last batch.
+    // It checks the queue again after the first worker releases the lock.
+    let successor = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension(format!("backfill-{generation:x}.next")))?;
+    if successor.try_lock().is_err() {
         return Ok(());
     }
+    guard.lock()?;
+    drop(successor);
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::from_secs(2))?;
     // a daemon that is starting up again gets a few tries before the pass gives up
