@@ -83,12 +83,17 @@ impl Recipe {
     /// 0.10.3: changing it re-embeds every one of them.
     fn stamp(&self) -> String {
         let Recipe { name, query_prefix, pad, .. } = self;
-        // 0.10.10 stored saturated vectors on x86 without VNNI (see X64_PRECISION); the
-        // suffix re-embeds what it left behind.
-        let cpu = if cfg!(target_arch = "x86_64") { "|x64-precise" } else { "" };
-        format!("{name}|all-scripts|q={query_prefix}|p=|max_tokens={MAX_TOKENS}|pool=cls|pad={pad}{cpu}")
+        format!("{name}|all-scripts|q={query_prefix}|p=|max_tokens={MAX_TOKENS}|pool=cls|pad={pad}{PRECISE}")
     }
 }
+
+/// Ends the stamp of vectors that X64_PRECISION may have changed, so an x86 machine embeds
+/// again once instead of comparing saturated vectors with exact ones.
+const PRECISE: &str = if cfg!(target_arch = "x86_64") { "|x64-precise" } else { "" };
+
+/// The pinned BGE (scripts/server-model.sh). With and without X64_PRECISION its vectors
+/// have cosine 1.0000 on Haswell, Skylake and Zen 4, so its stamp does not move.
+const BGE_WEIGHTS: &str = "3cb03a0acd8974f545cdd2e4918bb43f87e9fe32-";
 
 /// On x86 without VNNI, ONNX Runtime multiplies 8-bit weights in 16-bit sums that saturate.
 /// Granite's weights use the whole range, and every pair of its vectors came out about 0.99
@@ -167,7 +172,8 @@ impl Embedder {
         let mut model = Self::load_with(dir, threads)?;
         model.recipe = MULTILINGUAL.iter().find(|r| weights.starts_with(r.weights));
         let Some(recipe) = model.recipe else {
-            let stamp = fingerprint_of(&weights, &format!("{scope}{}", embedding_recipe()));
+            let cpu = if weights.starts_with(BGE_WEIGHTS) { "" } else { PRECISE };
+            let stamp = fingerprint_of(&weights, &format!("{scope}{}{cpu}", embedding_recipe()));
             return Ok((model, stamp));
         };
         for (token, id) in recipe.tokens {
@@ -950,12 +956,7 @@ mod tests {
     #[test]
     fn a_multilingual_model_has_its_own_recipe_and_the_journal_stamp_is_unchanged() {
         let journals = "granite-r2|all-scripts|q=|p=|max_tokens=512|pool=cls|pad=179935";
-        let expected = if cfg!(target_arch = "x86_64") {
-            format!("{journals}|x64-precise")
-        } else {
-            journals.to_string()
-        };
-        assert_eq!(MULTILINGUAL[0].stamp(), expected);
+        assert_eq!(MULTILINGUAL[0].stamp(), format!("{journals}{PRECISE}"));
         for r in &MULTILINGUAL {
             assert_ne!(r.stamp(), embedding_recipe());
             assert!(r.stamp().contains(&format!("|q={}|", r.query_prefix)), "{}", r.stamp());
