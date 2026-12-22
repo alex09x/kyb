@@ -7,8 +7,8 @@
 """MCP configuration shapes and safe upgrades of installer-owned records."""
 import hashlib
 import json
+import re
 from pathlib import Path
-import shutil
 import subprocess
 
 HOME = Path.home()
@@ -55,32 +55,138 @@ def add_servers(data, agent, entries, owned):
                 print(f"kyb: keeping existing {agent} MCP settings for {key}")
 
 
+def toml_change(raw, name, entry, previous, section, parser, expected):
+    """Accept a candidate only if the parsed document changed exactly as requested."""
+    def candidates():
+        if previous is None:
+            yield raw + ("" if not raw or raw.endswith("\n") else "\n") + section(name, entry)
+            fields = ", ".join(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in entry.items())
+            for match in re.finditer(r'(?m)^[ \t]*mcp_servers[ \t]*=[ \t]*\{(.*)$', raw):
+                for end in re.finditer("}", match[1]):
+                    pos = match.start(1) + end.start()
+                    sep = ", " if raw[match.start(1):pos].strip() else ""
+                    yield raw[:pos] + sep + name + " = { " + fields + " }" + raw[pos:]
+        else:
+            # Only the URL or the managed executable can change. Keep quoting
+            # and comments elsewhere intact, including similarly named keys.
+            field = "url" if "url" in entry else "command"
+            pattern = rf"""(?<![\w-]){field}\s*=\s*("(?:\\.|[^"\\])*"|'[^']*')"""
+            for match in re.finditer(pattern, raw):
+                yield raw[:match.start(1)] + json.dumps(entry[field], ensure_ascii=False) + raw[match.end(1):]
+
+    for candidate in candidates():
+        try:
+            if parser.loads(candidate) == expected:
+                return candidate
+        except ValueError:
+            continue
+    raise ValueError(f"cannot safely merge Codex MCP entry {name}")
+
+
+def toml_section(name, entry):
+    lines = [f"[mcp_servers.{name}]"]
+    for key in ("command", "args", "url"):
+        if key in entry:
+            lines.append(f"{key} = {json.dumps(entry[key], ensure_ascii=False)}")
+    return "\n".join(lines) + "\n"
+
+
+def codex_file(before, entries, owned):
+    """Append missing sections without reserializing unrelated TOML."""
+    section = toml_section
+    raw = before.decode("utf-8")
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            try:
+                from pip._vendor import tomli as tomllib
+            except ImportError:
+                tomllib = None
+    if tomllib:
+        parsed = tomllib.loads(raw)
+        current = parsed.get("mcp_servers", {})
+    else:
+        # Python before 3.11. Recognise complete generated blocks. A new table appended
+        # to a file that names no other MCP server is safe whatever else the file holds.
+        current = {}
+        rest = raw
+        for name in ("kyb", "kyb-journal"):
+            saved = owned.get("generated:" + name, entries.get(name))
+            if saved and rest.count(section(name, saved)) == 1:
+                current[name] = saved
+                rest = rest.replace(section(name, saved), "")
+        if any("mcp_servers" in line and not line.lstrip().startswith("#") for line in rest.splitlines()):
+            raise RuntimeError("install Codex, or Python 3.11 or newer, to merge the MCP servers in config.toml")
+    expected = dict(current)
+    for name, entry in entries.items():
+        key = "headless:" + name
+        previous = current.get(name)
+        if name in current:
+            if owned.get(key) != fingerprint(previous) and not (name in owned and previous == entry):
+                if previous != entry:
+                    print(f"kyb: preserving custom Codex entry for {name}")
+                continue
+        expected[name] = entry
+        if previous != entry and tomllib:
+            raw = toml_change(raw, name, entry, previous, section, tomllib, {**parsed, "mcp_servers": expected})
+        elif previous is None:
+            if raw and not raw.endswith("\n"):
+                raw += "\n"
+            raw += section(name, entry)
+        elif previous != entry:
+            if raw.count(section(name, previous)) != 1:
+                raise ValueError(f"check modified Codex entry for {name}")
+            raw = raw.replace(section(name, previous), section(name, entry))
+        if previous != entry:
+            owned.pop(name, None)
+        owned[key] = fingerprint(entry)
+        owned["generated:" + name] = entry
+    if tomllib:
+        parsed["mcp_servers"] = expected
+        if tomllib.loads(raw) != parsed:
+            raise ValueError("incomplete Codex MCP settings")
+    return raw.encode("utf-8")
+
+
+def codex_mcp(*args):
+    return subprocess.run(["codex", "mcp", *args], cwd=HOME, check=True, capture_output=True, timeout=25).stdout
+
+
+def codex_current():
+    """The MCP servers Codex has now, without the sign-in state, which changes by itself."""
+    return {item["name"]: {k: v for k, v in item.items() if k != "auth_status"}
+            for item in json.loads(codex_mcp("list", "--json"))}
+
+
 def codex_servers(entries, owned):
-    if not shutil.which("codex"):
-        print("kyb: Codex CLI unavailable. Hooks installed only with a local binary. Rerun setup for trust and MCP.")
-        return False
-
-    def run(*args):
-        return subprocess.run(["codex", "mcp", *args], cwd=HOME, check=True, capture_output=True, timeout=25).stdout
-
-    def current():
-        return {item["name"]: item for item in json.loads(run("list", "--json"))}
-
-    def settings(item):
-        return {k: v for k, v in item.items() if k != "auth_status"}
-
-    names = current()
+    names = codex_current()
     for key, data in entries.items():
         if key in names:
-            item = settings(names[key])
+            item = names[key]
+            previous = owned.get("headless:" + key)
+            transport = item.get("transport") or {}
+            saved = {k: transport.get(k) for k in data}
+            if key not in owned and previous == fingerprint(saved) and all(
+                not v for k, v in transport.items() if k not in data and k != "type"
+            ):
+                owned[key] = fingerprint(item)
             if not item.get("enabled") or owned.get(key) != fingerprint(item):
                 owned.pop(key, None)
+                owned.pop("headless:" + key, None)
+                owned.pop("generated:" + key, None)
                 continue
             if all(item["transport"].get(k) == v for k, v in data.items()):
+                owned["headless:" + key] = fingerprint(data)
+                owned["generated:" + key] = data
                 continue
         if "command" in data:
-            run("add", key, "--", data["command"], *data["args"])
+            codex_mcp("add", key, "--", data["command"], *data["args"])
         else:
-            run("add", key, "--url", data["url"])
-        owned[key] = fingerprint(settings(current()[key]))
+            codex_mcp("add", key, "--url", data["url"])
+        owned[key] = fingerprint(codex_current()[key])
+        owned["headless:" + key] = fingerprint(data)
+        owned["generated:" + key] = data
     return True

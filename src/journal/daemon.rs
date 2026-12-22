@@ -154,8 +154,14 @@ async fn connect(path: &Path, dir: &Path) -> Result<UnixStream> {
             return Ok(s);
         }
         if let Some(c) = &mut child.0 {
-            if c.try_wait()?.is_some() {
-                bail!("embedding daemon did not start");
+            match c.try_wait()? {
+                // The previous daemon is on its way out: its socket is gone, its lock is not.
+                Some(status) if status.success() => {
+                    sleep(Duration::from_millis(50)).await;
+                    child.0 = Some(launch(dir)?);
+                }
+                Some(_) => bail!("embedding daemon did not start"),
+                None => {}
             }
         }
     }

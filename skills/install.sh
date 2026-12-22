@@ -242,6 +242,10 @@ if [ -z "$server_bin" ]; then
 fi
 
 echo
-"$HOME/.local/bin/kyb" health >/dev/null 2>&1 \
-  && echo "kyb is responding — ready" \
-  || echo "warning: kyb health did not answer (is the server reachable?)"
+if "$HOME/.local/bin/kyb" health >/dev/null 2>&1; then
+  echo "kyb is responding — ready"
+elif [ -n "$server_bin" ] && [ -z "${KYB_SERVER:-}" ] && [ ! -s "$HOME/.config/kyb/host" ]; then
+  echo "kyb: local journal ready. No shared server is configured, and the journal needs none"
+else
+  echo "warning: kyb health did not answer (is the server reachable?)"
+fi

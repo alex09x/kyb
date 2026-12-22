@@ -75,6 +75,8 @@ jobs:
         run: bash scripts/test-site.sh
       - name: Check the installer (kybmemory.com/install.sh)
         run: shellcheck docs/install.sh scripts/test-install.sh && bash scripts/test-install.sh
+      - name: Check the Linux client scripts
+        run: shellcheck scripts/build-linux-client.sh scripts/package-linux.sh scripts/test-linux-client.sh scripts/journal-model.sh
       - name: Check deployment script syntax
         run: bash -n scripts/deploy.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -200,6 +202,50 @@ jobs:
           "$HOME/.local/bin/kyb" query "installer smoke" | grep -q '"installer-smoke"'
           bash scripts/check-installed-skills.sh 127.0.0.1
 
+  # The client archives for Linux: the CLI, the local journal, ONNX Runtime and Granite.
+  # Each architecture builds and runs on its own native runner; nothing is emulated.
+  # On a tag the archive tested here is the file release-macos-arm64 publishes.
+  linux-client:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, machine: x86_64 }
+          - { os: ubuntu-24.04-arm, machine: aarch64 }
+    name: linux-client (${{ matrix.machine }}, native)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PACKAGE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: This runner really is ${{ matrix.machine }}
+        run: test "$(uname -m)" = "${{ matrix.machine }}"
+      - name: Build for glibc 2.34 and newer
+        run: bash scripts/build-linux-client.sh
+      - name: Package with the pinned Granite model
+        id: package
+        run: |
+          bash scripts/journal-model.sh target/journal-model --fetch
+          bash scripts/package-linux.sh "$PACKAGE_TAG" dist
+      - name: Install, use, update and remove it on clean distributions with no network
+        run: bash scripts/test-linux-client.sh "${{ steps.package.outputs.archive }}"
+      - name: Journal tests against the archive
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          python3 scripts/test-journal-global.py target/linux-client/bin/kyb-server
+          python3 scripts/test-journal-model.py "$ARCHIVE"
+          python3 scripts/test-journal-agents.py "$ARCHIVE"
+          python3 scripts/test-journal-recovery.py "$ARCHIVE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-client-${{ matrix.machine }}
+          path: ${{ steps.package.outputs.archive }}
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
   e2e-macos:
     runs-on: macos-latest
     permissions: *save-cache
@@ -266,20 +312,21 @@ jobs:
   # Tag builds only. Branch and PR runs are untouched by this job.
   #
   # ARTIFACT CONTRACT
-  #   The release has exactly one supported platform, aarch64-apple-darwin
-  #   (Apple Silicon); Intel is unsupported. A v* tag ships exactly one asset,
-  #   kyb-${TAG}-aarch64-apple-darwin.tar.gz, whose layout is defined and
-  #   verified by scripts/package-macos-arm64.sh and consumed by
-  #   packaging/homebrew/kyb.rb.in.
+  #   A v* tag ships three archives, kyb-${TAG}-${TARGET}.tar.gz:
+  #     aarch64-apple-darwin        scripts/package-macos-arm64.sh, consumed by
+  #                                 packaging/homebrew/kyb.rb.in and docs/install.sh
+  #     x86_64-unknown-linux-gnu    scripts/package-linux.sh, consumed by
+  #     aarch64-unknown-linux-gnu   docs/install.sh; built and tested by linux-client
+  #   Intel macOS is unsupported.
   #
   # RACE AVOIDANCE
-  #   The release is created as a draft, the asset is uploaded, and only then is
+  #   The release is created as a draft, all assets are uploaded, and only then is
   #   it published — a consumer can never observe a published release without
-  #   its asset. Events created with GITHUB_TOKEN do not start another workflow,
+  #   its assets. Events created with GITHUB_TOKEN do not start another workflow,
   #   so the final step explicitly dispatches update-homebrew.yml. Re-runs reuse
   #   the existing release and the formula workflow is idempotent.
   release-macos-arm64:
-    needs: [test, e2e-macos]
+    needs: [test, e2e-macos, linux-client]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     permissions:
@@ -339,6 +386,13 @@ jobs:
         id: package
         run: ./scripts/package-macos-arm64.sh "$RELEASE_TAG" dist
 
+      - name: The Linux archives the linux-client job built and tested
+        uses: actions/download-artifact@v4
+        with:
+          pattern: linux-client-*
+          path: dist
+          merge-multiple: true
+
       - name: Create the GitHub Release as a draft when it does not exist yet
         run: |
           set -euo pipefail
@@ -349,16 +403,18 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --draft \
               --title "kyb $RELEASE_TAG" \
-              --notes "kyb $RELEASE_TAG for aarch64-apple-darwin (Apple Silicon). Intel macOS is not supported."
+              --notes "kyb $RELEASE_TAG for macOS on Apple Silicon and the client for Linux on x86_64 and aarch64 (glibc 2.34 or newer). Intel macOS is not supported."
           fi
 
-      - name: Upload the release asset
-        env:
-          ARCHIVE: ${{ steps.package.outputs.archive }}
+      - name: Upload the release assets
         run: |
           set -euo pipefail
-          test -f "$ARCHIVE"
-          gh release upload "$RELEASE_TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --clobber
+          assets=()
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            assets+=("dist/kyb-$RELEASE_TAG-$target.tar.gz")
+            test -f "${assets[${#assets[@]}-1]}"
+          done
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Publish the release
         run: |

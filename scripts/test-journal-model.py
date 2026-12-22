@@ -8,6 +8,7 @@
 
 """Run the actual release archive, with a private home and temporary repositories."""
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ import time
 def check(archive, tmp):
     # Only unpack our own package, generated in the same CI job.
     subprocess.run(["tar", "-xzf", archive, "-C", tmp], check=True)
-    package = next(tmp.glob("kyb-*-apple-darwin"))
+    package = next(tmp.glob("kyb-v*"))
     server = package / "bin/kyb-server"
     cli = package / "bin/kyb"
     home = tmp / "home"
@@ -189,6 +190,19 @@ def check(archive, tmp):
     while sock.exists() and time.monotonic() < end:
         time.sleep(.1)
     assert not sock.exists()
+    # The last moment of a daemon: no socket any more, the lock not yet released. A client
+    # that starts then waits for the lock instead of giving up.
+    with sqlite3.connect(repo / ".git/kyb/index.sqlite") as db:
+        db.execute("DELETE FROM vectors")
+    with sock.with_suffix(".lock").open("w") as leaving, ThreadPoolExecutor(max_workers=1) as pool:
+        fcntl.flock(leaving, fcntl.LOCK_EX)
+        job = pool.submit(run, cli, "journal", "wait", "--timeout", "10")
+        time.sleep(1)
+        fcntl.flock(leaving, fcntl.LOCK_UN)
+        assert json.loads(job.result(timeout=12))["ready"]
+    end = time.monotonic() + 8
+    while sock.exists() and time.monotonic() < end:
+        time.sleep(.1)
     # Both search clients ask for the query vector before creating an index.
     # A failing daemon still leaves literal search available.
     probe = tmp / "empty"
@@ -294,7 +308,7 @@ esac
     curl.chmod(0o755)
     client = tmp.resolve() / "client"
     installer = Path(__file__).resolve().parents[1] / "docs/install.sh"
-    version = archive.name.removeprefix("kyb-").removesuffix("-aarch64-apple-darwin.tar.gz")
+    version = archive.name.split("-")[1]
     settings = dict(env, HOME=str(client), KYB_MODE="client", KYB_VERSION=version,
                     KYB_SERVER="example.org", RELEASE=json.dumps(metadata), ARCHIVE=str(archive),
                     PATH=str(fake)+":"+env["PATH"])

@@ -21,11 +21,83 @@ kyb journal help
 There is no need to start a Homebrew service. Alternatively, extract the [Apple Silicon archive](https://github.com/alex09x/kyb/releases/latest)
 and put its `bin` directory on PATH. Keep the adjacent `share` directory in place.
 
-On Linux with a Rust toolchain and Mitts, install the host binary with
-`mitts install knowyourbusiness --locked`. Use `kyb-server journal` in place of
-`kyb journal` throughout this section. The binary alone supports word and prefix
-search. For multilingual search, follow the [model setup instructions](https://github.com/alex09x/kyb#journal-model).
-A server inside Docker cannot serve as the host executable for repository hooks.
+### Linux
+
+One command installs the CLI, the local journal, the Granite model, the agent hooks and
+the local MCP server. It detects x86_64 or aarch64 and works for an ordinary user in a
+terminal or on a server without a desktop. It needs no root, Rust, Docker or running service.
+
+```bash
+curl -fsSL https://kybmemory.com/install.sh | KYB_MODE=client bash
+```
+
+| Needs | Detail |
+|---|---|
+| glibc 2.34 or newer | Ubuntu 22.04 and 24.04, Debian 12 and 13 and AlmaLinux 9 are tested on both architectures |
+| `git`, `python3`, `curl`, `tar`, `gzip` | on Debian and Ubuntu: `sudo apt-get install -y git python3 curl` |
+| About 160 MB in the home directory | binary, ONNX Runtime and model, in `~/.local/libexec/kyb-journal` |
+
+The installer checks glibc, the architecture and the tools before it downloads anything.
+It compares the archive with the SHA-256 digest GitHub records for it and the model with
+its own checksums, then records and searches one test event in a temporary repository.
+After that the journal works without a network.
+
+Alpine and other musl systems, glibc older than 2.34 (Debian 11, Ubuntu 20.04) and other
+architectures have no local journal: the installer says so and changes nothing. Run the
+agent in a `debian:12` container there, or add `KYB_SERVER=<host>` to install only the CLI
+and the skill for a KYB server on another machine. A server inside Docker cannot serve
+as the host executable for repository hooks.
+
+#### Update
+
+Run the same command again. It replaces the binary, keeps a model that passes
+its checksums and leaves one hook per event. History stays in place. `KYB_VERSION=vX.Y.Z`
+selects a release.
+
+#### Add an agent
+
+An agent installed later needs its hooks. This adds them without a download:
+`bash ~/.local/libexec/kyb-journal/skills/install.sh`.
+
+#### Diagnostics
+
+Run these in a Git checkout that has recorded turns.
+
+```bash
+kyb journal recent                 # sessions recorded here
+kyb journal wait --timeout 60      # "ready": true and "pending": 0 mean every event has its vectors
+tail ~/.cache/kyb-journal.log      # what a hook could not do; a hook never stops the agent
+```
+
+`needs a local embedding model` means that search works by words only. Run the install
+command again to restore the model. If `kyb` is not found, add `~/.local/bin` to PATH.
+
+#### Removal
+
+This takes out the CLI, skill, hooks, MCP entries, binary and model, and
+leaves your own agent settings as they were.
+
+```bash
+python3 ~/.local/libexec/kyb-journal/skills/uninstall.py
+```
+
+Recorded history stays in the `.git/kyb` directory of each repository, and a later install
+finds it. Hooks that `kyb journal install` added to a single project stay in that project.
+
+### Fleet updates
+
+For a published release, `bash scripts/deploy.sh --skills` updates client machines
+without restarting the shared service. It installs the CLI, local journal, Granite,
+skills and agent integration. It verifies a new event and local MCP search in a
+temporary repository on each host. The command reports unreachable hosts separately
+and exits nonzero if any machine missed the update.
+
+Run from the release checkout with GitHub CLI access. Define `SERVER` and the
+`FLEET` array in the ignored `scripts/fleet.local.sh`. Every machine gets the
+published archive for its platform. Run setup again after installing Codex if its CLI
+was unavailable during deployment, so Codex can verify hook trust.
+
+### Agent setup
 
 The agent installer configures new-event capture in Git checkouts across this user
 account. It also installs the skill and registers local MCP. With Homebrew, run
@@ -62,8 +134,10 @@ It prints one `plan:` line and changes nothing. Tell the user what it means:
   and runs as a launchd agent; the data lives in `~/kyb/data`.
 - `server=docker`: the `ghcr.io/alex09x/kyb` image via Docker Compose in `~/kyb`, data in `~/kyb/data`.
 - `server=existing`: a KYB server already answers on port 9310; it is left alone.
-- `server=client` connects the CLI and skill to an existing server. On Apple Silicon
-  it also installs the journal helper and model under `~/.local/libexec/kyb-journal`.
+- `server=client` starts no server. It installs the CLI, the skill and the local journal
+  with its model under `~/.local/libexec/kyb-journal` (Apple Silicon, Linux), and connects
+  to the server named in `KYB_SERVER`, if any. Linux without Docker gets this plan. If the
+  user asked for a shared server on this machine, tell them it needs Docker Engine.
 
 If it printed an error instead (for example "Docker is installed but not usable here"), relay
 it, say what the user has to do, and stop.
@@ -89,7 +163,7 @@ Depending on the selected mode, the installer can update the following locations
   The shared MCP endpoint is registered when a server is configured.
 - The shared skill catalog in `~/.agents/skills/kyb`.
 - `~/.local/bin/kyb` and `~/.local/bin/kyb-hook`;
-- the client helper and model under `~/.local/libexec/kyb-journal` on Apple Silicon;
+- the local journal and its model under `~/.local/libexec/kyb-journal`;
 - `~/.config/kyb/host`;
 - the skill in `~/.claude/skills/kyb`, `~/.codex/skills/kyb`, `~/.gemini/config/skills/kyb` and
   `~/.qwen/skills/kyb`, for each agent present;

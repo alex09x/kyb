@@ -6,10 +6,10 @@
 # Project: https://github.com/alex09x/kyb
 # SPDX-License-Identifier: MIT
 #
-# package-macos-arm64.sh — build the one supported kyb release asset.
+# package-macos-arm64.sh — build the kyb release asset for macOS (package-linux.sh: Linux).
 #
 # ARTIFACT CONTRACT
-#   The release has exactly one platform: aarch64-apple-darwin (Apple Silicon).
+#   The one macOS platform is aarch64-apple-darwin (Apple Silicon).
 #   Intel macOS is explicitly unsupported and this script refuses to run on it.
 #
 #   asset name  kyb-${TAG}-aarch64-apple-darwin.tar.gz

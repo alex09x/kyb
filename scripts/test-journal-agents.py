@@ -19,7 +19,7 @@ import time
 
 def check(archive, tmp):
     subprocess.run(["tar", "-xzf", archive, "-C", tmp], check=True)
-    package = next(tmp.glob("kyb-*-apple-darwin"))
+    package = next(tmp.glob("kyb-v*"))
     target = tmp / "user's install"
     package.rename(target)
     cli = target / "bin/kyb"

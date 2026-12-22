@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from trust_codex import codex_hooks
-from journal_mcp import add_servers, codex_servers, server_configs
+from journal_mcp import add_servers, codex_file, codex_servers, server_configs
 
 HOME = Path.home()
 XDG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
@@ -51,7 +51,9 @@ def profiles():
                     for sub in ("antigravity", "antigravity-cli", "antigravity-ide"))):
                 continue
         elif name == "gemini":
-            if not (directory / "settings.json").exists() and not (directory.is_dir() and shutil.which("gemini")):
+            if not (directory / "settings.json").exists() and not (directory / "installation_id").is_file() and not (
+                directory.is_dir() and shutil.which("gemini")
+            ):
                 continue
         elif name == "opencode" and (HOME / ".opencode").is_dir():
             pass
@@ -184,8 +186,13 @@ def setup(agent, directory, config, servers, exe, url):
         before = read(state)
         owned = json.loads(before or b"{}")
         if agent == "codex":
-            if not codex_servers(entries, owned):
-                return
+            if shutil.which("codex"):
+                codex_servers(entries, owned)
+            else:
+                path = directory / "config.toml"
+                old = read(path)
+                replace(path, old, codex_file(old or b"", entries, owned))
+                print("kyb: Codex CLI unavailable. Rerun setup with Codex for hook trust.")
         else:
             if agent == "claude":
                 servers = directory / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"
@@ -246,6 +253,9 @@ def main():
         url = f"{parsed.scheme or 'http'}://{host}:{port}/mcp"
     failed = []
     found = list(profiles())
+    if not found:
+        setup_again = os.environ.get("KYB_SETUP_AGAIN") or "bash " + shlex.quote(str(Path(__file__).resolve().parent / "install.sh"))
+        print(f"kyb: no coding agent profile in this home yet. After installing an agent run: {setup_again}")
     if found or (XDG / "zed").is_dir():
         try:
             shared_skill()
@@ -256,7 +266,9 @@ def main():
         try:
             setup(agent, directory, hook, servers, exe, url)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as e:
-            print(f"kyb: check {agent} settings ({type(e).__name__})", file=sys.stderr)
+            # our own messages say what to do; others could quote the user's file
+            reason = str(e) if type(e) is RuntimeError else type(e).__name__
+            print(f"kyb: check {agent} settings ({reason})", file=sys.stderr)
             failed.append(agent)
     if failed:
         sys.exit("kyb: incomplete agent setup: " + ", ".join(failed))
