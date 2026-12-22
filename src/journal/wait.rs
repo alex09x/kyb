@@ -48,8 +48,27 @@ fn status(db: &Connection, stamp: &str) -> Result<Value> {
         "vectors": eligible - pending - skipped, "skipped": skipped, "pending": pending}))
 }
 
-pub(super) fn run(repo: &Repo, args: &[String]) -> Result<Value> {
+/// Git recovery and SQLite bootstrap include blocking calls without a deadline.
+/// This is a one-shot CLI: main exits immediately on error, including a timeout.
+/// Keep stdout exclusively with the caller so no late success can be printed.
+pub(super) fn run(cwd: std::path::PathBuf, args: &[String]) -> Result<i32> {
     let until = Instant::now() + timeout(args)?;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let handle = tokio::runtime::Handle::current();
+    std::thread::Builder::new().name("journal-wait".into()).spawn(move || {
+        let _entered = handle.enter();
+        let _ = send.send(Repo::find(&cwd).and_then(|repo| finish(&repo, until)));
+    })?;
+    let value = match receive.recv_timeout(remaining(until)?) {
+        Ok(result) => result?,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => bail!("journal wait timed out"),
+        Err(_) => bail!("journal wait worker stopped"),
+    };
+    super::print(&value);
+    Ok(0)
+}
+
+fn finish(repo: &Repo, until: Instant) -> Result<Value> {
     let dir = vectors::model_dir().context("journal wait needs a local embedding model")?;
     let mut db = index::connect_within(repo, remaining(until)?)?;
     derived::ensure(&db)?;

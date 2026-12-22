@@ -87,6 +87,20 @@ def check(archive, tmp):
     assert json.loads(run(cli, "journal", "search", "--events", "Lexical"))[0]["session"] == "fixture0"
     hidden.rename(model)
 
+    # The timeout includes SQLite bootstrap and Git recovery, before inference.
+    with sqlite3.connect(repo / ".git/kyb/index.sqlite") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        stalled_env = dict(env, PATH=str(tmp) + os.pathsep + env["PATH"])
+        slow_git = tmp / "git"
+        slow_git.write_text("#!/bin/sh\nexec /bin/sleep 4\n")
+        slow_git.chmod(0o755)
+        try:
+            expired = subprocess.run([server, "journal", "wait", "--timeout", "1"], cwd=repo,
+                                     env=stalled_env, capture_output=True, timeout=3)
+            assert expired.returncode and b"timed out" in expired.stderr and not expired.stdout
+        finally:
+            slow_git.unlink()
+
     # Simultaneous starts must converge, and every writer must have its own vector before search.
     with ThreadPoolExecutor(max_workers=4) as pool:
         print("Parallel cold hooks (ms)", list(pool.map(hook, range(1, 5))))

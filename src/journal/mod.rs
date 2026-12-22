@@ -263,11 +263,12 @@ pub fn cli(args: &[String]) -> Result<i32> {
     if cmd == "mcp" {
         return mcp::serve(Repo::find(&cwd).ok()).map(|_| 0);
     }
+    if cmd == "wait" {
+        return wait::run(cwd, rest);
+    }
     let repo = Repo::find(&cwd)?;
     match cmd.as_str() {
-        "link" => {
-            link::link_commit(&repo)?;
-        }
+        "link" => link::link_commit(&repo).map(drop)?,
         "search" => {
             let mut events = false;
             let mut limit = None;
@@ -332,7 +333,6 @@ pub fn cli(args: &[String]) -> Result<i32> {
             println!("{} events imported", capture::import_all(&repo, lines)?);
         }
         "rebuild" => println!("{} events indexed", index::rebuild(&repo)?),
-        "wait" => print(&wait::run(&repo, rest)?),
         "gc" => print(&maintain::gc(&repo)?),
         "install" => {
             let mut agents = vec![];
