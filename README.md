@@ -376,6 +376,8 @@ KYB_PUBLISH_ADDR=10.0.0.10 docker compose up -d
 | `KYB_ADDR` | `127.0.0.1:9310` | where to listen; with `KYB_AUTH=off` anyone who can reach it can write, so an address other than loopback needs `KYB_AUTH` set |
 | `KYB_AUTH` | `off` | `off` trusts the network, `compat` honours a token but does not ask for one (for rollout, on a trusted bind — it protects nothing), `required` refuses callers without one |
 | `KYB_AUTH_FILE` | `./auth.json` (Docker: `/data/auth.json`) | the token book; keep it on persistent storage beside the data, never inside `kyb-data` |
+| `KYB_WRITE_MODE` | `warn` | who must say whether a write is a new fact or a new version: `warn` nobody, the reply warns; `agents` calls of the MCP tool; `strict` everyone |
+| `KYB_LESSON_WRITERS` | `write` | `admin`: only admin tokens write, change or retract lessons; the others propose drafts |
 | `KYB_ANON` | *(unset)* | `read`: with `KYB_AUTH=required`, callers without a token may read (a public demo) |
 | `KYB_PUBLISH_ADDR` | `127.0.0.1` | Docker Compose host interface; set one exact private IP for remote clients |
 | `KYB_MODEL` | *(unset)* | dir with `model.onnx` + `tokenizer.json`; absent = lexical-only. For questions in other languages see [Search quality](#questions-in-other-languages) |
@@ -406,6 +408,10 @@ kyb diff nats-streams [--from <rev>] [--to <rev>]      # what changed in it (def
 kyb tags                                    # which topics the base covers
 kyb add --key nats-streams --title "..." --tags nats,infra <<< "body"    # upsert by key
 kyb add --key nats-outage --title "..." --event-date 2026-08-01 <<< "body"  # the day it happened, not the day it is written
+kyb add --create --key orders-timeout --title "..." <<< "body"   # refused if the base may hold this fact already; shows the entries
+kyb add --update --base <sha> --key orders-timeout --title "..." <<< "body"  # refused if someone wrote it after you read it
+kyb add --create --key sale-limit --title "..." --expires 3d <<< "body"      # leaves current answers in 3 days, stays in history
+kyb add --create --key vendor-says --title "..." --origin untrusted <<< "body"  # a stranger's words: found marked, never a rule
 kyb get nats-streams [--at <sha>]           # current or any historical version
 kyb history nats-streams                    # the whole chain of changes
 kyb export --out kyb.jsonl                  # every key as of one commit: active, archived and

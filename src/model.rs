@@ -113,6 +113,10 @@ struct Meta {
     enforced_by: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     event_date: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    expires: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    origin: String,
     #[serde(default)]
     updated_at: String,
 }
@@ -174,6 +178,11 @@ pub struct Entry {
     /// Knowledge-only, optional: YYYY-MM-DD, the day the thing described happened, which is
     /// not the day it was written down or last edited. Incidents have their own timeline.
     pub event_date: String,
+    /// Knowledge-only, optional: the instant it stops holding, RFC3339 UTC (see expiry.rs).
+    /// Empty means it never does.
+    pub expires: String,
+    /// Knowledge-only: `untrusted` when the text is a stranger's (see trust.rs), else empty.
+    pub origin: String,
     /// YYYY-MM-DD; set by the server, and only when content actually changes.
     pub updated_at: String,
     pub body: String,
@@ -220,6 +229,8 @@ impl Entry {
             refs: meta.refs,
             enforced_by: meta.enforced_by,
             event_date: meta.event_date,
+            expires: meta.expires,
+            origin: meta.origin,
             updated_at: meta.updated_at,
             body,
         })
@@ -255,6 +266,8 @@ impl Entry {
             refs: self.refs.clone(),
             enforced_by: self.enforced_by.clone(),
             event_date: self.event_date.clone(),
+            expires: self.expires.clone(),
+            origin: self.origin.clone(),
             updated_at: self.updated_at.clone(),
         };
         let yaml = serde_yaml::to_string(&meta).expect("meta always serializes");
@@ -288,6 +301,8 @@ impl Entry {
             && self.refs == other.refs
             && self.enforced_by == other.enforced_by
             && self.event_date == other.event_date
+            && self.expires == other.expires
+            && self.origin == other.origin
             && self.body.trim_end() == other.body.trim_end()
     }
 
@@ -468,6 +483,12 @@ impl Entry {
                 bail!("event_date must be a real day as YYYY-MM-DD (got '{}')", self.event_date);
             }
         }
+        if self.kind != KIND_KNOWLEDGE && !(self.expires.is_empty() && self.origin.is_empty()) {
+            bail!("expires and origin are for knowledge entries; an incident is resolved and a task is closed");
+        }
+        if !crate::expiry::valid(&self.expires) {
+            bail!("expires must be an RFC3339 time (got '{}')", self.expires);
+        }
         if !self.enforced_by.is_empty() && self.kind != KIND_KNOWLEDGE {
             bail!(
                 "enforced_by is for lessons, which are knowledge entries (kind '{}')",
@@ -522,6 +543,8 @@ impl Default for Entry {
             refs: vec![],
             enforced_by: vec![],
             event_date: String::new(),
+            expires: String::new(),
+            origin: String::new(),
             updated_at: String::new(),
             body: String::new(),
         }
@@ -1670,6 +1693,9 @@ pub fn diff_entries(from: &Entry, to: &Entry) -> (Vec<FieldChange>, BodyDiff) {
     scalar("detected_at", &from.detected_at, &to.detected_at);
     scalar("mitigated_at", &from.mitigated_at, &to.mitigated_at);
     scalar("resolved_at", &from.resolved_at, &to.resolved_at);
+    scalar("event_date", &from.event_date, &to.event_date);
+    scalar("expires", &from.expires, &to.expires);
+    scalar("origin", &from.origin, &to.origin);
     scalar("updated_at", &from.updated_at, &to.updated_at);
     scalar("hosts", &join(&from.hosts), &join(&to.hosts));
     scalar("tags", &join(&from.tags), &join(&to.tags));

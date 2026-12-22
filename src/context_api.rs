@@ -142,7 +142,8 @@ fn live_knowledge(st: &AppState) -> anyhow::Result<Vec<index::Hit>> {
         kind: Some(model::KIND_KNOWLEDGE.into()),
         ..Default::default()
     };
-    Ok(st.index.search("", &opts)?.into_iter().filter(|h| h.is_head).collect())
+    // a stranger's words are no context for work: they are read on purpose, marked, in a search
+    Ok(st.index.search("", &opts)?.into_iter().filter(|h| h.is_head && h.origin.is_empty()).collect())
 }
 
 fn sort_lessons(items: &mut [LessonItem]) {
@@ -263,8 +264,11 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
             };
             if let Ok(mut hits) = st.index.search(&search_query, &opts) {
                 let _ = crate::hybrid(&st, &search_query, &opts, limit.max(12), &mut hits).await;
+                let related = st.semantic.as_ref().and_then(|s| s.related);
+                hits.retain(|h| st.index.on_topic(&search_query, h, related));
                 for h in hits {
                     if h.is_head
+                        && h.origin.is_empty()
                         && !is_lesson(&h.tags)
                         && !context_cues::is_retired_or_superseded(&h)
                         && context_cues::admits_repo(&h.tags, &cues)
@@ -309,6 +313,11 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                         matched_reasons.push("recent".into());
                     }
                     FactItem { hit: h, cue_score, matched_reasons }
+                })
+                // asked about a topic, an entry does not answer it by being new or of the same repo
+                .filter(|item| {
+                    let mut asked = [Some(topic), cues.failure.as_deref()].into_iter().flatten();
+                    topic.is_empty() || asked.any(|text| st.index.on_topic(text, &item.hit, None))
                 })
                 .collect();
             ws_entries.sort_by(|a, b| {

@@ -9,6 +9,7 @@
  */
 
 use crate::deadline::Deadline;
+use crate::expiry;
 use crate::model::{Entry, Window, KIND_KNOWLEDGE};
 use crate::store::Store;
 use anyhow::Result;
@@ -24,6 +25,11 @@ use tantivy::tokenizer::{Language, LowerCaser, SimpleTokenizer, Stemmer, TextAna
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 use tantivy::{Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocument, Term};
+
+#[path = "index_rank.rs"]
+mod rank;
+#[path = "index_words.rs"]
+mod words;
 
 /// English stemmer: entries are written in English (the write path refuses any
 /// other script), so "certificates" finds "certificate". Identifiers
@@ -87,6 +93,9 @@ pub struct Fields {
     is_head: Field,
     updated_at: Field,
     event_date: Field,
+    /// Unix seconds; `expiry::NEVER` without a term, so one range clause serves every search.
+    expires_at: Field,
+    origin: Field,
 }
 
 /// Retracted knowledge: key -> (committed_at, seq) of every deletion. Not a
@@ -168,8 +177,19 @@ pub struct Hit {
     /// The day the thing described happened; `updated_at` is when the text last changed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub event_date: String,
+    /// When it stops holding; `expired` once that is past.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub expires: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
+    /// `untrusted`: the words are a stranger's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub origin: String,
     pub updated_at: String,
     pub score: f32,
+    /// How close the entry is by meaning; None when only words found it.
+    #[serde(skip)]
+    pub cosine: Option<f32>,
 }
 
 #[derive(Default, Clone)]
@@ -188,6 +208,8 @@ pub struct SearchOpts {
     /// nor `as_of` (one instant) can express.
     pub changed_between: Option<(i64, i64)>,
     pub limit: usize,
+    /// Also return the live entries whose term is past, marked.
+    pub expired: bool,
     /// Order by commit time instead of relevance ("what changed lately").
     pub recent: bool,
     /// Exact filters; None = no filter.
@@ -243,7 +265,15 @@ fn build_schema() -> Schema {
     sb.add_u64_field("is_head", INDEXED | STORED | FAST);
     sb.add_text_field("updated_at", TextOptions::default().set_stored());
     sb.add_text_field("event_date", TextOptions::default().set_stored());
+    sb.add_i64_field("expires_at", INDEXED | STORED | FAST);
+    sb.add_text_field("origin", STRING | STORED);
     sb.build()
+}
+
+/// Entries whose term, if they have one, ends after `at`.
+fn holds_at(at: i64) -> (Occur, Box<dyn Query>) {
+    let after = std::ops::Bound::Excluded(at);
+    (Occur::Must, Box::new(RangeQuery::new_i64_bounds("expires_at".to_string(), after, std::ops::Bound::Unbounded)))
 }
 
 fn head_doc_id(key: &str) -> String {
@@ -376,6 +406,8 @@ impl SearchIndex {
             is_head: f("is_head"),
             updated_at: f("updated_at"),
             event_date: f("event_date"),
+            expires_at: f("expires_at"),
+            origin: f("origin"),
         };
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
         let generation = Generation { searcher: reader.searcher(), tombstones: HashMap::new() };
@@ -482,6 +514,8 @@ impl SearchIndex {
         d.add_u64(self.fields.is_head, is_head as u64);
         d.add_text(self.fields.updated_at, &e.updated_at);
         d.add_text(self.fields.event_date, &e.event_date);
+        d.add_i64(self.fields.expires_at, expiry::end(&e.expires));
+        d.add_text(self.fields.origin, &e.origin);
         d
     }
 
@@ -589,8 +623,9 @@ impl SearchIndex {
         Ok((live, hist.len()))
     }
 
-    /// The live doc of one key (tree version, or the archived latest).
-    pub fn get_live(&self, key: &str) -> Result<Option<Hit>> {
+    /// The live doc of one key (tree version, or the archived latest). One past its term
+    /// only when `expired` asks for it.
+    pub fn get_live(&self, key: &str, expired: bool) -> Result<Option<Hit>> {
         let searcher = self.reader.searcher();
         let q = TermQuery::new(
             Term::from_field_text(self.fields.doc_id, &head_doc_id(key)),
@@ -599,7 +634,7 @@ impl SearchIndex {
         let top = searcher.search(&q, &TopDocs::with_limit(1))?;
         match top.first() {
             None => Ok(None),
-            Some((score, addr)) => Ok(Some(self.to_hit(&searcher, *addr, *score)?)),
+            Some((score, addr)) => Ok(Some(self.to_hit(&searcher, *addr, *score)?).filter(|h| expired || !h.expired)),
         }
     }
 
@@ -672,6 +707,12 @@ impl SearchIndex {
             ));
         }
         clauses.extend(self.filter_clauses(opts));
+        // a question about one moment asks what held then; one about versions asks for all
+        match as_of {
+            Some(at) => clauses.push(holds_at(at)),
+            None if !versioned && !opts.expired => clauses.push(holds_at(chrono::Utc::now().timestamp())),
+            None => {}
+        }
         let query = BooleanQuery::new(clauses);
         let limit = opts.limit.max(1);
         // An as_of or changed_between answer is one document per key, and which
@@ -696,7 +737,7 @@ impl SearchIndex {
                 .map(|(_seq, addr)| (0.0f32, addr))
                 .collect()
         } else {
-            searcher.search(&query, &TopDocs::with_limit(fetch))?
+            self.ranked(&searcher, &query, fetch)?
         };
         // as_of is a snapshot question: which version of each key was current
         // at T is decided first, and only that version is asked whether it
@@ -735,6 +776,9 @@ impl SearchIndex {
             )),
         )];
         clauses.extend(self.filter_clauses(opts));
+        if !opts.expired {
+            clauses.push(holds_at(chrono::Utc::now().timestamp()));
+        }
         let addrs = searcher.search(&BooleanQuery::new(clauses), &DocSetCollector)?;
         let mut columns = HashMap::new();
         let mut keys = HashSet::with_capacity(addrs.len());
@@ -928,6 +972,7 @@ impl SearchIndex {
         let multi = |f: Field| -> Vec<String> {
             doc.get_all(f).filter_map(|v| v.as_str()).map(String::from).collect()
         };
+        let ends = doc.get_first(self.fields.expires_at).and_then(|v| v.as_i64()).unwrap_or(expiry::NEVER);
         Ok(Hit {
             key: text(self.fields.key),
             title: text(self.fields.title),
@@ -958,7 +1003,11 @@ impl SearchIndex {
             is_head: doc.get_first(self.fields.is_head).and_then(|v| v.as_u64()).unwrap_or(0) == 1,
             updated_at: text(self.fields.updated_at),
             event_date: text(self.fields.event_date),
+            expires: if ends == expiry::NEVER { String::new() } else { iso(ends).replace("+00:00", "Z") },
+            expired: ends <= chrono::Utc::now().timestamp(),
+            origin: text(self.fields.origin),
             score,
+            cosine: None,
         })
     }
 }
@@ -1256,7 +1305,7 @@ mod tests {
         assert_eq!(hits[0].key, "inc-2026-07-20-oom");
         assert!(hits[0].is_head);
         assert_eq!(hits[0].status, "resolved");
-        assert!(index.get_live("inc-2026-07-20-oom").unwrap().is_some());
+        assert!(index.get_live("inc-2026-07-20-oom", false).unwrap().is_some());
 
         // the retracted note is not, while the kept one answers the same query;
         // history still holds both
@@ -1268,7 +1317,7 @@ mod tests {
         let mut past = keys(index.search("retracted statement", &o(true)).unwrap());
         past.sort();
         assert_eq!(past, ["gone-note", "kept-note"]);
-        assert!(index.get_live("gone-note").unwrap().is_none());
+        assert!(index.get_live("gone-note", false).unwrap().is_none());
     }
 
     // the key set a filtered hybrid search picks from: live documents only

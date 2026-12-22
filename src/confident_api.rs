@@ -79,7 +79,7 @@ const LESSON_WINDOW: usize = 150;
 /// the check shows it whether or not anyone asked about the same step before.
 async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
     let is_lesson =
-        |h: &crate::index::Hit| h.tags.iter().any(|t| t.eq_ignore_ascii_case(crate::brief::LESSON_TAG));
+        |h: &crate::index::Hit| h.origin.is_empty() && h.tags.iter().any(|t| t.eq_ignore_ascii_case(crate::brief::LESSON_TAG));
     let mut found: Vec<crate::index::Hit> = Vec::new();
     if let Some(sem) = st.semantic.as_ref() {
         // The similarity is computed over the whole base anyway; a wide window only
@@ -90,7 +90,7 @@ async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
                     if found.len() >= LESSONS_IN_CHECK {
                         break;
                     }
-                    if let Ok(Some(h)) = st.index.get_live(&key) {
+                    if let Ok(Some(h)) = st.index.get_live(&key, false) {
                         if is_lesson(&h) {
                             found.push(h);
                         }
@@ -106,7 +106,7 @@ async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
         limit: LESSONS_IN_CHECK,
         ..Default::default()
     };
-    for h in st.index.search(gist, &opts).unwrap_or_default().into_iter().filter(|h| h.is_head) {
+    for h in st.index.search(gist, &opts).unwrap_or_default().into_iter().filter(|h| h.is_head && is_lesson(h)) {
         if found.len() < LESSONS_IN_CHECK && !found.iter().any(|f| f.key == h.key) {
             found.push(h);
         }

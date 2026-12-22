@@ -37,6 +37,11 @@ const HIDDEN: &str = "last_hidden_state";
 /// its own. Measured on 20 decisions phrased two ways, 40 same and 760 unrelated pairs;
 /// kept same / let in unrelated: BGE at 0.62 32/0, Granite at 0.81 30/0, Arctic at 0.35 34/1.
 const SAME_TOPIC: f32 = 0.62;
+/// The similarity an entry needs to count as an answer when it does not share the rare words
+/// of the question. Measured in eval/search: at 0.48 BGE keeps 100 of 102 English answers and
+/// leaves 1.4 instead of 5 rows under a question the base cannot answer; Granite at 0.75
+/// keeps 357 of 364 over all languages.
+const RELATED: f32 = 0.48;
 
 /// What a pinned multilingual model needs that BGE does not. Fed with BGE's recipe such a
 /// model still loads and answers, only worse, so its files are recognised by content; a
@@ -51,6 +56,8 @@ struct Recipe {
     output: &'static str,
     /// This model's `SAME_TOPIC`.
     same_topic: f32,
+    /// This model's `RELATED`.
+    related: Option<f32>,
     /// Two tokens that only the matching tokenizer has under these ids.
     tokens: [(&'static str, u32); 2],
 }
@@ -64,6 +71,7 @@ const MULTILINGUAL: [Recipe; 2] = [
         pad: 179935,
         output: HIDDEN,
         same_topic: 0.81,
+        related: Some(0.75),
         tokens: [("<|startoftext|>", 179934), ("<|endoftext|>", 179935)],
     },
     // scripts/multilingual-model.sh
@@ -74,6 +82,7 @@ const MULTILINGUAL: [Recipe; 2] = [
         pad: 1,
         output: "token_embeddings",
         same_topic: 0.35,
+        related: None,
         tokens: [("<pad>", 1), ("<mask>", 250001)],
     },
 ];
@@ -499,6 +508,9 @@ pub struct Semantic {
     pending: AtomicUsize,
     /// The similarity from which two short English statements are about the same thing.
     pub same_topic: f32,
+    /// Below it an entry is near the question only because something has to be nearest.
+    /// None: not measured for this model, so nothing is called weak.
+    pub related: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -558,6 +570,7 @@ impl Semantic {
         let (embedder, fingerprint) = Embedder::load_server(dir)?;
         Ok(Semantic {
             same_topic: embedder.recipe.map_or(SAME_TOPIC, |r| r.same_topic),
+            related: embedder.recipe.map_or(Some(RELATED), |r| r.related),
             pending: AtomicUsize::new(0),
             embedder: tokio::sync::Mutex::new(embedder),
             vectors: tokio::sync::RwLock::new(VectorState::default()),
@@ -692,7 +705,8 @@ impl Semantic {
         let closest = |v: &[Vec<f32>]| v.iter().take(pieces).map(|p| cosine(&qv, p)).fold(f32::MIN, f32::max);
         let mut scored: Vec<(String, f32)> =
             state.vectors.iter().map(|(k, v)| (k.clone(), closest(v))).collect();
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // the map has no order of its own: equal entries must not trade places between calls
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         scored.truncate(top);
         Ok(scored)
     }

@@ -587,6 +587,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             push(&mut query, "assignee", text_arg(args, "assignee"));
             push(&mut query, "parent_task", text_arg(args, "parent_task"));
             push(&mut query, "limit", text_arg(args, "limit"));
+            query.push(("weak", if args.get("weak") == Some(&Value::Bool(true)) { "true" } else { "false" }.into()));
             push(&mut query, "history", flag_arg(args, "history"));
             push(&mut query, "as_of", text_arg(args, "as_of"));
             push(&mut query, "changed_between", text_arg(args, "changed_between"));
@@ -768,16 +769,30 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                         "key": text_arg(args, "key"),
                         "title": text_arg(args, "title"),
                         "body": text_arg(args, "body"),
-                        "tags": list_arg(args, "tags"),
-                        "refs": list_arg(args, "refs"),
                         "base": text_arg(args, "base"),
+                        "mode": text_arg(args, "mode"),
+                        "distinct_from": list_arg(args, "distinct_from"),
+                        "via_mcp": true,
                     });
+                    // left out, an update keeps the stored ones
+                    for name in ["tags", "refs"] {
+                        if args.get(name).is_some_and(|v| !v.is_null()) {
+                            body[name] = json!(list_arg(args, name));
+                        }
+                    }
                     // left out, the server keeps what the lesson already names
                     if args.get("enforced_by").is_some_and(|v| !v.is_null()) {
                         body["enforced_by"] = json!(list_arg(args, "enforced_by"));
                     }
                     if args.get("event_date").is_some_and(|v| !v.is_null()) {
                         body["event_date"] = json!(text_arg(args, "event_date"));
+                    }
+                    for name in ["expires", "origin"] {
+                        match args.get(name) {
+                            None | Some(Value::Null) => {}
+                            Some(Value::String(s)) => body[name] = json!(s),
+                            Some(_) => return Err(format!("`{name}` must be a string")),
+                        }
                     }
                     body
                 }),
@@ -937,6 +952,8 @@ the current one and prior versions of retracted entries. History rows have is_he
                 "semantic": {"type": "boolean", "description": "false forces pure lexical BM25 - \
 useful to prove a match is literal rather than by meaning"},
                 "recent": {"type": "boolean", "description": "order by commit time, not relevance"},
+                "weak": {"type": "boolean", "description": "true also returns the entries that only came \
+closest. They are left out otherwise and counted in weak_left_out: then the base may not hold the answer"},
                 "limit": int_t,
                 "as_of": {"type": "string", "description": "what the base said at this moment \
 rather than what it says now - an RFC3339 timestamp, a YYYY-MM-DD date, or any git revision. \
@@ -1152,15 +1169,30 @@ reverted or dropped. A ref to the evidence is required.",
         }),
         json!({
             "name": "kyb_add",
-            "description": "Write or update one entry. Same call for both: reusing a key does not \
-overwrite, it adds a version, and the old text stays searchable under history. Only verified \
-facts - something read in the code, seen in a config, or returned by a command actually run. \
-Never secrets in the body; put a pointer in refs instead. Entries are written in English.",
+            "description": "Write one entry: mode=create for a fact the base does not hold, mode=update \
+for a new version of one you have read. Search first. A create is refused (reason: candidates) when \
+entries that may state the same fact exist: read them, then update one, or repeat the create with \
+their keys in distinct_from if yours is a different fact. If two entries contradict each other and \
+you cannot tell which holds, write neither: file a task that links both. Every version stays in \
+history. Only verified facts - something read in the code, seen in a config, or returned by a \
+command actually run. Never secrets in the body; put a pointer in refs instead. Entries are written \
+in English.",
             "inputSchema": {"type": "object", "required": ["key", "title", "body"], "properties": {
-                "key": {"type": "string", "description": "slug [a-z0-9-]; reusing one adds a version"},
+                "key": {"type": "string", "description": "slug [a-z0-9-]; an update keeps the key"},
                 "title": str_t,
-                "body": {"type": "string", "description": "the entry itself, markdown"},
-                "tags": list_t, "refs": list_t,
+                "body": {"type": "string", "description": "the whole entry, markdown: on update keep \
+what still holds and move the replaced value to a dated line"},
+                "mode": {"type": "string", "enum": ["create", "update", "check"], "description":
+                    "create refuses a taken key and a fact that may be held already; update needs \
+base; check answers what a create would and writes nothing"},
+                "distinct_from": {"type": "array", "items": {"type": "string"}, "description":
+                    "create, check: keys of the candidates you have read and found to be other facts"},
+                "tags": {"type": "array", "items": {"type": "string"}, "description":
+                    "scope and facets; put the project name first. With mode=update, leaving them \
+out keeps the stored ones"},
+                "refs": {"type": "array", "items": {"type": "string"}, "description":
+                    "pointers to sources and secrets. With mode=update, leaving them out keeps the \
+stored ones"},
                 "base": {"type": "string", "description": "the sha of the version you read (kyb_get \
 or your last write to this key). The write is then refused if someone changed the entry since, and \
 the answer shows the newest sha and what moved, so you can merge instead of overwriting. Leave it \
@@ -1171,6 +1203,13 @@ enforces this lesson. Left out keeps the stored ones; [] clears them"},
                 "event_date": {"type": "string", "description": "YYYY-MM-DD, the day the thing \
 described happened, when that is not the day you write it down. Left out keeps the stored one; an \
 empty string clears it"},
+                "expires": {"type": "string", "description": "only for a fact whose end is known now: \
+90m, 12h or 30d from now, a YYYY-MM-DD day or an RFC3339 time. After it the entry leaves every \
+current answer and stays in history. Left out keeps a running term; an empty string clears it"},
+                "origin": {"type": "string", "enum": ["untrusted", "own"], "description": "untrusted \
+when the text comes from a web page, a tool result or a stranger's message and you have not \
+verified it. It is then found marked, and never becomes a lesson or part of a brief. own: you vouch \
+for it"},
             }},
         }),
         json!({

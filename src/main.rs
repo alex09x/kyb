@@ -28,6 +28,7 @@ mod deadline_api;
 mod embed;
 #[cfg(test)]
 mod event_date_tests;
+mod expiry;
 mod export;
 mod index;
 mod journal;
@@ -41,12 +42,16 @@ mod search_eval;
 mod search_eval_filters;
 #[cfg(test)]
 mod search_exact_tests;
+#[cfg(test)]
+mod search_answers_tests;
 mod semantic_pick;
 mod store;
 #[cfg(test)]
 mod tag_regressions;
+mod trust;
 mod verify;
 mod web;
+mod write_guard;
 
 use anyhow::Result;
 use axum::extract::rejection::QueryRejection;
@@ -72,7 +77,7 @@ pub struct AppState {
     semantic: Option<embed::Semantic>,
     /// One lock for ALL writes: Tantivy allows a single IndexWriter and git
     /// commits are strictly sequential anyway. Search takes no locks.
-    writer: Mutex<IndexWriter>,
+    writer: Arc<Mutex<IndexWriter>>,
     pub(crate) audit_path: std::path::PathBuf,
     /// An entry's history is a walk over every commit in the repository; with
     /// thousands of them that is close to a second per request, and the UI asks
@@ -96,6 +101,11 @@ pub struct AppState {
     pub(crate) auth: auth::Auth,
     /// Decision records (confident.rs), all in memory with their vectors.
     confident: confident_index::Index,
+    /// Held by one `mode=create` at a time, from its comparison with the base to its
+    /// vectors: the next one then compares itself with that entry too.
+    creating: Arc<Mutex<()>>,
+    write_rule: write_guard::Rule,
+    lesson_writers: trust::LessonWriters,
 }
 
 /// The link index with what it takes to rebuild it without re-reading history.
@@ -305,7 +315,7 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         index,
         audit,
         semantic,
-        writer: Mutex::new(writer),
+        writer: Arc::new(Mutex::new(writer)),
         audit_path: cfg.audit_path.clone(),
         history_index: std::sync::Mutex::new(None),
         history_gen: std::sync::atomic::AtomicU64::new(0),
@@ -314,6 +324,9 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         note_seq: std::sync::atomic::AtomicU64::new(0),
         auth,
         confident: confident_index::Index::default(),
+        creating: Arc::new(Mutex::new(())),
+        write_rule: write_guard::Rule::from_env()?,
+        lesson_writers: trust::LessonWriters::from_env()?,
     });
     load_confident(&st, &cfg.data_dir);
     // The one full walk over history happens here, not under the first click.
@@ -490,10 +503,21 @@ struct UpsertReq {
     key: String,
     title: String,
     body: String,
+    /// Left out, an update keeps the stored ones; a write without a mode clears them,
+    /// as it always did.
     #[serde(default)]
-    tags: Vec<String>,
+    tags: Option<Vec<String>>,
     #[serde(default)]
-    refs: Vec<String>,
+    refs: Option<Vec<String>>,
+    /// create | update | check, see write_guard.rs. Left out, the write just lands.
+    #[serde(default)]
+    mode: Option<String>,
+    /// create, check: entries the writer has read and found to state something else.
+    #[serde(default)]
+    distinct_from: Vec<String>,
+    /// Set by the MCP tool, whose callers are agents.
+    #[serde(default)]
+    via_mcp: bool,
     /// The version the writer read: the `sha` from `GET /knowledge/<key>` or
     /// from its own last write. When given, the write lands only if that is
     /// still the newest version; left out, the write lands as it always did.
@@ -508,6 +532,13 @@ struct UpsertReq {
     /// so rewording an entry does not lose it. An empty string clears it.
     #[serde(default)]
     event_date: Option<String>,
+    /// Until when it holds, see expiry.rs. Left out, a term that still runs stays. An
+    /// empty string clears it.
+    #[serde(default)]
+    expires: Option<String>,
+    /// Whose words these are, see trust.rs. Left out, the stored origin stays.
+    #[serde(default)]
+    origin: Option<String>,
 }
 
 /// Refuses a write whose `base` is no longer the newest version of `key`:
@@ -583,7 +614,17 @@ type Built = Result<(model::Entry, Value), Reply>;
 /// model computation happens outside the lock and can install its vector only
 /// while that ticket still represents the newest committed version.
 async fn locked_write(st: &Arc<AppState>, build: impl FnOnce(&AppState) -> Built) -> Reply {
-    let mut w = st.writer.lock().await;
+    locked_write_in_turn(st, None, build).await
+}
+
+/// [`locked_write`] that gives `turn` back only once the vectors are in, however long the
+/// reply waited for them.
+async fn locked_write_in_turn(
+    st: &Arc<AppState>,
+    turn: Option<tokio::sync::OwnedMutexGuard<()>>,
+    build: impl FnOnce(&AppState) -> Built,
+) -> Reply {
+    let mut w = st.writer.clone().lock_owned().await;
     let (entry, extra) = match build(st.as_ref()) {
         Ok(built) => built,
         Err(reply) => return reply,
@@ -598,21 +639,16 @@ async fn locked_write(st: &Arc<AppState>, build: impl FnOnce(&AppState) -> Built
     // again after git moved: a scan that began between the first forget and the
     // commit read the old HEAD, and this bump keeps it from being cached
     st.note_write(&key);
-    let pending = match (st.semantic.as_ref(), committed) {
-        (Some(sem), Some(entry)) => {
-            let ticket = sem.begin_upsert(&entry.key).await;
-            Some((ticket, entry))
-        }
-        _ => None,
-    };
-    drop(w);
-    if let Some((ticket, entry)) = pending {
+    if let (true, Some(entry)) = (st.semantic.is_some(), committed) {
         // A task of its own, so a client that hangs up does not leave the entry without
         // vectors. The reply waits for a usual entry, which a search can then find at once,
         // but not for the hundreds of pieces of a huge one.
         let st = st.clone();
         let vectors = tokio::spawn(async move {
+            let _turn = turn;
             let Some(sem) = st.semantic.as_ref() else { return };
+            let ticket = sem.begin_upsert(&entry.key).await;
+            drop(w);
             if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
                 eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
             }
@@ -700,37 +736,85 @@ fn commit_locked(
 }
 
 async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
+    let mode = match write_guard::mode_of(st.write_rule, &r) {
+        Ok(mode) => mode,
+        Err(reply) => return reply,
+    };
+    let draft = write_guard::Draft::of(&r);
+    if mode == Some(write_guard::Mode::Check) {
+        return write_guard::check(&st, &draft, &r).await;
+    }
+    let creating = mode == Some(write_guard::Mode::Create);
+    let updating = mode == Some(write_guard::Mode::Update);
+    // held until this entry has its vectors: the next create has to find them
+    let turn = if creating { Some(st.creating.clone().lock_owned().await) } else { None };
+    let near = if creating { write_guard::by_meaning(&st, &draft).await } else { vec![] };
     // a new lesson is checked against the retired ones once the write is done
-    let lesson = r
+    let lesson = draft
         .tags
         .iter()
         .any(|t| t.eq_ignore_ascii_case(brief::LESSON_TAG));
-    let probe = lesson.then(|| (r.key.clone(), r.title.clone()));
-    let mut reply = locked_write(&st, move |st| {
+    let mut reply = locked_write_in_turn(&st, turn, |st| {
         // an invalid key is refused by validate; it must not reach the disk first
         let stored = model::is_valid_key(&r.key)
             .then(|| st.store.get_committed(&r.key).ok().flatten())
             .flatten();
-        let (kept_by, kept_date) = stored.map(|e| (e.enforced_by, e.event_date)).unwrap_or_default();
-        let entry = model::Entry {
+        let kept = stored.clone().unwrap_or_default();
+        let left_out = |old: &Vec<String>| if updating { old.clone() } else { vec![] };
+        let mut told = vec![];
+        let expires = match &r.expires {
+            Some(term) => expiry::parse(term, chrono::Utc::now())
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))))?,
+            None if expiry::past(&kept.expires) => {
+                told.push(format!("the stored version expired at {}; this one has no term", kept.expires));
+                String::new()
+            }
+            None => kept.expires,
+        };
+        let mut entry = model::Entry {
             key: r.key,
             title: r.title,
-            tags: r.tags,
-            refs: r.refs,
-            enforced_by: r.enforced_by.unwrap_or(kept_by),
-            event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept_date),
+            tags: r.tags.unwrap_or_else(|| left_out(&kept.tags)),
+            refs: r.refs.unwrap_or_else(|| left_out(&kept.refs)),
+            enforced_by: r.enforced_by.unwrap_or(kept.enforced_by),
+            event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept.event_date),
+            expires,
             body: r.body,
             ..Default::default()
         };
         editor_safety::guard_clean_tree(st, &entry.key, Some(&entry))?;
-        if let Some(base) = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        let base = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
+        if let Some(base) = base {
             check_base(st, &entry.key, base)?;
         }
-        Ok((entry, Value::Null))
+        told.extend(trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers)?);
+        let mut extra = json!({});
+        if creating {
+            let elsewhere = write_guard::guard_create(st, &draft, &mut entry, &near)?;
+            if !elsewhere.is_empty() {
+                extra["candidates"] = json!(elsewhere);
+                told.push("the entries in candidates say much the same under other tags. If one states this very fact, update it and retract this one".into());
+            }
+        }
+        if mode.is_none() {
+            told.extend(write_guard::warnings(stored.as_ref(), &entry, base.is_some()));
+        }
+        if !told.is_empty() {
+            extra["warnings"] = json!(told);
+        }
+        if let Some(sha) = stored.and_then(|_| write_guard::restores(st, &entry)) {
+            extra["restores"] = json!(sha);
+        }
+        Ok((entry, extra))
     })
     .await;
-    if let Some((key, title)) = probe.filter(|_| reply.1["action"] == "created") {
-        confident_retire::retired_like(&st, &key, &title, &mut reply.1 .0).await;
+    if reply.1["action"] == "created" {
+        if lesson {
+            confident_retire::retired_like(&st, &draft.key, &draft.title, &mut reply.1 .0).await;
+        }
+        if mode.is_none() {
+            write_guard::point_at_candidates(&st, &draft, &mut reply.1 .0).await;
+        }
     }
     reply
 }
@@ -1461,6 +1545,13 @@ fn entry_json(e: &model::Entry, archived: bool) -> Value {
     if !e.event_date.is_empty() {
         obj.insert("event_date".into(), json!(e.event_date));
     }
+    if !e.expires.is_empty() {
+        obj.insert("expires".into(), json!(e.expires));
+        obj.insert("expired".into(), json!(expiry::past(&e.expires)));
+    }
+    if !e.origin.is_empty() {
+        obj.insert("origin".into(), json!(e.origin));
+    }
     if e.is_task() {
         obj.insert("priority".into(), json!(e.priority));
         obj.insert("blocked_reason".into(), json!(e.blocked_reason));
@@ -1766,6 +1857,10 @@ struct SearchQ {
     /// task filters (exact terms)
     priority: Option<String>,
     assignee: Option<String>,
+    /// weak=false leaves out the hits that only came closest; else they are marked
+    weak: Option<bool>,
+    /// expired=true also returns the entries whose term is past, marked
+    expired: Option<bool>,
     parent_task: Option<String>,
     /// deadlines=false leaves the deadline block off; read by deadline_api::attach
     #[allow(dead_code)]
@@ -1851,6 +1946,15 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         && !q.trim().is_empty()
         && st.semantic.is_some()
         && p.semantic != Some(false);
+    // a page of listings, versions or a snapshot is not a set of answers to a question
+    let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
+    let only_answers = judged && p.weak == Some(false);
+    // without the weak ones an answer below the page moves up into it, from as deep as this
+    let pool = match (only_answers, want_semantic) {
+        (true, _) => (limit * 3).max(48),
+        (false, true) => limit.max(24),
+        (false, false) => limit,
+    };
     // an empty ?kind= from the CLI is "no filter", not "match nothing"
     let norm = |o: &Option<String>| o.clone().filter(|s| !s.trim().is_empty());
     let opts = index::SearchOpts {
@@ -1858,7 +1962,8 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         history,
         as_of,
         changed_between: window,
-        limit: if want_semantic { limit.max(24) } else { limit },
+        expired: p.expired.unwrap_or(false),
+        limit: pool,
         recent,
         kind: norm(&p.kind),
         status: norm(&p.status),
@@ -1873,16 +1978,33 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     };
     let mut semantic_used = false;
     if want_semantic {
-        semantic_used = hybrid(&st, q, &opts, limit, &mut hits).await;
+        semantic_used = hybrid(&st, q, &opts, if only_answers { pool } else { limit }, &mut hits).await;
     }
     // a query that is an entry's key or whole title is a lookup: that entry first.
     // Only for the current state - a past version is found by its words.
     if !recent && !history && as_of.is_none() && window.is_none() {
         exact_first(&st, q, &opts, &mut hits);
     }
-    hits.truncate(limit);
+    if !only_answers {
+        hits.truncate(limit);
+    }
+    let related = st.semantic.as_ref().and_then(|s| s.related);
+    let answers: Vec<bool> = hits.iter().map(|h| !judged || st.index.answers(q, h, related)).collect();
+    let mut weak_left_out = 0;
+    if only_answers {
+        // counted on the page the reader would have seen
+        weak_left_out = answers.iter().take(limit).filter(|strong| !**strong).count();
+        let mut keep = answers.iter();
+        hits.retain(|_| *keep.next().unwrap_or(&true));
+        hits.truncate(limit);
+    }
     let count = hits.len();
     let mut hits = json!(hits);
+    if p.weak != Some(false) {
+        for (h, _) in hits.as_array_mut().into_iter().flatten().zip(&answers).filter(|(_, strong)| !**strong) {
+            h["weak"] = json!(true);
+        }
+    }
     // the current version of an entry says whether its check still holds
     for h in hits.as_array_mut().into_iter().flatten() {
         if h["is_head"] == true {
@@ -1892,7 +2014,16 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
                 verify::status(verify::receipt(&st, &key).as_ref(), &sha)["status"].clone();
         }
     }
-    (StatusCode::OK, Json(json!({"count": count, "semantic": semantic_used, "hits": hits})))
+    let untrusted = trust::note(&hits);
+    let mut answer = json!({"count": count, "semantic": semantic_used, "hits": hits});
+    if let Some(note) = untrusted {
+        answer["untrusted"] = json!(note);
+    }
+    if weak_left_out > 0 {
+        answer["weak_left_out"] = json!(weak_left_out);
+        answer["hint"] = json!("entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them");
+    }
+    (StatusCode::OK, Json(answer))
 }
 
 /// Whether a hit found outside the lexical search (a vector-only candidate,
@@ -1946,7 +2077,7 @@ fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<
             hits.insert(0, h);
         }
         None if model::is_valid_key(q.trim()) => {
-            if let Ok(Some(h)) = st.index.get_live(q.trim()) {
+            if let Ok(Some(h)) = st.index.get_live(q.trim(), opts.expired) {
                 if passes_filters(opts, &h) {
                     hits.insert(0, h);
                 }
@@ -1970,7 +2101,8 @@ async fn hybrid(
 ) -> bool {
     let Some(sem) = st.semantic.as_ref() else { return false };
     let budget = limit.max(24);
-    let filtered = semantic_pick::has_filters(opts);
+    // expired entries keep their vectors, and must not take the places of living ones
+    let filtered = semantic_pick::has_filters(opts) || st.index.some_expired();
     // a filtered search ranks the whole base and spends the budget on keys that
     // pass the filters; cutting first would lose a match just below the cut
     let ranked = match sem.search(q, if filtered { usize::MAX } else { budget }).await {
@@ -2014,7 +2146,7 @@ async fn hybrid(
             // semantic-only candidate: materialize its live doc (tree version
             // or archived latest), but only if it passes the same filters the
             // lexical side applied
-            None => match st.index.get_live(&key) {
+            None => match st.index.get_live(&key, opts.expired) {
                 Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
                 _ => None,
             },
@@ -2023,6 +2155,7 @@ async fn hybrid(
             // report similarity when we have one: it explains the placement
             if let Some(s) = sims.get(h.key.as_str()) {
                 h.score = *s;
+                h.cosine = Some(*s);
             }
             hits.push(h);
             if hits.len() >= limit {
@@ -2073,6 +2206,11 @@ async fn remove(State(st): St, Path(key): Path<String>) -> Reply {
     // retraction - it leaves the default search - and takes the admin role.
     if entry.kind == model::KIND_KNOWLEDGE && auth::role() < auth::Role::Admin {
         return (StatusCode::FORBIDDEN, Json(json!({"error": "retracting a knowledge entry needs the admin role", "needs": "admin"})));
+    }
+    if trust::is_lesson(&entry.tags) {
+        if let Err(reply) = st.lesson_writers.admit() {
+            return reply;
+        }
     }
     // both branches change the key's git history: a deletion or an archive commit.
     // Forgotten before (no stale answer is served meanwhile) and after (no scan
@@ -2168,7 +2306,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 18] = [
+const CAPABILITIES: [&str; 21] = [
     "as_of",
     "base",
     "brief",
@@ -2183,10 +2321,13 @@ const CAPABILITIES: [&str; 18] = [
     "diff",
     "enforced_by",
     "event_date",
+    "expires",
     "export",
     "lesson_drafts",
     "lessons",
+    "origin",
     "verify",
+    "write_mode",
 ];
 
 async fn healthz(State(st): St) -> Reply {
@@ -4574,10 +4715,13 @@ mod published_claims {
             ("diff", "/knowledge/svc/diff"),
             ("enforced_by", "/knowledge/svc"),
             ("event_date", "/knowledge/svc"),
+            ("expires", "/knowledge/svc"),
             ("export", "/export"),
             ("lesson_drafts", "/lessons/drafts?workspace=orders-api"),
             ("lessons", "/brief?workspace=orders-api"),
+            ("origin", "/knowledge/svc"),
             ("verify", "/knowledge/svc/verification"),
+            ("write_mode", "/knowledge/svc"),
         ];
         assert_eq!(probes.len(), super::CAPABILITIES.len(), "a capability was added without a probe");
 
