@@ -446,9 +446,11 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb query "text" [--tag a,b] [--history] [--as-of DATE|SHA] [--changed-between A,B] [--recent] [--limit N]
             [--kind knowledge|incident|task] [--status S] [--service X]
             [--priority P] [--assignee A] [--parent task-<slug>]
+            [--superseded]                          (also the entries another one took the place of, marked)
+            [--features none|NAME,...]              (only these parts of the search, to compare; /healthz lists those that are on)
   kyb tags                                          (which topics the base covers)
   kyb add --create --key <slug> --title "..." [--tags a,b] [--refs r1,r2] [--distinct-from k1,k2] [--event-date YYYY-MM-DD]
-          [--expires 12h|30d|YYYY-MM-DD] [--origin untrusted|own]
+          [--expires 12h|30d|YYYY-MM-DD] [--origin untrusted|own] [--supersedes key@sha,... [--supersedes-anyway key,...]]
                                                     (body on stdin; a new fact. Refused if the key is taken or the base may hold
                                                      the fact already: read the candidates, then update one, or name them as distinct)
   kyb add --update --base <sha> --key <slug> --title "..." [--tags a,b] [--refs r1,r2]
@@ -458,7 +460,10 @@ kyb — Know Your Business (our infrastructure knowledge base)
                                                     (--event-date: the day it happened, apart from the day it is written;
                                                      --expires: only for a fact whose end is known, after it the entry leaves
                                                      current answers and stays in history; --origin untrusted: text from a page,
-                                                     a tool result or a stranger, found marked and never a rule)
+                                                     a tool result or a stranger, found marked and never a rule;
+                                                     --supersedes: entries under other keys this one replaces as a whole. They leave
+                                                     current answers and stay in history. Refused while one states something yours
+                                                     does not: say it again, or read it and pass its key in --supersedes-anyway)
   kyb get <key> [--at <sha>]
   kyb verify <key> --how "<command and result, commit or file read>" [--sha <version checked>]
                                                     (a receipt for this version; it reads stale once the entry changes)
@@ -579,11 +584,13 @@ case "$cmd" in
   query|q)
     text="${1:-}"; [ $# -gt 0 ] && shift || true
     tag=""; history="false"; as_of=""; changed=""; limit="10"; sort=""; kind=""; status=""; service=""
-    priority=""; assignee=""; parent=""
+    priority=""; assignee=""; parent=""; superseded=""; features=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --tag|--tags) tag="$2"; shift 2 ;;
         --history) history="true"; shift ;;
+        --superseded) superseded=1; shift ;;
+        --features) features="${2:-}"; shift 2 ;;
         --as-of) as_of="${2:-}"; shift 2 ;;
         --changed-between) changed="${2:-}"; shift 2 ;;
         --limit) limit="$2"; shift 2 ;;
@@ -599,14 +606,16 @@ case "$cmd" in
     done
     [ -z "$as_of" ]  || require_capability as_of "--as-of" "An older server ignores a parameter it does not know and answers as if it were absent, so you would get CURRENT data as the answer to a question about the past."
     [ -z "$changed" ] || require_capability changed_between "--changed-between" "An older server ignores a parameter it does not know and answers as if it were absent, so you would get CURRENT data as the answer to a question about the past."
+    [ -z "$superseded" ] || require_capability superseded "--superseded" "An older server refuses a parameter it does not know. It follows no replacements either: its answers hold every entry anyway."
+    [ -z "$features" ] || require_capability features "--features" "An older server refuses a parameter it does not know, and has no parts of the search to switch."
     deadlines_param
-    kyb_curl "$BASE/search?q=$(urlenc "$text")&tag=$(urlenc "$tag")&history=$history&as_of=$(urlenc "$as_of")&changed_between=$(urlenc "$changed")&limit=$limit&sort=$sort&kind=$(urlenc "$kind")&status=$(urlenc "$status")&service=$(urlenc "$service")&priority=$(urlenc "$priority")&assignee=$(urlenc "$assignee")&parent_task=$(urlenc "$parent")$DL" | show
+    kyb_curl "$BASE/search?q=$(urlenc "$text")&tag=$(urlenc "$tag")&history=$history&as_of=$(urlenc "$as_of")&changed_between=$(urlenc "$changed")&limit=$limit&sort=$sort&kind=$(urlenc "$kind")&status=$(urlenc "$status")&service=$(urlenc "$service")&priority=$(urlenc "$priority")&assignee=$(urlenc "$assignee")&parent_task=$(urlenc "$parent")${superseded:+&superseded=true}${features:+&features=$(urlenc "$features")}$DL" | show
     ;;
   tags)
     kyb_curl "$BASE/tags" | pretty
     ;;
   add)
-    key=""; title=""; tags=""; refs=""; base=""; mode=""; distinct=""; given=""; enforced_by=""; enforced_set=""; event_date=""; event_set=""; expires=""; origin=""
+    key=""; title=""; tags=""; refs=""; base=""; mode=""; distinct=""; given=""; enforced_by=""; enforced_set=""; event_date=""; event_set=""; expires=""; origin=""; supersedes=""; anyway=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --key) key="$2"; shift 2 ;;
@@ -622,6 +631,8 @@ case "$cmd" in
         --event-date) event_date="$2"; event_set=1; shift 2 ;;
         --expires) expires="$2"; given="$given expires"; shift 2 ;;
         --origin) origin="$2"; given="$given origin"; shift 2 ;;
+        --supersedes) supersedes="$2"; given="$given supersedes"; shift 2 ;;
+        --supersedes-anyway) anyway="$2"; shift 2 ;;
         *) die "add: unknown flag $1" ;;
       esac
     done
@@ -634,8 +645,9 @@ case "$cmd" in
     [ -z "$event_set" ] || require_capability event_date "--event-date" "An older server would store the entry and silently drop the date."
     case "$given" in *expires*) require_capability expires "--expires" "An older server would store the entry and keep it current for good." ;; esac
     case "$given" in *origin*) require_capability origin "--origin" "An older server would store a stranger's text as if you had vouched for it." ;; esac
+    case "$given" in *supersedes*) require_capability supersedes "--supersedes" "An older server would store the entry and leave the old one in current answers." ;; esac
     body="$(cat)"
-    payload="$(BODY="$body" MODE="$mode" DISTINCT="$distinct" GIVEN="$given" EXPIRES="$expires" ORIGIN="$origin" python3 -c '
+    payload="$(BODY="$body" MODE="$mode" DISTINCT="$distinct" GIVEN="$given" EXPIRES="$expires" ORIGIN="$origin" SUPERSEDES="$supersedes" ANYWAY="$anyway" python3 -c '
 import json, os, sys
 key, title, tags, refs, base, enforced_by, enforced_set, event_date, event_set = sys.argv[1:10]
 req = {
@@ -659,6 +671,11 @@ if enforced_set:
 if event_set:
     req["event_date"] = event_date
 req.update({name: os.environ[name.upper()] for name in ("expires", "origin") if name in given})
+# left out, the server keeps what the entry replaced before; "" clears it
+if "supersedes" in given:
+    req["supersedes"] = split(os.environ["SUPERSEDES"])
+if os.environ["ANYWAY"]:
+    req["supersedes_anyway"] = split(os.environ["ANYWAY"])
 print(json.dumps(req))' "$key" "$title" "$tags" "$refs" "$base" "$enforced_by" "$enforced_set" "$event_date" "$event_set")"
     kyb_curl -X POST "$BASE/knowledge" -H 'content-type: application/json' -d "$payload" | pretty
     ;;

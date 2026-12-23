@@ -8,10 +8,13 @@
  * SPDX-License-Identifier: MIT
  */
 
+mod asking;
 mod audit;
 mod auth;
 mod brief;
 mod brief_api;
+mod chains;
+mod codes;
 mod context_api;
 mod context_cues;
 mod editor_safety;
@@ -30,13 +33,18 @@ mod embed;
 mod event_date_tests;
 mod expiry;
 mod export;
+mod features;
+mod fusion;
 mod index;
 mod journal;
 mod links;
+mod look;
 mod mcp;
 mod model;
+mod names;
 mod passages;
 mod query_text;
+mod rerank;
 #[cfg(test)]
 mod search_eval;
 #[cfg(test)]
@@ -46,12 +54,20 @@ mod search_exact_tests;
 #[cfg(test)]
 mod search_answers_tests;
 mod semantic_pick;
+mod doubt;
+mod statement;
 mod store;
+mod supersede;
 #[cfg(test)]
 mod tag_regressions;
+mod then;
+mod then_past;
+mod title;
 mod trust;
+mod verdict;
 mod verify;
 mod web;
+mod when;
 mod write_guard;
 
 use anyhow::Result;
@@ -107,6 +123,8 @@ pub struct AppState {
     creating: Arc<Mutex<()>>,
     write_rule: write_guard::Rule,
     lesson_writers: trust::LessonWriters,
+    features: features::Features,
+    reranker: Option<Arc<rerank::Reranker>>,
 }
 
 /// The link index with what it takes to rebuild it without re-reading history.
@@ -289,7 +307,9 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
     let store = store::Store::open(&cfg.data_dir)?;
     // after the canon exists: a link into it is then seen leading there
     auth.refuse_inside(&cfg.data_dir)?;
-    let index = index::SearchIndex::open_or_create(&cfg.index_dir)?;
+    let features = features::Features::from_env()?;
+    let mut index = index::SearchIndex::open_or_create(&cfg.index_dir)?;
+    index.follow_supersedes = features.supersedes;
     let mut writer = index.writer()?;
     // the canon may have been hand-edited while the service was down —
     // always rebuild on start
@@ -311,6 +331,7 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
             None
         }
     };
+    let reranker = rerank::Reranker::from_env(semantic.is_some());
     let st = Arc::new(AppState {
         store,
         index,
@@ -328,6 +349,8 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         creating: Arc::new(Mutex::new(())),
         write_rule: write_guard::Rule::from_env()?,
         lesson_writers: trust::LessonWriters::from_env()?,
+        features,
+        reranker,
     });
     load_confident(&st, &cfg.data_dir);
     // The one full walk over history happens here, not under the first click.
@@ -540,6 +563,13 @@ struct UpsertReq {
     /// Whose words these are, see trust.rs. Left out, the stored origin stays.
     #[serde(default)]
     origin: Option<String>,
+    /// The entries this one takes the place of, as `key@sha`, see supersede.rs. Left out,
+    /// what it replaced before stays. An empty list clears it.
+    #[serde(default)]
+    supersedes: Option<Vec<String>>,
+    /// Keys among them whose doubts the writer has read.
+    #[serde(default)]
+    supersedes_anyway: Vec<String>,
 }
 
 /// Refuses a write whose `base` is no longer the newest version of `key`:
@@ -789,7 +819,9 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
             check_base(st, &entry.key, base)?;
         }
         told.extend(trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers)?);
-        let mut extra = json!({});
+        let asked = supersede::Asked { named: r.supersedes.as_deref(), anyway: &r.supersedes_anyway };
+        let mut extra = supersede::settle(st, &mut entry, stored.as_ref(), asked)?;
+        told.extend(supersede::guard_revival(st, &entry, stored.as_ref(), mode.is_some())?);
         if creating {
             let elsewhere = write_guard::guard_create(st, &draft, &mut entry, &near)?;
             if !elsewhere.is_empty() {
@@ -1553,6 +1585,9 @@ fn entry_json(e: &model::Entry, archived: bool) -> Value {
     if !e.origin.is_empty() {
         obj.insert("origin".into(), json!(e.origin));
     }
+    if !e.supersedes.is_empty() {
+        obj.insert("supersedes".into(), json!(e.supersedes));
+    }
     if e.is_task() {
         obj.insert("priority".into(), json!(e.priority));
         obj.insert("blocked_reason".into(), json!(e.blocked_reason));
@@ -1596,6 +1631,9 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
                     Err(e) => return err500(e),
                 }
                 out["verification"] = verify::current(&st, &key);
+                if let Some(by) = st.index.replaced(&key) {
+                    out["superseded"] = json!(by);
+                }
                 if let Ok(ts) = st.store.working_tree_state(&key) {
                     if ts != store::TreeState::Clean {
                         out["dirty"] = json!(true);
@@ -1862,7 +1900,11 @@ struct SearchQ {
     weak: Option<bool>,
     /// expired=true also returns the entries whose term is past, marked
     expired: Option<bool>,
+    /// superseded=true also returns the entries another one took the place of, marked
+    superseded: Option<bool>,
     parent_task: Option<String>,
+    /// features=<names>|none: the parts of the search to use for this request, see features.rs
+    features: Option<String>,
     /// deadlines=false leaves the deadline block off; read by deadline_api::attach
     #[allow(dead_code)]
     deadlines: Option<bool>,
@@ -1874,6 +1916,18 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         .map(|t| t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
     let q = p.q.as_deref().unwrap_or("");
+    let features = match features::Features::parse(p.features.as_deref().unwrap_or_default()) {
+        Ok(Some(named)) if named.supersedes && !st.index.follow_supersedes => {
+            let error = "features: this server does not follow supersedes (KYB_FEATURES), so a request cannot either";
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+        }
+        Ok(Some(named)) if named.rerank && st.reranker.is_none() => {
+            let error = "features: this server has no reranker (KYB_RERANKER)";
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+        }
+        Ok(named) => named.unwrap_or(st.features),
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))),
+    };
     // Exact tag listings serve the console across all three entry kinds.
     // Text/semantic searches keep their existing small result budget.
     let max_limit = if q.trim().is_empty() && !tags.is_empty() { 1000 } else { 100 };
@@ -1964,6 +2018,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         as_of,
         changed_between: window,
         expired: p.expired.unwrap_or(false),
+        superseded: p.superseded.unwrap_or(false) || !features.supersedes,
         limit: pool,
         recent,
         kind: norm(&p.kind),
@@ -1972,14 +2027,20 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         priority: norm(&p.priority),
         assignee: norm(&p.assignee),
         parent_task: norm(&p.parent_task),
+        plain: features.plain,
     };
-    let mut hits = match st.index.search(q, &opts) {
+    let named = match st.index.named(q, judged && features.unknown, judged && features.codes && p.semantic != Some(false)) {
+        Err(e) => return err500(e),
+        Ok(named) => named,
+    };
+    let mut hits = match st.index.search_named(q, &named, st.semantic.is_none(), &opts) {
         Err(e) => return err500(e),
         Ok(h) => h,
     };
-    let mut semantic_used = false;
+    let mut used = Used::default();
     if want_semantic {
-        semantic_used = hybrid(&st, q, &opts, if only_answers { pool } else { limit }, &mut hits).await;
+        let page = if only_answers { pool } else { limit };
+        used = hybrid(&st, (q, &named), &opts, features, page, &mut hits).await;
     }
     // a query that is an entry's key or whole title is a lookup: that entry first.
     // Only for the current state - a past version is found by its words.
@@ -1990,20 +2051,50 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         hits.truncate(limit);
     }
     let related = st.semantic.as_ref().and_then(|s| s.related);
-    let answers: Vec<bool> = hits.iter().map(|h| !judged || st.index.answers(q, h, related)).collect();
-    let mut weak_left_out = 0;
-    if only_answers {
-        // counted on the page the reader would have seen
-        weak_left_out = answers.iter().take(limit).filter(|strong| !**strong).count();
-        let mut keep = answers.iter();
-        hits.retain(|_| *keep.next().unwrap_or(&true));
-        hits.truncate(limit);
+    let when = if judged && features.then { when::asked(q, chrono::Utc::now()) } else { None };
+    let (mut kinds, mut judged_by) = (vec![], None);
+    if judged {
+        // the words that say when say nothing about how well a hit fits the rest
+        let mut apart = when.as_ref().map(|when| st.index.terms(&when.apart)).unwrap_or_default();
+        apart.extend(named.apart.iter().cloned());
+        let asked = st.index.asked_of(q, &features.parts(q), &named, &apart);
+        kinds = match verdict::kinds(&st.index, &asked, &named.unknown, &hits, related) {
+            Ok(kinds) => kinds,
+            Err(e) => return err500(e),
+        };
+        judged_by = Some(asked);
+    }
+    let mut page = verdict::Page::sort_out(&mut hits, &mut kinds, limit, only_answers);
+    if let Some(asked) = &judged_by {
+        page.quote(&st, asked, used.question.as_deref()).await;
     }
     let count = hits.len();
+    // a question about the past is answered by the versions of then, not by what is linked today,
+    // and a search by words that was asked for outright stays what it was
+    let follow = features.chains && when.is_none() && p.semantic != Some(false);
+    let chains = match &judged_by {
+        Some(asked) if follow => {
+            let meaning = used.question.as_deref().zip(used.scale);
+            let answers = hits.iter().zip(&kinds).enumerate().filter(|(_, (h, kind))| h.is_head && **kind == verdict::Kind::Answer);
+            let starts = answers.take(chains::STARTS).map(|(place, (h, _))| (place, h.clone())).collect();
+            let on_page = hits.iter().map(|h| h.key.clone()).collect();
+            chains::say(&st, &chains::Question { text: q, asked, meaning }, starts, &on_page, &opts).await
+        }
+        _ => None,
+    };
+    let then = match when {
+        Some(when) => {
+            let answers = hits.iter().zip(&kinds).filter(|(h, kind)| h.is_head && **kind == verdict::Kind::Answer);
+            then::say(&st, q, used.question.as_deref(), when, answers.map(|(h, _)| h.key.clone()).collect(), &opts).await
+        }
+        None => None,
+    };
     let mut hits = json!(hits);
-    if p.weak != Some(false) {
-        for (h, _) in hits.as_array_mut().into_iter().flatten().zip(&answers).filter(|(_, strong)| !**strong) {
-            h["weak"] = json!(true);
+    for (h, kind) in hits.as_array_mut().into_iter().flatten().zip(&kinds) {
+        match kind {
+            verdict::Kind::Answer => {}
+            verdict::Kind::Weak => h["weak"] = json!(true),
+            verdict::Kind::Near(lacks) => h["lacks"] = json!(lacks),
         }
     }
     // the current version of an entry says whether its check still holds
@@ -2013,16 +2104,29 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
             let sha = h["sha"].as_str().unwrap_or_default().to_string();
             h["verification"] =
                 verify::status(verify::receipt(&st, &key).as_ref(), &sha)["status"].clone();
+            if let Some(by) = st.index.replaced(&key).filter(|_| p.superseded == Some(true)) {
+                h["superseded"] = json!(by);
+            }
         }
     }
-    let untrusted = trust::note(&hits);
-    let mut answer = json!({"count": count, "semantic": semantic_used, "hits": hits});
+    let mut answer = json!({"count": count, "semantic": used.semantic, "hits": hits});
+    if let Some(then) = then {
+        answer["then"] = then;
+    }
+    if let Some(chains) = chains {
+        answer["chains"] = chains;
+    }
+    if used.reranker {
+        answer["reranked"] = json!(true);
+    }
+    if !named.codes.is_empty() {
+        answer["codes"] = json!(named.codes.iter().map(|code| &code.text).collect::<Vec<_>>());
+    }
+    page.tell(&st.index, features.unknown && judged, only_answers, &named.unknown, &mut answer);
+    let told = [&answer["hits"], &answer["then"]["statements"], &answer["near"], &answer["chains"]["entries"]];
+    let untrusted = told.into_iter().find_map(trust::note);
     if let Some(note) = untrusted {
         answer["untrusted"] = json!(note);
-    }
-    if weak_left_out > 0 {
-        answer["weak_left_out"] = json!(weak_left_out);
-        answer["hint"] = json!("entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them");
     }
     (StatusCode::OK, Json(answer))
 }
@@ -2078,7 +2182,11 @@ fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<
             hits.insert(0, h);
         }
         None if model::is_valid_key(q.trim()) => {
-            if let Ok(Some(h)) = st.index.get_live(q.trim(), opts.expired) {
+            // the key of a replaced entry leads to the one that replaced it
+            let by = if opts.superseded { None } else { st.index.replaced(q.trim()) };
+            let key = by.as_ref().map_or(q.trim(), |r| r.by.as_str());
+            hits.retain(|h| h.key != key);
+            if let Ok(Some(h)) = st.index.get_live(key, opts) {
                 if passes_filters(opts, &h) {
                     hits.insert(0, h);
                 }
@@ -2088,6 +2196,17 @@ fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<
     }
 }
 
+/// Which models had a part in a search.
+#[derive(Default)]
+struct Used {
+    semantic: bool,
+    reranker: bool,
+    /// The vector of the question, for whoever compares it with something else, and what
+    /// counts as near it.
+    question: Option<Vec<f32>>,
+    scale: Option<fusion::Scale>,
+}
+
 /// Blend lexical hits with vector search over the whole base.
 ///
 /// The vector side can contribute entries BM25 never saw — that is the point:
@@ -2095,24 +2214,28 @@ fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<
 /// a valid answer, so a broken model just means plain BM25.
 async fn hybrid(
     st: &Arc<AppState>,
-    q: &str,
+    (q, named): (&str, &index::Named),
     opts: &index::SearchOpts,
+    features: features::Features,
     limit: usize,
     hits: &mut Vec<index::Hit>,
-) -> bool {
-    let Some(sem) = st.semantic.as_ref() else { return false };
+) -> Used {
+    let Some(sem) = st.semantic.as_ref() else { return Used::default() };
     let budget = limit.max(24);
-    // expired entries keep their vectors, and must not take the places of living ones
-    let filtered = semantic_pick::has_filters(opts) || st.index.some_expired();
-    // a filtered search ranks the whole base and spends the budget on keys that
-    // pass the filters; cutting first would lose a match just below the cut
-    let ranked = match sem.search(q, if filtered { usize::MAX } else { budget }).await {
-        Ok(s) => s,
+    // expired and replaced entries keep their vectors, and must not take the places of others
+    let filtered = semantic_pick::has_filters(opts)
+        || st.index.some_expired()
+        || !opts.superseded && st.index.some_replaced();
+    let question = match sem.embed_query(q).await {
+        Ok(vector) => vector,
         Err(e) => {
             eprintln!("kyb: semantic search skipped: {e:#}");
-            return false;
+            return Used::default();
         }
     };
+    // a filtered search ranks the whole base and spends the budget on keys that
+    // pass the filters; cutting first would lose a match just below the cut
+    let ranked = sem.nearest(&question, if filtered { usize::MAX } else { budget }, usize::MAX).await;
     // one index query names every live key that passes the filters; only the
     // picked ones are read in full below. It runs off the async workers, since
     // a broad filter (kind=knowledge) matches most of the base.
@@ -2123,11 +2246,11 @@ async fn hybrid(
             Ok(Ok(keys)) => keys,
             Ok(Err(e)) => {
                 eprintln!("kyb: semantic search skipped: {e:#}");
-                return false;
+                return Used::default();
             }
             Err(e) => {
                 eprintln!("kyb: semantic search skipped: {e}");
-                return false;
+                return Used::default();
             }
         };
         semantic_pick::pick(ranked, budget, |key| allowed.contains(key))
@@ -2137,34 +2260,51 @@ async fn hybrid(
     let lexical_keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
     let mut by_key: std::collections::HashMap<String, index::Hit> =
         hits.drain(..).map(|h| (h.key.clone(), h)).collect();
-    let sims: std::collections::HashMap<&str, f32> =
-        scored.iter().map(|(k, s)| (k.as_str(), *s)).collect();
-
-    let fused = embed::fuse_lists(&lexical_keys, &scored, embed::SEMANTIC_WEIGHT, embed::RRF_K);
-    for key in fused {
-        let hit = match by_key.remove(&key) {
-            Some(h) => Some(h),
+    for (key, similarity) in &scored {
+        if !by_key.contains_key(key) {
             // semantic-only candidate: materialize its live doc (tree version
             // or archived latest), but only if it passes the same filters the
             // lexical side applied
-            None => match st.index.get_live(&key, opts.expired) {
-                Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
-                _ => None,
-            },
-        };
-        if let Some(mut h) = hit {
+            match st.index.get_live(key, opts) {
+                Ok(Some(h)) if passes_filters(opts, &h) => by_key.insert(key.clone(), h),
+                _ => continue,
+            };
+        }
+        if let Some(h) = by_key.get_mut(key) {
             // report similarity when we have one: it explains the placement
-            if let Some(s) = sims.get(h.key.as_str()) {
-                h.score = *s;
-                h.cosine = Some(*s);
-            }
-            hits.push(h);
-            if hits.len() >= limit {
-                break;
+            h.score = *similarity;
+            h.cosine = Some(*similarity);
+        }
+    }
+    let reranker = st.reranker.as_ref().filter(|_| features.rerank);
+    let (asked, mut held) = (st.index.asked_of(q, &features.parts(q), named, &Default::default()), Default::default());
+    // without the places every hit by words would count as a weak one
+    let mut strength = features.strength;
+    if strength || reranker.is_some() {
+        match st.index.together(&asked, by_key.values(), fusion::TOGETHER) {
+            Ok(places) => held = places,
+            Err(e) => {
+                eprintln!("kyb: the places of the words were not read: {e:#}");
+                strength = false;
             }
         }
     }
-    true
+    let mut order = if strength {
+        fusion::scored(&lexical_keys, &scored, fusion::WORDS, |key| held.get(key).map_or(&[], |held| &held.shares))
+    } else {
+        fusion::by_place(embed::fuse_lists(&lexical_keys, &scored, embed::SEMANTIC_WEIGHT, embed::RRF_K))
+    };
+    let read = match reranker {
+        Some(reranker) => {
+            let first = order.iter().take(rerank::READ).map(|(key, _)| key.as_str()).collect();
+            let pieces = sem.closest_pieces(&question, &first).await;
+            let look = look::Look { index: &st.index, asked: &asked, held: &held, pieces: &pieces };
+            reranker.reorder(q, &mut order, |key| by_key.get(key).map(|hit| look.titled(hit)).unwrap_or_default()).await
+        }
+        None => false,
+    };
+    hits.extend(order.iter().filter_map(|(key, _)| by_key.remove(key)).take(limit));
+    Used { semantic: true, reranker: read, question: Some(question), scale: fusion::Scale::of(&scored) }
 }
 
 /// Which topics does the base actually cover? Without this an agent can only
@@ -2254,7 +2394,13 @@ async fn remove_committed(
                 if let Some(sem) = st.semantic.as_ref() {
                     sem.invalidate(key).await;
                 }
-                (StatusCode::OK, Json(json!({"key": key, "deleted": true, "sha": sha})))
+                st.note_write(key);
+                let mut told = json!({"key": key, "deleted": true, "sha": sha});
+                let back = supersede::back_after(st, entry);
+                if !back.is_empty() {
+                    told["back"] = json!(back);
+                }
+                (StatusCode::OK, Json(told))
             }
         }
     } else {
@@ -2307,7 +2453,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 21] = [
+const CAPABILITIES: [&str; 24] = [
     "as_of",
     "base",
     "brief",
@@ -2324,9 +2470,12 @@ const CAPABILITIES: [&str; 21] = [
     "event_date",
     "expires",
     "export",
+    "features",
     "lesson_drafts",
     "lessons",
     "origin",
+    "superseded",
+    "supersedes",
     "verify",
     "write_mode",
 ];
@@ -2339,6 +2488,8 @@ async fn healthz(State(st): St) -> Reply {
     let open_tasks = heads.iter().filter(|e| e.is_live_task()).count();
     let index_docs = st.index.reader.searcher().num_docs();
     let last = st.store.head_info().ok().flatten();
+    // whatever the switch says, without its model nothing reads the hits
+    let features = features::Features { rerank: st.features.rerank && st.reranker.is_some(), ..st.features };
     (
         StatusCode::OK,
         Json(json!({
@@ -2348,6 +2499,8 @@ async fn healthz(State(st): St) -> Reply {
             "open_tasks": open_tasks,
             "index_docs": index_docs,
             "vectors_pending": st.semantic.as_ref().map(|s| s.pending()),
+            "features": features.names(),
+            "reranker": st.reranker.is_some(),
             "last_commit": last.map(|(sha, time)| json!({"sha": sha, "time": time})),
             "version": env!("CARGO_PKG_VERSION"),
             "capabilities": CAPABILITIES,
@@ -2407,6 +2560,14 @@ mod api_tests {
     /// An app that asks for tokens, with one principal per role. Returns the
     /// tokens as (read, write, admin).
     fn app_with_auth(mode: auth::Mode, anon: Option<auth::Role>) -> (Router, [String; 3], tempfile::TempDir, tempfile::TempDir) {
+        app_with_lesson_writers(mode, anon, trust::LessonWriters::Write)
+    }
+
+    pub(super) fn app_with_lesson_writers(
+        mode: auth::Mode,
+        anon: Option<auth::Role>,
+        lessons: trust::LessonWriters,
+    ) -> (Router, [String; 3], tempfile::TempDir, tempfile::TempDir) {
         let data = tempfile::tempdir().unwrap();
         let idx = tempfile::tempdir().unwrap();
         let cfg = config::Config {
@@ -2422,11 +2583,12 @@ mod api_tests {
         let admin = book.add("owner", "The Owner", "o@fleet", auth::Role::Admin, "").unwrap();
         let book_path = idx.path().join("auth.json");
         book.save(&book_path).unwrap();
-        let state = build_state_with(&cfg, auth::Auth::new(mode, anon, book_path)).unwrap();
+        let mut state = build_state_with(&cfg, auth::Auth::new(mode, anon, book_path)).unwrap();
+        Arc::get_mut(&mut state).unwrap().lesson_writers = lessons;
         (build_app(state), [read, write, admin], data, idx)
     }
 
-    async fn call_as(app: &Router, token: Option<&str>, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(super) async fn call_as(app: &Router, token: Option<&str>, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
         let mut b = Request::builder().method(method).uri(uri);
         if let Some(t) = token {
             b = b.header("authorization", format!("Bearer {t}"));
@@ -2747,6 +2909,8 @@ mod api_tests {
         for want in ["as_of", "base", "brief", "changed_between", "diff"] {
             assert!(caps.contains(&want), "healthz must advertise {want}, got {caps:?}");
         }
+        let on = v["features"].as_array().unwrap();
+        assert!(on.contains(&json!("strength")) && !on.contains(&json!("rerank")), "no model reads the hits here: {on:?}");
     }
 
     // A write that names the version it read lands only while that version is
@@ -4718,9 +4882,12 @@ mod published_claims {
             ("event_date", "/knowledge/svc"),
             ("expires", "/knowledge/svc"),
             ("export", "/export"),
+            ("features", "/search?q=one&features=none"),
             ("lesson_drafts", "/lessons/drafts?workspace=orders-api"),
             ("lessons", "/brief?workspace=orders-api"),
             ("origin", "/knowledge/svc"),
+            ("superseded", "/search?q=one&superseded=true"),
+            ("supersedes", "/knowledge/svc"),
             ("verify", "/knowledge/svc/verification"),
             ("write_mode", "/knowledge/svc"),
         ];

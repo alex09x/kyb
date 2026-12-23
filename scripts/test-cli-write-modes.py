@@ -121,6 +121,15 @@ def main(server, tmp):
         held = json.loads(kyb('get', 'sale-limit'))
         assert held['origin'] == 'untrusted' and held['expires'] and not held['expired'], held
         assert 'past' in kyb('add', '--key', 'old', '--title', 'Old', '--expires', '2001-01-01', body='x', ok=False)
+        # a decision under a new key takes the place of the old one, and nothing the old one says is lost unread
+        old = json.loads(kyb('get', 'gateway-deadline'))
+        new = ['add', '--create', '--key', 'gateway-streaming', '--title', 'The gateway streams and has no request timeout', '--distinct-from',
+               'orders-api-timeout,gateway-deadline', '--supersedes', 'gateway-deadline@' + old['sha']]
+        assert 'supersedes_in_doubt' in kyb(*new, body='Since the move to streams.', ok=False)
+        kyb(*new, '--supersedes-anyway', 'gateway-deadline', body='Since the move to streams.')
+        assert json.loads(kyb('get', 'gateway-deadline'))['superseded']['by'] == 'gateway-streaming'
+        asked = json.loads(kyb('query', 'request timeout of the Zorbax gateway'))
+        assert asked['verdict'] == 'near' and asked['unknown'] == ['Zorbax'], asked
         print('PASS: create refuses a held fact, check writes nothing, update needs its base and keeps tags and refs')
     finally:
         process.terminate()

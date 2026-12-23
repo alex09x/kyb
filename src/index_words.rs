@@ -15,11 +15,14 @@ use std::collections::BTreeSet;
 use tantivy::Term;
 
 /// Words that say nothing about the subject. Stemmed, like the terms they are taken from.
-const COMMON: [&str; 58] = [
-    "a", "an", "and", "ani", "are", "as", "at", "be", "befor", "but", "by", "can", "do", "doe", "for",
-    "from", "has", "have", "how", "if", "in", "into", "is", "it", "its", "may", "must", "new", "no", "not",
-    "now", "of", "on", "onc", "one", "or", "our", "so", "that", "the", "their", "then", "they", "this", "to",
-    "was", "we", "what", "when", "where", "which", "who", "whi", "will", "with", "you", "your", "there",
+const COMMON: [&str; 89] = [
+    "a", "about", "also", "an", "and", "ani", "are", "as", "at", "be", "been", "befor", "but", "by", "can",
+    "could", "did", "do", "doe", "done", "for", "from", "had", "has", "have", "he", "her", "him", "his", "how",
+    "i", "if", "in", "into", "is", "it", "its", "just", "mani", "may", "me", "might", "much", "must", "my",
+    "new", "no", "not", "now", "of", "on", "onc", "one", "or", "our", "she", "should", "so", "some", "such",
+    "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "to", "veri",
+    "was", "we", "were", "what", "when", "where", "which", "who", "whi", "whom", "whose", "will", "with",
+    "would", "you", "your",
 ];
 
 impl SearchIndex {
@@ -44,7 +47,17 @@ impl SearchIndex {
             .iter()
             .filter_map(|f| searcher.doc_freq(&Term::from_field_text(*f, word)).ok())
             .max()
-            .unwrap_or(0) as f64;
-        (1.0 + (searcher.num_docs() as f64 + 1.0) / (having + 1.0)).ln()
+            .unwrap_or(0);
+        self.rarity_of(having as usize)
+    }
+
+    /// [`Self::rarity`] of what `having` entries have.
+    pub fn rarity_of(&self, having: usize) -> f64 {
+        (1.0 + (self.reader.searcher().num_docs() as f64 + 1.0) / (having as f64 + 1.0)).ln()
+    }
+
+    /// The rarity of a word no entry has: no word is worth more.
+    pub fn rarest(&self) -> f64 {
+        (2.0 + self.reader.searcher().num_docs() as f64).ln()
     }
 }

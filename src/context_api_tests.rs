@@ -558,4 +558,9 @@ async fn a_topic_nothing_answers_brings_no_recent_entries_instead() {
     // no topic: the newest entries of the workspace, as before
     let (_, v) = call(&app, "GET", "/context?workspace=orders-api", None).await;
     assert_eq!(facts(&v).len(), 2, "{v}");
+    // a code is on the topic however the entry writes it
+    let part = json!({"key": "orders-part", "title": "Spare part of the packer", "body": "AX-3343-C.", "tags": ["orders-api"]});
+    assert_eq!(call(&app, "POST", "/knowledge", Some(part)).await.0, StatusCode::OK);
+    let (_, v) = call(&app, "GET", "/context?workspace=orders-api&topic=who%20sells%20ax3343c", None).await;
+    assert_eq!(facts(&v), ["orders-part"], "{v}");
 }

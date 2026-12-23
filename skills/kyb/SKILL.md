@@ -45,7 +45,7 @@ the following 13 tools. Respect access limits on every interface.
 |---|---|
 | `kyb_brief` | Start here. Pass the project folder name as `workspace`. Follow applicable lessons. Other rows are context only. |
 | `kyb_context` | Get a short project summary with `workspace` and optional `topic`. |
-| `kyb_query` | Search by nonempty `q`, e.g. `{"q":"retry delay","service":"orders"}`. Entries that only came closest are left out and counted in `weak_left_out`. Try another phrasing before concluding a fact is missing. |
+| `kyb_query` | Search by nonempty `q`, e.g. `{"q":"retry delay","service":"orders"}`. `verdict` says `direct`, `near` (no entry has the names in `unknown`; `near` quotes the entries that fit the rest) or `none`. Try another phrasing before concluding a fact is missing. |
 | `kyb_get` | Read a full entry by `key`, optionally `at` a revision. |
 | `kyb_history` | Inspect revisions of a `key`, newest first. |
 | `kyb_diff` | Compare a `key` between `from` and `to` or the last two revisions. |
@@ -70,6 +70,10 @@ Check permissions first. Search before adding, then say what the write is:
   `distinct_from`. Similar wording alone does not make two facts one.
 - A new version of an entry you read: `mode: "update"`, its key, its `sha` as `base`. On a
   conflict, read again, merge the changes and retry.
+- An entry that replaces others under different keys as a whole: `supersedes: ["old-key@sha"]`.
+  They leave current answers and stay in history. On `supersedes_in_doubt` read `doubts`: say
+  again what the old entry still states, or leave `supersedes` out when the two are about
+  different things. Repeat with the key in `supersedes_anyway` only when you checked every line.
 - Two entries contradict each other and you cannot tell which holds: write neither. File a
   task that links both.
 

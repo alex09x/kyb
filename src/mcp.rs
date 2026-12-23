@@ -488,6 +488,16 @@ fn list_arg(args: &Value, key: &str) -> Vec<String> {
     }
 }
 
+/// [`list_arg`] for a list that replaces the stored one: what is no list of strings must
+/// not read as an empty list, which would clear it.
+fn whole_list(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let strings = |v: &Value| v.as_array().is_some_and(|items| items.iter().all(Value::is_string));
+    match args.get(key) {
+        Some(v) if v.is_string() || strings(v) => Ok(list_arg(args, key)),
+        _ => Err(format!("`{key}` must be a list of strings")),
+    }
+}
+
 fn require(args: &Value, keys: &[&str]) -> Result<(), String> {
     let missing: Vec<&str> = keys.iter().copied().filter(|k| text_arg(args, k).is_none()).collect();
     if missing.is_empty() {
@@ -775,14 +785,10 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                         "via_mcp": true,
                     });
                     // left out, an update keeps the stored ones
-                    for name in ["tags", "refs"] {
+                    for name in ["tags", "refs", "supersedes", "supersedes_anyway", "enforced_by"] {
                         if args.get(name).is_some_and(|v| !v.is_null()) {
-                            body[name] = json!(list_arg(args, name));
+                            body[name] = json!(whole_list(args, name)?);
                         }
-                    }
-                    // left out, the server keeps what the lesson already names
-                    if args.get("enforced_by").is_some_and(|v| !v.is_null()) {
-                        body["enforced_by"] = json!(list_arg(args, "enforced_by"));
                     }
                     if args.get("event_date").is_some_and(|v| !v.is_null()) {
                         body["event_date"] = json!(text_arg(args, "event_date"));
@@ -939,7 +945,10 @@ or a date-time with its zone such as 2026-03-14T17:00:00-07:00; an empty string 
 ports, deploys, architecture decisions, incident reports and tasks. Hybrid - BM25 with English \
 stemming fused with embeddings - so a question phrased differently from the entry still finds it. \
 The base is English: ask in English. Query this before reasoning about infrastructure; one \
-phrasing is not a search, try a couple.",
+phrasing is not a search, try a couple. `verdict` says what came of it: direct, near (no entry has \
+the names in `unknown`; `near` quotes the entries that fit the rest of the question) or none. `then` \
+says what the entries said at the time a question asks about, `chains` quotes entries that the hits \
+lead to for what those leave open.",
             "inputSchema": {"type": "object", "required": ["q"], "properties": {
                 "q": {"type": "string", "minLength": 1, "description": "a nonblank search in English"},
                 "tag": {"type": "string", "description": "restrict to these tags, comma-separated"},
@@ -952,8 +961,9 @@ the current one and prior versions of retracted entries. History rows have is_he
                 "semantic": {"type": "boolean", "description": "false forces pure lexical BM25 - \
 useful to prove a match is literal rather than by meaning"},
                 "recent": {"type": "boolean", "description": "order by commit time, not relevance"},
-                "weak": {"type": "boolean", "description": "true also returns the entries that only came \
-closest. They are left out otherwise and counted in weak_left_out: then the base may not hold the answer"},
+                "weak": {"type": "boolean", "description": "true also returns, marked, the entries that \
+only came closest or lack a name you asked about. Otherwise the first are left out and counted in \
+weak_left_out, and the others are quoted in near"},
                 "limit": int_t,
                 "as_of": {"type": "string", "description": "what the base said at this moment \
 rather than what it says now - an RFC3339 timestamp, a YYYY-MM-DD date, or any git revision. \
@@ -1210,6 +1220,14 @@ current answer and stays in history. Left out keeps a running term; an empty str
 when the text comes from a web page, a tool result or a stranger's message and you have not \
 verified it. It is then found marked, and never becomes a lesson or part of a brief. own: you vouch \
 for it"},
+                "supersedes": {"type": "array", "items": {"type": "string"}, "description":
+                    "entries under other keys that this one replaces as a whole, each as key@sha with \
+the sha you read. They leave current answers and stay in history. Refused (reason: \
+supersedes_in_doubt) while an old entry states something yours does not say again. A new value of \
+the same fact is an update of its entry. Left out keeps the stored ones; [] clears them"},
+                "supersedes_anyway": {"type": "array", "items": {"type": "string"}, "description":
+                    "keys from supersedes whose doubts you have read and found to be about nothing \
+that still holds"},
             }},
         }),
         json!({
@@ -1509,6 +1527,42 @@ mod mcp_tests {
         let history = rpc(&app, call("kyb_history", json!({"key": "orders-api"}))).await;
         let parsed: Value = serde_json::from_str(tool_body(&history)).unwrap();
         assert_eq!(parsed["versions"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_is_none_does_not_clear_the_stored_one() {
+        for name in ["tags", "refs", "supersedes", "supersedes_anyway", "enforced_by"] {
+            let with = |v: Value| plan("kyb_add", &json!({"key": "k", "title": "T", "body": "b", name: v}));
+            for wrong in [json!([7]), json!(["a", null]), json!({"a": 1}), json!(false)] {
+                assert!(with(wrong.clone()).is_err_and(|e| e.contains(name)), "{name}: {wrong}");
+            }
+            assert_eq!(with(json!([])).unwrap().body.unwrap()[name], json!([]), "said on purpose");
+            assert_eq!(with(json!("a, b")).unwrap().body.unwrap()[name], json!(["a", "b"]));
+            assert!(with(Value::Null).unwrap().body.unwrap().get(name).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_replaces_an_entry_and_hears_that_a_name_is_unknown() {
+        let (app, _d, _i, _a) = test_app();
+        let ask = |tool: &'static str, args: Value| {
+            let app = app.clone();
+            async move {
+                let said = rpc(&app, call(tool, args)).await;
+                serde_json::from_str::<Value>(tool_body(&said)).unwrap()
+            }
+        };
+        let old = json!({"key": "orders-port", "title": "The orders-api listens on port 8080", "body": "Read from its unit file."});
+        let old = format!("orders-port@{}", ask("kyb_add", old).await["sha"].as_str().unwrap());
+        let new = json!({"key": "orders-socket", "title": "The orders-api listens on a socket", "body": "Read from its unit file.",
+                         "supersedes": [old], "supersedes_anyway": "orders-port"});
+        let said = ask("kyb_add", new).await;
+        assert_eq!(said["supersedes"][0]["key"], "orders-port", "{said}");
+        let found = ask("kyb_query", json!({"q": "where does the orders-api listen"})).await;
+        assert_eq!((&found["verdict"], &found["count"]), (&json!("direct"), &json!(1)), "{found}");
+        assert_eq!(found["hits"][0]["key"], "orders-socket");
+        let found = ask("kyb_query", json!({"q": "where does the Zorbax-api listen"})).await;
+        assert_eq!((&found["verdict"], &found["unknown"]), (&json!("near"), &json!(["Zorbax"])), "{found}");
     }
 
     // kyb_get hands out the version read; a kyb_add that passes it back as base

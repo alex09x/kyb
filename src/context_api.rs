@@ -156,6 +156,19 @@ fn sort_lessons(items: &mut [LessonItem]) {
     });
 }
 
+/// Leaves in `hits` those that have to do with one of `texts`.
+fn only_on_topic(st: &AppState, texts: &[&str], hits: &mut Vec<index::Hit>, related: Option<f32>) -> anyhow::Result<()> {
+    let mut keep = vec![false; hits.len()];
+    for text in texts {
+        let named = st.index.named(text, false, st.features.codes)?;
+        let on_topic = st.index.on_topic(&st.index.asked_of(text, &[], &named, &Default::default()), hits, related)?;
+        keep.iter_mut().zip(on_topic).for_each(|(keep, on)| *keep |= on);
+    }
+    let mut keep = keep.into_iter();
+    hits.retain(|_| keep.next().unwrap_or(false));
+    Ok(())
+}
+
 pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
     let limit = match q.limit {
         None => DEFAULT_LIMIT,
@@ -197,7 +210,7 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
         topic,
     );
 
-    let knowledge: Vec<index::Hit> = match live_knowledge(&st) {
+    let mut knowledge: Vec<index::Hit> = match live_knowledge(&st) {
         Ok(k) => k
             .into_iter()
             .filter(|h| !context_cues::is_retired_or_superseded(h) && context_cues::admits_repo(&h.tags, &cues))
@@ -260,12 +273,16 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                 tags: search_tags,
                 limit: limit.max(12),
                 kind: Some(model::KIND_KNOWLEDGE.into()),
+                plain: st.features.plain,
                 ..Default::default()
             };
-            if let Ok(mut hits) = st.index.search(&search_query, &opts) {
-                let _ = crate::hybrid(&st, &search_query, &opts, limit.max(12), &mut hits).await;
+            let named = st.index.named(&search_query, false, st.features.codes).unwrap_or_default();
+            if let Ok(mut hits) = st.index.search_named(&search_query, &named, st.semantic.is_none(), &opts) {
+                let _ = crate::hybrid(&st, (&search_query, &named), &opts, st.features, limit.max(12), &mut hits).await;
                 let related = st.semantic.as_ref().and_then(|s| s.related);
-                hits.retain(|h| st.index.on_topic(&search_query, h, related));
+                if let Err(e) = only_on_topic(&st, &[&search_query], &mut hits, related) {
+                    return crate::err500(e);
+                }
                 for h in hits {
                     if h.is_head
                         && h.origin.is_empty()
@@ -295,14 +312,21 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
 
         // Fill remaining slots with cue-ranked / freshest workspace-scoped entries.
         if selected.len() < limit {
+            knowledge.retain(|h| {
+                !is_lesson(&h.tags)
+                    && belongs_to_workspace(h, ws)
+                    && matches_extra_tags(h, &extra_tags)
+                    && !seen.contains(&h.key)
+            });
+            // asked about a topic, an entry does not answer it by being new or of the same repo
+            if !topic.is_empty() {
+                let texts: Vec<&str> = [Some(topic), cues.failure.as_deref()].into_iter().flatten().collect();
+                if let Err(e) = only_on_topic(&st, &texts, &mut knowledge, None) {
+                    return crate::err500(e);
+                }
+            }
             let mut ws_entries: Vec<FactItem> = knowledge
                 .into_iter()
-                .filter(|h| {
-                    !is_lesson(&h.tags)
-                        && belongs_to_workspace(h, ws)
-                        && matches_extra_tags(h, &extra_tags)
-                        && !seen.contains(&h.key)
-                })
                 .map(|h| {
                     let mut base = vec![format!("workspace:{ws}")];
                     for t in &extra_tags {
@@ -313,11 +337,6 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
                         matched_reasons.push("recent".into());
                     }
                     FactItem { hit: h, cue_score, matched_reasons }
-                })
-                // asked about a topic, an entry does not answer it by being new or of the same repo
-                .filter(|item| {
-                    let mut asked = [Some(topic), cues.failure.as_deref()].into_iter().flatten();
-                    topic.is_empty() || asked.any(|text| st.index.on_topic(text, &item.hit, None))
                 })
                 .collect();
             ws_entries.sort_by(|a, b| {

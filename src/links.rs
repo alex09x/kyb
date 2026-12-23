@@ -79,21 +79,26 @@ pub fn body_links(body: &str) -> Vec<String> {
 /// What one entry points at, with how it says so. A target reached by a typed
 /// field is not repeated as a body link.
 pub fn outgoing(e: &Entry) -> Vec<(String, &'static str)> {
+    pointed(&e.key, &e.parent_task, &e.knowledge, &e.body)
+}
+
+/// The same from the fields themselves, for whoever has a hit of the index.
+pub fn pointed(key: &str, parent_task: &str, knowledge: &[String], body: &str) -> Vec<(String, &'static str)> {
     let mut out: Vec<(String, &'static str)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    seen.insert(e.key.clone());
+    seen.insert(key.to_string());
     let mut add = |k: &str, via: &'static str| {
         if !k.is_empty() && seen.insert(k.to_string()) {
             out.push((k.to_string(), via));
         }
     };
-    if !e.parent_task.is_empty() {
-        add(&e.parent_task, VIA_PARENT);
+    if !parent_task.is_empty() {
+        add(parent_task, VIA_PARENT);
     }
-    for k in &e.knowledge {
+    for k in knowledge {
         add(k, VIA_KNOWLEDGE);
     }
-    for k in body_links(&e.body) {
+    for k in body_links(body) {
         add(&k, VIA_LINK);
     }
     out

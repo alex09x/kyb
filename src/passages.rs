@@ -16,6 +16,7 @@
 //! close to a question as its closest piece.
 
 use crate::model::Entry;
+use std::ops::Range;
 
 /// Characters of body in the head, the first piece.
 const HEAD: usize = 1200;
@@ -33,60 +34,58 @@ const OVERLAP: usize = 100;
 /// the body, where an entry states what it is about. Incidents also carry their service
 /// and hosts there, the words people will ask by.
 pub fn of(e: &Entry) -> Vec<String> {
-    let at = |chars: usize| {
-        e.body
-            .char_indices()
-            .nth(chars)
-            .map_or(e.body.len(), |(i, _)| i)
+    let name = |place: usize| match place {
+        0 if e.is_incident() => format!("{}. Incident on {} ({})", e.title, e.service, e.hosts.join(", ")),
+        _ => e.title.clone(),
     };
-    let head = &e.body[..at(HEAD)];
-    let mut out = vec![if e.is_incident() {
-        format!(
-            "{}. Incident on {} ({}). {}",
-            e.title,
-            e.service,
-            e.hosts.join(", "),
-            head
-        )
-    } else {
-        format!("{}. {}", e.title, head)
-    }];
-    if head.len() < e.body.len() {
+    let parts = parts(&e.body).into_iter().enumerate();
+    parts.map(|(place, part)| format!("{}. {}", name(place), &e.body[part])).collect()
+}
+
+/// What each of those texts holds of the body, in their order.
+pub fn parts(body: &str) -> Vec<Range<usize>> {
+    let head = after(body, HEAD);
+    let mut out = vec![Range { start: 0, end: head }];
+    if head < body.len() {
         // the line the head breaks off in is repeated whole, unless it is a very long one
-        let line = head
-            .rfind('\n')
-            .map(|i| i + 1)
-            .filter(|&i| i > at(HEAD / 2));
-        let rest = &e.body[line.unwrap_or_else(|| at(HEAD - OVERLAP))..];
-        out.extend(pieces(rest).iter().map(|p| format!("{}. {p}", e.title)));
+        let line = body[..head].rfind('\n').map(|i| i + 1).filter(|&i| i > after(body, HEAD / 2));
+        let rest = line.unwrap_or_else(|| after(body, HEAD - OVERLAP));
+        out.extend(pieces(&body[rest..]).into_iter().map(|p| rest + p.start..rest + p.end));
     }
     out
 }
 
-fn pieces(text: &str) -> Vec<String> {
+/// Where so many characters of `text` end, or where it ends itself.
+fn after(text: &str, chars: usize) -> usize {
+    text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
+}
+
+fn pieces(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
-    let mut cur: Vec<char> = vec![];
+    // the piece so far, and how many characters it has
+    let (mut cur, mut size) = (0..0, 0);
     for line in text.split_inclusive('\n') {
-        let line: Vec<char> = line.chars().collect();
-        if !cur.is_empty() && cur.len() + line.len() > PIECE {
-            out.push(std::mem::take(&mut cur));
+        let chars = line.chars().count();
+        if size > 0 && size + chars > PIECE {
+            out.push(cur.clone());
+            (cur, size) = (cur.end..cur.end, 0);
         }
-        let blank = line.iter().all(|c| c.is_whitespace());
-        cur.extend(line);
-        while cur.len() > PIECE {
-            let rest = cur.split_off(PIECE - OVERLAP);
-            cur.extend(&rest[..OVERLAP]);
-            out.push(std::mem::replace(&mut cur, rest));
+        cur.end += line.len();
+        size += chars;
+        while size > PIECE {
+            let left = &text[cur.clone()];
+            out.push(cur.start..cur.start + after(left, PIECE));
+            cur.start += after(left, PIECE - OVERLAP);
+            size -= PIECE - OVERLAP;
         }
-        if blank && cur.len() >= PARAGRAPH {
-            out.push(std::mem::take(&mut cur));
+        if line.trim().is_empty() && size >= PARAGRAPH {
+            out.push(cur.clone());
+            (cur, size) = (cur.end..cur.end, 0);
         }
     }
     out.push(cur);
-    out.iter()
-        .map(|p| p.iter().collect::<String>())
-        .filter(|p| !p.trim().is_empty())
-        .collect()
+    out.retain(|p| !text[p.clone()].trim().is_empty());
+    out
 }
 
 #[cfg(test)]

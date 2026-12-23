@@ -128,6 +128,7 @@ Read them, then decide:
 | The same fact | Nothing, or `--update` that entry if yours adds something |
 | The same fact with a new value | `--update` that entry; move the old value to a dated line |
 | Another fact on the same subject | `--create` again with `--distinct-from key1,key2` |
+| Entries that yours replaces as a whole | `--create` with [`--supersedes key@sha`](#an-entry-that-takes-the-place-of-others) |
 | A contradiction you cannot settle | Write neither. File a task that links both |
 
 The server compares texts and never merges. `--check` gives the same answer and writes nothing.
@@ -145,6 +146,23 @@ it wiped or doubled. A server set to `KYB_WRITE_MODE=agents` or `strict` refuses
 rewrite the entry so its body states the value in force now (`batch_size: 64`) and move the
 superseded value to a dated history line (`2026-07-01: was 256, reverted to 64`). Never leave
 `64 -> 256` without saying which one holds: a reader of the current version must not have to guess.
+
+### An entry that takes the place of others
+
+`--supersedes old-key@sha,...` (MCP: `supersedes`) is for a decision that ends an older one kept
+under another key, or for one entry written out of several. The old entries leave search, brief
+and context. `kyb get` on one of them names the entry that replaced it, and history and `--as-of`
+keep it. Retracting the new entry brings them back. An update of the new entry that leaves
+`--supersedes` out keeps them replaced and lists them as `still_supersedes`, and an empty
+`--supersedes ""` brings them back too.
+
+Read the old entries first: the sha is the version you read, and the write is refused if it has
+changed since. It is also refused (`reason: supersedes_in_doubt`) while an old entry states
+something yours does not say again. Add what still holds. If nothing of it does, repeat the write
+with the old key in `--supersedes-anyway`.
+
+A new value of the same fact is an `--update` of its entry. When you cannot tell whether two
+entries speak of the same thing, leave both.
 
 ### A fact with a known end
 

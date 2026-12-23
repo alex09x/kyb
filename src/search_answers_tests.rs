@@ -60,6 +60,17 @@ async fn a_shared_common_word_is_not_an_answer() {
     assert_eq!(v["count"], 2, "{v}");
 }
 
+/// "did" is rare in a base of notes and says nothing: it must not weigh like the name asked about.
+#[tokio::test]
+async fn a_rare_function_word_does_not_make_an_answer_weak() {
+    let (app, _data, _idx) = app_with_tmp();
+    for n in 0..8 {
+        put(&app, &format!("heron-{n}"), &format!("Heron job {n}"), "Exports the tables every night.").await;
+    }
+    let (_, v) = call(&app, "GET", "/search?q=what+did+she+do+about+heron&weak=false", None).await;
+    assert_eq!((&v["count"], &v["weak_left_out"]), (&json!(8), &Value::Null), "{v}");
+}
+
 #[tokio::test]
 async fn leaving_out_the_weak_ones_brings_up_the_answer_below_the_page() {
     let (app, _data, _idx) = app_with_tmp();
@@ -83,4 +94,79 @@ async fn an_incident_is_found_by_the_knowledge_it_names() {
         "body": "No replies.", "service": "gateway", "severity": "high", "knowledge": ["heron-certificate-renewal"]}))).await;
     assert!(st.is_success(), "{v}");
     assert_eq!(keys(&app, "q=heron-certificate-renewal&weak=false").await, ["inc-gateway-down"]);
+}
+
+async fn ask(app: &Router, query: &str) -> Value {
+    call(app, "GET", &format!("/search?{query}"), None).await.1
+}
+
+/// The base knows the quarn relay. A question about another one gets no answer out of it.
+#[tokio::test]
+async fn a_name_no_entry_has_makes_an_entry_near_and_not_an_answer() {
+    let (app, _data, _idx) = app_with_tmp();
+    put(&app, "quarn-relay-port", "The quarn relay listens on port 7001", "Every replica of the relay binds to it.").await;
+    put(&app, "backups", "Nightly backups", "The tables are copied every night.").await;
+
+    let v = ask(&app, "q=which+port+does+the+quarn+relay+use&weak=false").await;
+    assert_eq!((&v["verdict"], &v["hits"][0]["key"], &v["near"]), (&json!("direct"), &json!("quarn-relay-port"), &Value::Null), "{v}");
+
+    let v = ask(&app, "q=which+port+does+the+Zorbax+relay+use&weak=false").await;
+    assert_eq!((&v["verdict"], &v["count"], &v["unknown"]), (&json!("near"), &json!(0), &json!(["Zorbax"])), "{v}");
+    let row = json!({"key": "quarn-relay-port", "title": "The quarn relay listens on port 7001", "lacks": ["Zorbax"], "passage": "Every replica of the relay binds to it."});
+    assert_eq!(v["near"][0], row, "what it says of the rest can be read: {v}");
+    // whoever asks for everything sees it in its place, marked
+    let v = ask(&app, "q=which+port+does+the+zorbax+relay+use").await;
+    assert_eq!((&v["hits"][0]["key"], &v["hits"][0]["lacks"]), (&json!("quarn-relay-port"), &json!(["zorbax"])), "{v}");
+
+    // a stranger's words stay marked there too
+    let note = json!({"key": "relay-note", "title": "Heard about the relay", "body": "Somebody says the beacon relay blinks amber.", "origin": "untrusted"});
+    assert!(call(&app, "POST", "/knowledge", Some(note)).await.0.is_success());
+    let v = ask(&app, "q=does+the+Zorbax+beacon+blink+amber&weak=false").await;
+    assert_eq!((&v["near"][0]["key"], &v["near"][0]["origin"], v["untrusted"].is_string()), (&json!("relay-note"), &json!("untrusted"), true), "{v}");
+
+    let v = ask(&app, "q=how+is+sourdough+bread+baked&weak=false").await;
+    assert_eq!((&v["verdict"], &v["near"]), (&json!("none"), &Value::Null), "{v}");
+    // a name alone leaves nothing else to judge by
+    let v = ask(&app, "q=what+is+Zorbax&weak=false").await;
+    assert_eq!((&v["verdict"], &v["near"]), (&json!("none"), &Value::Null), "{v}");
+    let v = ask(&app, "q=which+port+does+the+Zorbax+relay+use&weak=false&features=none").await;
+    assert_eq!((&v["count"], &v["weak_left_out"], &v["verdict"], &v["near"]), (&json!(0), &json!(3), &Value::Null, &Value::Null), "as in 0.10.11: {v}");
+}
+
+/// What a word the base does not know must not cost.
+#[tokio::test]
+async fn an_unfamiliar_word_does_not_hide_the_answer() {
+    let (app, _data, _idx) = app_with_tmp();
+    put(&app, "quarn-relay-port", "The Quarn relay on host-16 listens on port 7001", "PostgreSQL 16.2 keeps its state. Zürich hosts it.").await;
+    for (key, title, body) in [
+        ("backups", "Nightly backups", "The tables are copied every night."),
+        ("lamp", "The lamp in the hall", "Amber since the spring."),
+        ("vost-bridge", "The Vost bridge", "Closed for repairs until May."),
+    ] {
+        put(&app, key, title, body).await;
+    }
+    for question in [
+        "which port does the Qurn relay use",            // a slip in the name
+        "which prot does the quarn relay lsiten on",     // and in plain words
+        "which port do the quarnrelay replicas use",     // written as one word
+        "does the quarn relay keep state in Postgres",   // a shorter form
+        "is the quarn relay hosted in Zurich",           // without the accent
+        "what is the TTL of the quarn relay",            // terms of the trade
+        "quarn relay entrypoint",
+        "Какой порт у quarn relay в проде?",
+        "quarn-relay-port",
+    ] {
+        let uri = url::form_urlencoded::Serializer::new(String::new()).append_pair("q", question).finish();
+        let v = ask(&app, &format!("{uri}&weak=false")).await;
+        assert_eq!((&v["verdict"], &v["hits"][0]["key"]), (&json!("direct"), &json!("quarn-relay-port")), "{question}: {v}");
+    }
+    // the plain words of another language are not names nobody knows
+    let v = ask(&app, "q=que+puerto+usa+el+quarn+relay+de+facturaci%C3%B3n&weak=false").await;
+    assert_eq!((&v["unknown"], &v["near"]), (&Value::Null, &Value::Null), "{v}");
+    // a digit is never a slip
+    for (question, name) in [("what runs on host-17 with the quarn relay", "host-17"), ("is the quarn relay on port 7002", "7002"), ("does the quarn relay need PostgreSQL 16.2.1", "16.2.1")] {
+        let uri = url::form_urlencoded::Serializer::new(String::new()).append_pair("q", question).finish();
+        let v = ask(&app, &format!("{uri}&weak=false")).await;
+        assert_eq!((&v["verdict"], &v["unknown"]), (&json!("near"), &json!([name])), "{question}: {v}");
+    }
 }
