@@ -43,7 +43,7 @@ mod words;
 
 pub use asked::{Asked, Words};
 pub use leads::{By, VIA_KEY};
-pub use names::Named;
+pub use names::{Code, Named};
 pub use rank::{Held, Place};
 pub use supersede::Replaced;
 
@@ -708,13 +708,28 @@ impl SearchIndex {
     }
 
     /// The search for a question whose codes are known, each in the spellings of the base; `alone`
-    /// when nothing but words puts the hits in order.
+    /// when nothing but words puts the hits in order. If not, the entries that have a code of the
+    /// question follow those the cut has left: "what does the compiler mean by E0005" is about one
+    /// entry, and dozens of others have "compiler" and "mean" in their headlines.
     pub fn search_named(&self, q: &str, named: &Named, alone: bool, opts: &SearchOpts) -> Result<Vec<Hit>> {
         let text = if opts.plain { query_text::plain(q) } else { q.to_string() };
-        self.search_in(&self.generation(), &named.spelled(&text, alone), opts)
+        let (generation, text) = (self.generation(), named.spelled(&text, alone));
+        let mut hits = self.search_in(&generation, &text, None, opts)?;
+        if alone || hits.len() < opts.limit {
+            return Ok(hits);
+        }
+        for code in named.rarest() {
+            for hit in self.search_in(&generation, &text, Some(code), opts)? {
+                if !hits.iter().any(|h| h.key == hit.key && h.sha == hit.sha) {
+                    hits.push(hit);
+                }
+            }
+        }
+        Ok(hits)
     }
 
-    fn search_in(&self, generation: &Generation, q: &str, opts: &SearchOpts) -> Result<Vec<Hit>> {
+    /// `code` is one that every hit has to have.
+    fn search_in(&self, generation: &Generation, q: &str, code: Option<&Code>, opts: &SearchOpts) -> Result<Vec<Hit>> {
         let searcher = generation.searcher.clone();
         let base: Box<dyn Query> = if q.trim().is_empty() {
             Box::new(AllQuery)
@@ -741,6 +756,9 @@ impl SearchIndex {
             query
         };
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, base)];
+        if let Some(code) = code {
+            clauses.push((Occur::Must, Box::new(self.having_any(&code.rows))));
+        }
         // History docs cover ALL versions (current included); head docs are the
         // HEAD slice. Filter strictly by one of the two worlds, otherwise a
         // history search duplicates the current version (head + history doc
@@ -1778,7 +1796,7 @@ mod tests {
         let keys = |hits: Vec<Hit>| hits.into_iter().map(|h| h.key).collect::<Vec<_>>();
         // a search that began before the rebuild holds the live generation …
         let before = index.generation();
-        assert_eq!(keys(index.search_in(&before, "fact", &opts).unwrap()), vec!["kept"]);
+        assert_eq!(keys(index.search_in(&before, "fact", None, &opts).unwrap()), vec!["kept"]);
         // … the rebuild renumbers every document and tombstone …
         index.reindex(&mut w, &store).unwrap();
         assert_ne!(
@@ -1786,7 +1804,7 @@ mod tests {
             "the rebuild must have renumbered, or this test proves nothing"
         );
         // … and the old search still finishes against its own pair, as a new one does
-        assert_eq!(keys(index.search_in(&before, "fact", &opts).unwrap()), vec!["kept"]);
+        assert_eq!(keys(index.search_in(&before, "fact", None, &opts).unwrap()), vec!["kept"]);
         assert_eq!(keys(index.search("fact", &opts).unwrap()), vec!["kept"]);
     }
 

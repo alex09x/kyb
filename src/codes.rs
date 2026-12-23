@@ -37,8 +37,8 @@ fn numbers_meet(pair: &[String]) -> bool {
     pair[0].ends_with(digit) && pair[1].starts_with(digit)
 }
 
-/// The ways left to try when no entry has the first ones: joined at some joints only, cut
-/// where letters meet digits, and a version with its `v` or without it.
+/// The other ways: joined at some joints only, cut where letters meet digits, and a version
+/// with its `v` or without it.
 pub fn others(words: &[String]) -> Vec<Vec<String>> {
     let pieces: Vec<String> = words.iter().flat_map(|word| cut(word)).collect();
     // before which pieces it may be cut or joined
@@ -61,7 +61,9 @@ pub fn others(words: &[String]) -> Vec<Vec<String>> {
     };
     out.extend(version(words));
     let first = same(words);
-    out.retain(|row| !first.contains(row));
+    // "a 100 MB file" is not about the A100
+    let article = |row: &[String]| row.len() == 2 && row[0] == "a";
+    out.retain(|row| !first.contains(row) && !article(row));
     out
 }
 
@@ -130,6 +132,7 @@ mod tests {
         assert_eq!(rows("e4009", others), ["e 4009"]);
         assert_eq!(rows("ax3343c", others), ["ax 3343c", "ax3343 c", "ax 3343 c"]);
         assert_eq!(rows("ax3343-c", others), ["ax 3343c", "ax 3343 c"]);
+        assert_eq!(rows("a100", others), Vec::<String>::new(), "an article before a number");
         // too many places: only all together and all apart
         assert_eq!(rows("a1b2c3d", others), ["a 1 b 2 c 3 d"]);
         assert_eq!(rows(&"a1".repeat(80), others), [["a 1"; 80].join(" ")]);

@@ -17,8 +17,8 @@ use crate::names::{self, Name};
 use anyhow::Result;
 use std::collections::BTreeSet;
 use tantivy::collector::Count;
-use tantivy::query::PhraseQuery;
-use tantivy::schema::Field;
+use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::tokenizer::{AsciiFoldingFilter, LowerCaser, SimpleTokenizer, TextAnalyzer};
 use tantivy::{Searcher, Term};
 
@@ -50,8 +50,13 @@ pub struct Code {
     pub rarity: f64,
 }
 
-/// How much more a code counts in a search that has nothing but words to go by.
-const ALONE: f64 = 2.0;
+/// How much more a code counts in a search that has nothing but words to go by. With less, entries
+/// that share the common words of a question stand above the one that has its code; with more,
+/// ordinary questions with a number in them lose the entry that came first.
+const ALONE: f64 = 3.0;
+
+/// For so many codes of a question their entries are looked up. A piece of a log has hundreds.
+const LOOKED_UP: usize = 4;
 
 impl Named {
     /// The question for the search by words, a code that entries write in another way standing
@@ -75,6 +80,14 @@ impl Named {
             }
         }
         out
+    }
+
+    /// The codes that tell the most: those the fewest entries have.
+    pub(super) fn rarest(&self) -> Vec<&Code> {
+        let mut codes: Vec<&Code> = self.codes.iter().collect();
+        codes.sort_by(|a, b| b.rarity.total_cmp(&a.rarity));
+        codes.truncate(LOOKED_UP);
+        codes
     }
 }
 
@@ -131,29 +144,46 @@ impl SearchIndex {
         Ok(out)
     }
 
-    /// The rows of words by which entries write `name`, and how many entries have one. When
-    /// nobody writes a code the way it is asked, `any` tries other spellings of it.
+    /// The rows of words by which entries write `name`, and how many entries have one. With `any`
+    /// a code counts in each of its spellings: the entry on RFC 2616 names itself so, and those
+    /// that mention it say RFC2616.
     fn written(&self, searcher: &Searcher, name: &Name, any: bool) -> Result<(Vec<Vec<String>>, usize)> {
-        let known = |ways: Vec<Vec<String>>| -> Result<(Vec<Vec<String>>, usize)> {
-            let (mut rows, mut having) = (vec![], 0);
-            for way in ways {
-                let row = self.stems(&way.join(" "));
-                having += match self.having(searcher, &row)? {
-                    0 => continue,
-                    entries => entries,
-                };
+        let mut ways = codes::same(&name.words);
+        if any && name.code() {
+            match codes::hash(&name.words) {
+                Some(hash) => ways.extend(self.commits(searcher, hash)?.into_iter().map(|word| vec![word])),
+                None => ways.extend(codes::others(&name.words)),
+            }
+        }
+        let (mut rows, mut having) = (vec![], 0);
+        for way in ways {
+            let row = self.stems(&way.join(" "));
+            let entries = if rows.contains(&row) { 0 } else { self.having(searcher, &row)? };
+            if entries > 0 {
+                having = entries;
                 rows.push(row);
             }
-            Ok((rows, having))
-        };
-        let first = known(codes::same(&name.words))?;
-        if first.1 > 0 || !any || !name.code() {
-            return Ok(first);
         }
-        match codes::hash(&name.words) {
-            Some(hash) => known(self.commits(searcher, hash)?.into_iter().map(|word| vec![word]).collect()),
-            None => known(codes::others(&name.words)),
+        // an entry that writes it in two ways is still one entry
+        if rows.len() > 1 {
+            having = searcher.search(&self.having_any(&rows), &Count)?;
         }
+        Ok((rows, having))
+    }
+
+    /// The documents that have one of `rows`, the spellings of a code.
+    pub(super) fn having_any(&self, rows: &[Vec<String>]) -> BooleanQuery {
+        let mut any: Vec<(Occur, Box<dyn Query>)> = vec![];
+        for field in self.all_text() {
+            for row in rows {
+                let terms: Vec<Term> = row.iter().map(|word| Term::from_field_text(field, word)).collect();
+                any.push((Occur::Should, match &terms[..] {
+                    [word] => Box::new(TermQuery::new(word.clone(), IndexRecordOption::Basic)),
+                    _ => Box::new(PhraseQuery::new(terms)),
+                }));
+            }
+        }
+        BooleanQuery::new(any)
     }
 
     /// The fields a name may stand in.

@@ -27,10 +27,11 @@ const PART: f64 = 1.5;
 /// Of a long text the parts that say the most are looked at.
 const PARTS: usize = 8;
 
-/// A code the base has counts as so many words as rare as it is, its own words among them.
-/// "The supplier asks when we pay INV-00595, can you see whether it was approved" is about
-/// that invoice, but any other entry on paying suppliers shares more words with it.
-const CODE: f64 = 3.0;
+/// A code the base has counts as so many words as rare as it is, its own words among them: it
+/// alone is a whole question. "The supplier asks when we pay INV-00595, can you see whether it
+/// was approved" is about that invoice, but any other entry on paying suppliers shares more
+/// words with it.
+const CODE: f64 = WHOLE;
 
 /// Words of a question, each with the part of it that it makes.
 pub type Words = BTreeMap<String, f64>;

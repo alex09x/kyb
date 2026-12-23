@@ -11,6 +11,7 @@
 use super::super::rank::tests::{entry, index, others};
 use super::*;
 use crate::index::SearchOpts;
+use crate::model::Entry;
 
 /// Whether the entry `key` answers the question by its words.
 fn answers(index: &SearchIndex, question: &str, key: &str) -> bool {
@@ -100,6 +101,60 @@ fn a_code_is_known_however_it_is_written() {
     }
 }
 
+/// Entries that share the common words of a question can fill the list. The one that has the
+/// code it names comes after them, unless the question or a filter leaves it out.
+#[test]
+fn an_entry_with_the_code_follows_those_with_the_other_words() {
+    let mut all = others();
+    all.extend((0..30).map(|i| entry(&format!("talk-{i}"), "What the compiler means", format!("Pumps and lamps, part {i}."))));
+    let long = "Nothing else to say about it here. ".repeat(40);
+    for says in ["printed", "prints"] {
+        all.push(entry("fault", "A valve was left open", format!("The pump {says} AX-4009-C. {long}")));
+    }
+    all.push(entry("joined", "Old faults", format!("The pump printed ax4009c. {long}")));
+    let (index, _dir) = index(&all);
+    let keys = |question: &str, tag: &str| -> Vec<String> {
+        let named = index.named(question, true, true).unwrap();
+        let tags = Some(tag).filter(|t| !t.is_empty()).map(str::to_string).into_iter().collect();
+        let hits = index.search_named(question, &named, false, &SearchOpts { limit: 24, tags, ..Default::default() }).unwrap();
+        hits.into_iter().map(|h| h.key).collect()
+    };
+    let asked = "what does the compiler mean by AX-4009-C";
+    let plain = index.search(asked, &SearchOpts { limit: 24, ..Default::default() }).unwrap();
+    assert!(plain.len() == 24 && plain.iter().all(|h| h.key.starts_with("talk-")), "too few places for all that match");
+    let found = keys(asked, "infra");
+    assert_eq!(found[..24], plain.iter().map(|h| h.key.clone()).collect::<Vec<_>>(), "the list itself stays");
+    assert_eq!(BTreeSet::from(["fault".to_string(), "joined".into()]), found[24..].iter().cloned().collect());
+    assert_eq!(keys("what does the compiler mean by AX-4009-C -valve", "")[24..], ["joined"], "the question leaves the other out");
+    assert!(keys(asked, "home").is_empty());
+    let versions = SearchOpts { limit: 24, history: true, ..Default::default() };
+    let hits = index.search_named(asked, &index.named(asked, true, true).unwrap(), false, &versions).unwrap();
+    assert_eq!(hits[24..].iter().filter(|h| h.key == "fault").count(), 2, "a version is a hit of its own");
+}
+
+/// Entries that mention a code may write it in another way than the one it belongs to.
+#[test]
+fn a_code_written_in_two_ways_is_one_code() {
+    let mut all = others();
+    all.push(entry("own", "Messages", "RFC 2616: the text of a request.".into()));
+    all.push(entry("later", "Later messages", "Obsoletes RFC2616 in three parts.".into()));
+    all.push(entry("old", "Pump firmware", "Version 4.6.11 leaks.".into()));
+    all.push(entry("tag", "Pump releases", "The tag is v4.6.11.".into()));
+    let of_two = |all: &[Entry]| index(all).0.named("is rfc2616 still valid", true, true).unwrap().codes[0].rarity;
+    let mut both = all.clone();
+    both[others().len()].body += " Others write RFC2616.";
+    assert_eq!(of_two(&both), of_two(&all), "an entry that has both is one entry");
+    let (index, _dir) = index(&all);
+    for (question, holders) in [("is rfc2616 still valid", ["later", "own"]), ("what is wrong with v4.6.11", ["old", "tag"]), ("what is wrong with 4.6.11", ["old", "tag"])] {
+        let named = index.named(question, true, true).unwrap();
+        let hits = index.search_named(question, &named, false, &SearchOpts { limit: 2, ..Default::default() }).unwrap();
+        let found: BTreeSet<&str> = hits.iter().map(|h| h.key.as_str()).collect();
+        assert_eq!(found, holders.into(), "{question}");
+        let held = index.together(&index.asked_of(question, &[], &named, &named.apart), hits.iter(), 25).unwrap();
+        assert_eq!(held[holders[0]].shares[0], held[holders[1]].shares[0], "{question}");
+    }
+}
+
 /// What the question demands of its words holds with the other spellings in it.
 #[test]
 fn another_spelling_stands_where_the_code_does() {
@@ -118,7 +173,7 @@ fn another_spelling_stands_where_the_code_does() {
     ] {
         assert_eq!(spelled(asked, false), own);
     }
-    assert_eq!(spelled("AX-3343-C, please", true), "(AX-3343-C \"ax 3343 c\"^2.0), please");
+    assert_eq!(spelled("AX-3343-C, please", true), format!("(AX-3343-C \"ax 3343 c\"^{ALONE:.1}), please"));
     // a colon in a code is gone once the question is read (query_text.rs)
     let code = Code { text: "host-17:9310".into(), words: BTreeSet::new(), rows: vec![vec!["host".into(), "17".into(), "9310".into()]], rarity: 1.0 };
     let named = Named { codes: vec![code], ..Named::default() };
