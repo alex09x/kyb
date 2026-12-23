@@ -26,7 +26,7 @@
 //! the push guard goes in before any capture is enabled.
 
 use super::{agent_hooks, git::Repo};
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use std::path::{Path, PathBuf};
 
 const MARK: &str = "# kyb-journal hook";
@@ -128,6 +128,14 @@ pub fn stable_exe() -> Result<String> {
         }
     }
     Ok(me.to_string_lossy().to_string())
+}
+
+/// This program, to be run again in the background. A test binary would take the arguments for
+/// names of tests and run every test of the journal, each of which starts the next ones: with a
+/// model at hand a whole test run filled the memory of its host.
+pub(super) fn own_exe() -> Result<PathBuf> {
+    ensure!(!cfg!(test), "a test binary cannot stand in for the program");
+    Ok(std::env::current_exe()?)
 }
 
 fn agents_file(repo: &Repo) -> Result<PathBuf> {

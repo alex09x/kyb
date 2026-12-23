@@ -51,7 +51,7 @@ pub(super) fn schedule(db: &Connection, dir: &Path, stamp: &str) {
 
 fn launch(db: &Connection, dir: &Path, stamp: &str, retry: bool) {
     let Some(path) = db.path() else { return };
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = super::install::own_exe() else { return };
     let mut cmd = Command::new(exe);
     cmd.args(["journal", "embed-pending"])
         .current_dir("/")
