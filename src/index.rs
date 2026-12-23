@@ -11,6 +11,7 @@
 use crate::deadline::Deadline;
 use crate::expiry;
 use crate::model::{Entry, Window, KIND_KNOWLEDGE};
+use crate::query_text;
 use crate::store::Store;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
@@ -665,7 +666,7 @@ impl SearchIndex {
             parser.set_field_boost(self.fields.key_text, 1.5);
             parser.set_field_boost(self.fields.meta_text, 1.5);
             // lenient: broken query syntax from an agent must not fail the request
-            let (query, _errs) = parser.parse_query_lenient(q);
+            let (query, _errs) = parser.parse_query_lenient(&query_text::safe(q));
             query
         };
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, base)];
@@ -1088,8 +1089,32 @@ mod tests {
     #[case("~~~")]
     fn garbage_queries_dont_crash(#[case] q: &str) {
         let (index, _d, _i) = mini(&[("k", "title", "an ordinary body")]);
-        assert!(index.search(q, &o(false)).is_ok(), "failed on q={q:?}");
-        assert!(index.search(q, &o(true)).is_ok(), "failed on history q={q:?}");
+        let (done, answered) = std::sync::mpsc::channel();
+        let asked = q.to_string();
+        std::thread::spawn(move || {
+            done.send(index.search(&asked, &o(false)).is_ok() && index.search(&asked, &o(true)).is_ok()).unwrap();
+        });
+        let answer = answered.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(answer, Ok(true), "on q={:?}", q.chars().take(60).collect::<String>());
+    }
+
+    /// Every two marks in a group, once and many times over: each question is answered.
+    #[test]
+    fn marks_in_any_order_are_answered() {
+        const MARKS: [&str; 11] = ["(", ")", "\"", "^2", " NOT ", " AND ", "-", "[", "]", "\u{a0}", ":"];
+        let (index, _d, _i) = mini(&[("k", "title", "an ordinary body")]);
+        let (done, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (first, second) in MARKS.iter().flat_map(|first| MARKS.map(|second| (*first, second))) {
+                for times in [1, 60] {
+                    let q = format!("title:({first}ordinary{second} body").repeat(times);
+                    done.send([false, true].iter().all(|history| index.search(&q, &o(*history)).is_ok())).unwrap();
+                }
+            }
+        });
+        for n in 0..MARKS.len() * MARKS.len() * 2 {
+            assert_eq!(answered.recv_timeout(std::time::Duration::from_secs(20)), Ok(true), "question {n}");
+        }
     }
 
     fn make_incident(key: &str, service: &str, status: &str) -> Entry {

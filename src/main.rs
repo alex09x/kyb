@@ -36,6 +36,7 @@ mod links;
 mod mcp;
 mod model;
 mod passages;
+mod query_text;
 #[cfg(test)]
 mod search_eval;
 #[cfg(test)]

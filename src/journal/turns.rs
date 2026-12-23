@@ -8,11 +8,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-//! Search results as turns: a turn runs from a prompt to the next one. Long agent turns hold
-//! dozens of replies and tool results, so each turn is cut to its request, the events that
-//! matched (around the match) and the events nearest to them; all turns together fit in
-//! SEARCH_CHARS, because clients cut a longer answer blindly. Measured on the MemROI corpus:
-//! this layout raised the score from 97.6 to 100.8 of 110 over whole turns cut from the start.
+//! Search results as turns: a turn runs from a prompt to the next one. Long agent turns hold dozens
+//! of replies and tool results, so each turn is cut to its request, the events that matched (around
+//! the match) and the events nearest to them; all turns together fit in SEARCH_CHARS, because
+//! clients cut a longer answer blindly.
 
 use super::index::{files_of, CHUNK_CHARS};
 use super::search::{search, Hit};
