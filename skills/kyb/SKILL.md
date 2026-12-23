@@ -9,8 +9,9 @@ description: >-
 
 Use the **local journal** for what happened in a checkout. Use **shared KYB** for
 what the team knows. Check the current code or service before relying on old evidence.
-In a local-only project, skip all shared steps. On a read-only connection, skip every
-shared write, including claims and verification. Report needed changes.
+Without a shared server, skip the shared steps. With one, you may write unless the owner said
+otherwise, `kyb_add` is missing from your tools, or a write is refused with 403. Only then skip
+every shared write, including claims and verification, and report needed changes.
 
 ## Local project history
 

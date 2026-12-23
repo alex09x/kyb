@@ -23,6 +23,17 @@ for name in codex kyb-server; do
 done
 export PATH="$TEST_ROOT/tools:$PATH"
 
+# When an agent may write is one rule, line breaks aside. As two bare labels ("Local only",
+# "Read-only access") it was taken for the agent's own access, and rounds went unrecorded.
+says_when_to_write() {
+  # shellcheck disable=SC2016
+  local rule='With one, you may write unless the owner said otherwise, `kyb_add` is missing from your tools, or a write is refused with 403. Only then '
+  case "$(tr '\n' ' ' < "$1")" in
+    *"$rule"*) ;;
+    *) echo "no rule of when to write in $1" >&2; exit 1 ;;
+  esac
+}
+
 make_home() {
   local home="$1"
   mkdir -p \
@@ -63,6 +74,7 @@ for installed in \
   for tool in journal_recent journal_search journal_show journal_why journal_digest; do
     grep -qF "$tool" "$installed" || { echo "missing $tool in $installed" >&2; exit 1; }
   done
+  says_when_to_write "$installed"
 done
 
 # Updating a managed block must replace old advice, keep unrelated text and
@@ -88,9 +100,10 @@ for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.m
     [ "$(grep -cF "$marker" "$instructions")" = 1 ] || { echo "bad marker in $instructions" >&2; exit 1; }
   done
   for tool in 'kyb journal search' 'kyb journal mcp' journal_recent journal_search journal_show journal_why journal_digest kyb_brief \
-              'skip all shared-server steps' 'skip every write'; do
+              'skip the shared steps below' 'skip every write'; do
     grep -qF "$tool" "$instructions" || { echo "missing $tool in $instructions" >&2; exit 1; }
   done
+  says_when_to_write "$instructions"
 done
 
 # the Claude Code hook: installed, registered once, and other hooks left alone
