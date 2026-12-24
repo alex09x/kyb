@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+mod abbreviation;
 mod asking;
 mod audit;
 mod auth;

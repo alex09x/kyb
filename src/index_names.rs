@@ -126,7 +126,7 @@ impl SearchIndex {
             if having == 0 {
                 let words = name.words.iter().flat_map(|w| self.terms(w));
                 out.apart.extend(words.filter(|w| self.rarity(w) >= self.rarest()));
-                if !name.misspelt() {
+                if !name.misspelt() && !name.explained {
                     out.unknown.push(name);
                 }
             } else if known && name.code() {

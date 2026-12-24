@@ -19,7 +19,7 @@
 //! do not know is most likely a plain word of that language, so there only codes count, and
 //! whatever is written in Latin letters inside another script.
 
-use crate::asking;
+use crate::{abbreviation, asking};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -44,6 +44,8 @@ pub struct Name {
     pub words: Vec<String>,
     /// Told only by being no word of the language: it may be one with a slip in it.
     odd: bool,
+    /// An abbreviation whose words stand beside it (abbreviation.rs): whoever has those has the name.
+    pub explained: bool,
 }
 
 impl Name {
@@ -216,6 +218,7 @@ pub fn names(question: &str) -> Vec<Name> {
             out.push(name);
         }
     }
+    let explained: Vec<&str> = runs.iter().filter(|r| abbreviation::explained(question, r.from..r.to)).map(|r| r.text).collect();
     for (nth, run) in runs.iter().enumerate().filter(|(_, r)| !joined.iter().any(|j| j.contains(&r.from))) {
         let word = run.text.to_lowercase();
         let rest = &question[run.to..];
@@ -241,7 +244,7 @@ pub fn names(question: &str) -> Vec<Name> {
             (!plain, true)
         };
         if named && !out.iter().any(|n| n.words == [word.as_str()]) {
-            out.push(Name { text: run.text.to_string(), words: vec![word], odd });
+            out.push(Name { text: run.text.to_string(), words: vec![word], odd, explained: explained.contains(&run.text) });
         }
     }
     out
@@ -374,7 +377,7 @@ fn identifiers(question: &str) -> Vec<(usize, Name)> {
             token.contains('_') || numbered || words.iter().any(|w| number(w) || version(w)) && !words.iter().all(plain)
         };
         if identifier {
-            out.push((at, Name { text: token.to_string(), words, odd: false }));
+            out.push((at, Name { text: token.to_string(), words, odd: false, explained: false }));
         }
     }
     out

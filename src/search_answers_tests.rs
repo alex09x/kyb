@@ -171,6 +171,20 @@ async fn an_unfamiliar_word_does_not_hide_the_answer() {
     }
 }
 
+/// "coronary artery bypass graft (CABG)" asks about what an entry calls by its whole name.
+#[tokio::test]
+async fn an_abbreviation_the_question_explains_is_not_missed() {
+    let (app, _data, _idx) = app_with_tmp();
+    put(&app, "quarn-relay", "The quarn relay", "Failed billing jobs wait in the dead letter queue of the relay for seven days.").await;
+    for (key, title, body) in [("lamp", "The lamp in the hall", "Amber since the spring."), ("backups", "Nightly backups", "Tables are copied every night.")] {
+        put(&app, key, title, body).await;
+    }
+    let v = ask(&app, "q=how+long+does+the+dead+letter+queue+(DLQ)+keep+failed+billing+jobs&weak=false").await;
+    assert_eq!((&v["verdict"], &v["unknown"], &v["hits"][0]["key"]), (&json!("direct"), &Value::Null, &json!("quarn-relay")), "{v}");
+    let v = ask(&app, "q=how+long+does+the+dead+letter+queue+(ZRX)+keep+failed+billing+jobs&weak=false").await;
+    assert_eq!((&v["verdict"], &v["unknown"]), (&json!("near"), &json!(["ZRX"])), "{v}");
+}
+
 /// Two parts of the search need a model of their own. A request for one that is not there is
 /// refused, and the server does not say it has it.
 #[tokio::test]
