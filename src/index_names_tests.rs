@@ -112,6 +112,9 @@ fn an_entry_with_the_code_follows_those_with_the_other_words() {
         all.push(entry("fault", "A valve was left open", format!("The pump {says} AX-4009-C. {long}")));
     }
     all.push(entry("joined", "Old faults", format!("The pump printed ax4009c. {long}")));
+    for says in ["AX-4009-C.", "Pumps."] {
+        all.push(entry("talk-of-old", "What the compiler means", says.into()));
+    }
     let (index, _dir) = index(&all);
     let keys = |question: &str, tag: &str| -> Vec<String> {
         let named = index.named(question, true, true).unwrap();
@@ -130,6 +133,10 @@ fn an_entry_with_the_code_follows_those_with_the_other_words() {
     let versions = SearchOpts { limit: 24, history: true, ..Default::default() };
     let hits = index.search_named(asked, &index.named(asked, true, true).unwrap(), false, &versions).unwrap();
     assert_eq!(hits[24..].iter().filter(|h| h.key == "fault").count(), 2, "a version is a hit of its own");
+    let window = SearchOpts { limit: 24, changed_between: Some((0, i64::MAX / 2)), ..Default::default() };
+    let hits = index.search_named(asked, &index.named(asked, true, true).unwrap(), false, &window).unwrap();
+    let once: BTreeSet<&str> = hits.iter().map(|h| h.key.as_str()).collect();
+    assert!(once.contains("talk-of-old") && once.len() == hits.len(), "of an entry that lost the code a window has one version");
 }
 
 /// Entries that mention a code may write it in another way than the one it belongs to.
@@ -144,6 +151,12 @@ fn a_code_written_in_two_ways_is_one_code() {
     let mut both = all.clone();
     both[others().len()].body += " Others write RFC2616.";
     assert_eq!(of_two(&both), of_two(&all), "an entry that has both is one entry");
+    // one has it in its headline: two entries all the same, as when both have it in the text
+    let beside = |title: &str, body: &str| {
+        let more = [entry("one", "Valves", "AX-7001-K sticks.".into()), entry("two", title, body.into())];
+        index(&[others(), more.to_vec()].concat()).0.named("where is ax-7001-k", true, true).unwrap().codes[0].rarity
+    };
+    assert_eq!(beside("The valve AX-7001-K", "It sticks."), beside("The other valve", "AX-7001-K sticks."));
     let (index, _dir) = index(&all);
     for (question, holders) in [("is rfc2616 still valid", ["later", "own"]), ("what is wrong with v4.6.11", ["old", "tag"]), ("what is wrong with 4.6.11", ["old", "tag"])] {
         let named = index.named(question, true, true).unwrap();

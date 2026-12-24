@@ -48,9 +48,9 @@ canonical project/service topic tag (for example `hyperliquid`) with `--tags`;
 use the same topic tag on related records of every kind. A service name or a
 `--knowledge` link does not automatically add a tag. Use `--knowledge key1,key2`
 and `[[key]]` for specific relationships; tags collect a topic across records.
-For incident/task updates, omitting `--tags` preserves the stored tags; passing
-`--tags ""` explicitly clears them. Other fields still follow the replacement
-contract: fetch the current entry first and preserve its metadata.
+`kyb edit` changes parts of either and keeps the rest. A whole incident or task written
+again under its key keeps its tags when `--tags` is left out, `--tags ""` clears them, and every
+other field is replaced: read it first, send its metadata again and its sha as `--base`.
 
 Tags carry the scope (`infra`, `nats`, `host-a`) — no projects, no namespaces. Link related
 entries with `[[other-key]]` so the graph stays walkable.
@@ -126,43 +126,61 @@ Read them, then decide:
 | What you found | Do |
 |---|---|
 | The same fact | Nothing, or `--update` that entry if yours adds something |
-| The same fact with a new value | `--update` that entry; move the old value to a dated line |
+| The same fact with a new value | `kyb edit` that entry: the new value in the place of the old one |
 | Another fact on the same subject | `--create` again with `--distinct-from key1,key2` |
 | Entries that yours replaces as a whole | `--create` with [`--supersedes key@sha`](#an-entry-that-takes-the-place-of-others) |
 | A contradiction you cannot settle | Write neither. File a task that links both |
 
 The server compares texts and never merges. `--check` gives the same answer and writes nothing.
 
-**A new version: `--update --base <sha>`** (MCP: `mode: "update"`, `base`). `kyb get` first,
-keep what is still true, add your part, send the whole body. Tags and refs you leave out stay.
-If another agent wrote the entry after you read it, the write is refused with 409, the newest
+**A change to an entry: `kyb edit --base <sha>`** (MCP: `kyb_edit`). `kyb get` first: `base` is
+the sha you read. Send only what changes.
+
+```bash
+kyb edit orders-api-architecture --base <sha> --old "gRPC :9000" --new "gRPC :9100"
+kyb edit orders-api-architecture --base <sha> --section Gotcha --append "- a flush blocks a restart"
+kyb edit orders-api-architecture --base <sha> --edits - <<'EOF'
+[{"old": "host-a", "new": "host-b"}, {"section": "Deploy", "new": "git push -> CI -> host-b"}]
+EOF
+# -> {"key":"orders-api-architecture","sha":"<new version id>","changed":true,"now":[...]}
+```
+
+- `old` is text that stands once in the entry, copied from it. Take a line around it when it
+  stands more often. An empty `new` takes it out.
+- `append` adds at the end of the entry, or of its `section`.
+- A `section` is a heading, or a label that begins a line, such as `Gotcha:`. With `new` alone its
+  text is written anew.
+
+All edits of a call are made or none. The answer shows the changed places as they stand (`now`)
+and, in `old_value_still_in`, the lines that still give the value you replaced. An edit sent twice
+is made once (`already: true`).
+
+**All of it anew: `--update --base <sha>`** (MCP: `kyb_add` with `mode: "update"`), with the whole
+body. Tags and refs you leave out stay.
+
+If another agent wrote the entry after you read it, either write is refused with 409, the newest
 sha and what changed. Merge their change, then write again with the new sha.
+
+**A write is saved when the answer has its `sha`.** A plan, an announcement or a refused call
+saved nothing: repeat it, or say in your report what is not written.
 
 A plain `add` without a mode replaces the entry, tags and refs included, and warns about what
 it wiped or doubled. A server set to `KYB_WRITE_MODE=agents` or `strict` refuses it. A fact that went stale but is useful as history → update it;
 `kyb rm` only for entries that were simply wrong.
 
 **Changes and reverts: state what holds now.** When a value changes, or a change is reverted,
-rewrite the entry so its body states the value in force now (`batch_size: 64`) and move the
-superseded value to a dated history line (`2026-07-01: was 256, reverted to 64`). Never leave
-`64 -> 256` without saying which one holds: a reader of the current version must not have to guess.
+put the value in force in the place of the old one, wherever the entry gives it (`batch_size: 64`),
+and say why where that helps the next reader (`64: larger ones ran out of memory`). Leave the
+former value out: `kyb history` and `--as-of` keep it, with its day and its author. Name it only
+where a reader must still avoid it. Dated lines that are there already may stay. Never leave
+`64 -> 256`: a reader of the current version must not have to guess.
 
 ### An entry that takes the place of others
 
 `--supersedes old-key@sha,...` (MCP: `supersedes`) is for a decision that ends an older one kept
-under another key, or for one entry written out of several. The old entries leave search, brief
-and context. `kyb get` on one of them names the entry that replaced it, and history and `--as-of`
-keep it. Retracting the new entry brings them back. An update of the new entry that leaves
-`--supersedes` out keeps them replaced and lists them as `still_supersedes`, and an empty
-`--supersedes ""` brings them back too.
-
-Read the old entries first: the sha is the version you read, and the write is refused if it has
-changed since. It is also refused (`reason: supersedes_in_doubt`) while an old entry states
-something yours does not say again. Add what still holds. If nothing of it does, repeat the write
-with the old key in `--supersedes-anyway`.
-
-A new value of the same fact is an `--update` of its entry. When you cannot tell whether two
-entries speak of the same thing, leave both.
+under another key, or for one entry written out of several. The old entries leave current answers
+and stay in history. A refused write lists what an old entry still states and says what to do.
+Retracting the new entry, or an update with `--supersedes ""`, brings the old ones back.
 
 ### A fact with a known end
 

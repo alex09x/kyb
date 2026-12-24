@@ -17,6 +17,10 @@ mod chains;
 mod codes;
 mod context_api;
 mod context_cues;
+mod edit;
+mod edit_api;
+mod edit_parts;
+mod edit_show;
 mod editor_safety;
 mod idempotency;
 mod lesson_drafts;
@@ -45,6 +49,7 @@ mod names;
 mod passages;
 mod query_text;
 mod rerank;
+mod rewrite;
 #[cfg(test)]
 mod search_eval;
 #[cfg(test)]
@@ -383,6 +388,7 @@ fn api_router(state: Arc<AppState>) -> Router {
         .route("/whoami", get(auth::whoami))
         .route("/knowledge", post(upsert))
         .route("/knowledge/{key}", get(get_one).layer(deadlines()).delete(remove))
+        .route("/knowledge/{key}/edit", post(edit_api::edit))
         .route("/knowledge/{key}/history", get(history))
         .route("/knowledge/{key}/diff", get(diff))
         .route("/knowledge/{key}/related", get(related))
@@ -591,12 +597,16 @@ fn check_base(st: &AppState, key: &str, base: &str) -> Result<(), Reply> {
     // git writes shas in lowercase; a sha copied in uppercase is the same version
     let base = &base.to_ascii_lowercase();
     let versions = st.history_cached(key).map_err(err500)?;
-    let head = versions.first().filter(|v| v.change != "deleted");
+    let now = match st.store.get(key).map_err(err500)? {
+        Some(live) => Some(live),
+        // a closed incident or task has left the tree and still has a newest version
+        None => st.archived_version(key).map_err(err500)?.filter(|e| e.kind != model::KIND_KNOWLEDGE),
+    };
+    let head = versions.iter().find(|v| v.change != "deleted").filter(|_| now.is_some());
     if head.is_some_and(|v| v.sha.starts_with(base.as_str())) {
         return Ok(());
     }
     let read = st.store.get_at(key, base).ok().flatten();
-    let now = st.store.get(key).map_err(err500)?;
     let empty = || model::Entry {
         key: key.into(),
         ..Default::default()
@@ -717,7 +727,9 @@ fn commit_locked(
     let (c, action) = match st.store.upsert(entry, &today) {
         Err(e) => return (err500(e), None),
         Ok(store::UpsertOutcome::Unchanged(entry)) => {
-            return ((StatusCode::OK, Json(json!({"key": entry.key, "changed": false}))), None);
+            // the version that says so already, for the next write to name as its base
+            let head = st.history_cached(&entry.key).unwrap_or_default().into_iter().find(|v| v.change != "deleted");
+            return ((StatusCode::OK, Json(json!({"key": entry.key, "sha": head.map(|v| v.sha), "changed": false}))), None);
         }
         Ok(store::UpsertOutcome::Created(c)) => (c, "created"),
         Ok(store::UpsertOutcome::Updated(c)) => (c, "updated"),
@@ -790,37 +802,50 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         let stored = model::is_valid_key(&r.key)
             .then(|| st.store.get_committed(&r.key).ok().flatten())
             .flatten();
-        let kept = stored.clone().unwrap_or_default();
         let left_out = |old: &Vec<String>| if updating { old.clone() } else { vec![] };
-        let mut told = vec![];
-        let expires = match &r.expires {
-            Some(term) => expiry::parse(term, chrono::Utc::now())
-                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))))?,
-            None if expiry::past(&kept.expires) => {
-                told.push(format!("the stored version expired at {}; this one has no term", kept.expires));
-                String::new()
-            }
-            None => kept.expires,
+        // the entry this request makes where it finds `old`, and what to say about that
+        let made_of = |old: Option<&model::Entry>| -> Result<(model::Entry, Vec<String>), Reply> {
+            let kept = old.cloned().unwrap_or_default();
+            let mut told = vec![];
+            let expires = match &r.expires {
+                Some(term) => expiry::parse(term, chrono::Utc::now())
+                    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))))?,
+                None if expiry::past(&kept.expires) => {
+                    told.push(format!("the stored version expired at {}; this one has no term", kept.expires));
+                    String::new()
+                }
+                None => kept.expires,
+            };
+            let entry = model::Entry {
+                key: r.key.clone(),
+                title: r.title.clone(),
+                tags: r.tags.clone().unwrap_or_else(|| left_out(&kept.tags)),
+                refs: r.refs.clone().unwrap_or_else(|| left_out(&kept.refs)),
+                enforced_by: r.enforced_by.clone().unwrap_or(kept.enforced_by),
+                event_date: r.event_date.as_ref().map(|d| d.trim().to_string()).unwrap_or(kept.event_date),
+                expires,
+                body: r.body.clone(),
+                ..Default::default()
+            };
+            Ok((entry, told))
         };
-        let mut entry = model::Entry {
-            key: r.key,
-            title: r.title,
-            tags: r.tags.unwrap_or_else(|| left_out(&kept.tags)),
-            refs: r.refs.unwrap_or_else(|| left_out(&kept.refs)),
-            enforced_by: r.enforced_by.unwrap_or(kept.enforced_by),
-            event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept.event_date),
-            expires,
-            body: r.body,
-            ..Default::default()
+        let settle = |entry: &mut model::Entry, old: Option<&model::Entry>| -> Result<(Option<String>, Value), Reply> {
+            let told = trust::settle(entry, old, r.origin.as_deref(), st.lesson_writers)?;
+            let asked = supersede::Asked { named: r.supersedes.as_deref(), anyway: &r.supersedes_anyway };
+            Ok((told, supersede::settle(st, entry, old, asked)?))
         };
+        let (mut entry, mut told) = made_of(stored.as_ref())?;
         editor_safety::guard_clean_tree(st, &entry.key, Some(&entry))?;
         let base = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
         if let Some(base) = base {
-            check_base(st, &entry.key, base)?;
+            let nothing_new = |made: &model::Entry| {
+                let again = made_of(Some(made)).and_then(|(mut again, _)| settle(&mut again, Some(made)).map(|_| again));
+                again.is_ok_and(|again| again.same_content(made))
+            };
+            check_base(st, &entry.key, base).map_err(|refused| rewrite::again(st, &entry.key, base, refused, nothing_new))?;
         }
-        told.extend(trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers)?);
-        let asked = supersede::Asked { named: r.supersedes.as_deref(), anyway: &r.supersedes_anyway };
-        let mut extra = supersede::settle(st, &mut entry, stored.as_ref(), asked)?;
+        let (vouched, mut extra) = settle(&mut entry, stored.as_ref())?;
+        told.extend(vouched);
         told.extend(supersede::guard_revival(st, &entry, stored.as_ref(), mode.is_some())?);
         if creating {
             let elsewhere = write_guard::guard_create(st, &draft, &mut entry, &near)?;
@@ -831,6 +856,9 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         }
         if mode.is_none() {
             told.extend(write_guard::warnings(stored.as_ref(), &entry, base.is_some()));
+        }
+        if r.via_mcp {
+            told.extend(write_guard::resent(stored.as_ref(), &entry));
         }
         if !told.is_empty() {
             extra["warnings"] = json!(told);
@@ -887,6 +915,9 @@ struct IncidentReq {
     tags: Option<Vec<String>>,
     #[serde(default)]
     refs: Vec<String>,
+    /// The version this rewrite is made from, see rewrite.rs.
+    #[serde(default)]
+    base: Option<String>,
 }
 
 fn now_utc() -> String {
@@ -955,6 +986,7 @@ async fn upsert_incident(State(st): St, Json(r): Json<IncidentReq>) -> Reply {
             ..Default::default()
         };
         stamp_timeline(st, &mut entry);
+        let told = rewrite::settle(st, &entry, r.base.as_deref())?;
         // linking to a missing entry is allowed (write the knowledge later),
         // but the writer should know the link is dangling right now
         let mut unknown = vec![];
@@ -984,6 +1016,9 @@ async fn upsert_incident(State(st): St, Json(r): Json<IncidentReq>) -> Reply {
         }
         if !hints.is_empty() {
             extra.insert("hints".into(), json!(hints));
+        }
+        if !told.is_empty() {
+            extra.insert("warnings".into(), json!(told));
         }
         let extra = if extra.is_empty() { Value::Null } else { Value::Object(extra) };
         Ok((entry, extra))
@@ -1164,6 +1199,9 @@ struct TaskReq {
     tags: Option<Vec<String>>,
     #[serde(default)]
     refs: Vec<String>,
+    /// The version this rewrite is made from, see rewrite.rs.
+    #[serde(default)]
+    base: Option<String>,
     /// due, hard, remind_days, waits_on, expected: each one named here is set,
     /// each one left out keeps what the task already says.
     #[serde(flatten)]
@@ -1202,6 +1240,7 @@ async fn upsert_task(State(st): St, Json(r): Json<TaskReq>) -> Reply {
                 entry.resolved_at = now_utc();
             }
         }
+        let told = rewrite::settle(st, &entry, r.base.as_deref())?;
         let mut unknown = vec![];
         for k in &entry.knowledge {
             if model::is_valid_key(k) && !matches!(st.store.get(k), Ok(Some(_))) {
@@ -1209,6 +1248,9 @@ async fn upsert_task(State(st): St, Json(r): Json<TaskReq>) -> Reply {
             }
         }
         let mut extra = serde_json::Map::new();
+        if !told.is_empty() {
+            extra.insert("warnings".into(), json!(told));
+        }
         if !unknown.is_empty() {
             extra.insert("unknown_knowledge".into(), json!(unknown));
         }
@@ -1649,7 +1691,10 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
             match st.archived_version(&key) {
                 Err(e) => err500(e),
                 Ok(Some(e)) if e.kind != model::KIND_KNOWLEDGE => {
-                    (StatusCode::OK, Json(entry_json(&e, true)))
+                    let mut out = entry_json(&e, true);
+                    let versions = st.history_cached(&key).unwrap_or_default();
+                    out["sha"] = json!(versions.iter().find(|v| v.change != "deleted").map(|v| v.sha.clone()));
+                    (StatusCode::OK, Json(out))
                 }
                 _ => (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")}))),
             }
@@ -2453,7 +2498,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 24] = [
+const CAPABILITIES: [&str; 25] = [
     "as_of",
     "base",
     "brief",
@@ -2466,6 +2511,7 @@ const CAPABILITIES: [&str; 24] = [
     "context_repo",
     "deadlines",
     "diff",
+    "edit",
     "enforced_by",
     "event_date",
     "expires",
@@ -4878,6 +4924,7 @@ mod published_claims {
             ("context_repo", "/context?workspace=orders-api&repo=orders-api&exclude_repos=other-repo"),
             ("deadlines", "/deadlines"),
             ("diff", "/knowledge/svc/diff"),
+            ("edit", "/knowledge/svc"),
             ("enforced_by", "/knowledge/svc"),
             ("event_date", "/knowledge/svc"),
             ("expires", "/knowledge/svc"),

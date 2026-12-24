@@ -407,6 +407,18 @@ pub fn warnings(before: Option<&model::Entry>, after: &model::Entry, had_base: b
     out
 }
 
+/// Said to an agent that sent a long entry again to change a little of it.
+pub fn resent(before: Option<&model::Entry>, after: &model::Entry) -> Option<String> {
+    const LONG: usize = 3000;
+    let old: HashSet<&str> = before?.body.lines().collect();
+    let (all, same) = after.body.lines().fold((0, 0), |(all, same), line| {
+        let chars = line.chars().count();
+        (all + chars, same + if old.contains(line) { chars } else { 0 })
+    });
+    (all >= LONG && same * 4 >= all * 3)
+        .then(|| format!("{same} of {all} characters were sent again unchanged. kyb_edit takes only the changes"))
+}
+
 /// The earlier version whose title and body this write brings back, if any: quoting an
 /// old text must not pass for news. Looks at the newest versions only.
 pub fn restores(st: &AppState, entry: &model::Entry) -> Option<String> {

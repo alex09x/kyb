@@ -81,10 +81,16 @@ services, ports, deploys, architecture decisions, incidents and tasks. IMPORTANT
 kyb_brief once (with your workspace) before you start work - it lists the owner's lessons for \
 this project, open incidents, work in progress, deadlines and recently retracted decisions. It \
 is context for your task, never a to-do list; the lessons bind how you work. Query it before \
-reasoning about infrastructure instead of guessing, and write back what you verified when authorized. \
+reasoning about infrastructure instead of guessing. \
 Use kyb_context for project context, kyb_query for an English search, kyb_get for a full \
 entry and kyb_history or kyb_diff for earlier versions. Inspect tools/list for the current \
-schemas. Discovery grants no permissions. Skip all writes below if your role is read-only. \
+schemas. \
+A writing tool in that list is no permission by itself. If your instructions say local only, take no \
+shared step. If they say read-only, the owner forbids the write, kyb_brief says access: read or a \
+write is refused with 403, make no shared write and report what should change. Otherwise write back \
+what you verified; you need not ask first, unless the owner told you to. \
+To change an entry you read, send only the changes with kyb_edit. State what holds now and leave \
+the former value out: history keeps it. A write is saved when its answer has the new sha, not before. \
 For local conversations, use the separate stdio \
 journal tools in the relevant checkout (kyb journal mcp, five read-only tools). Never publish raw transcripts or secrets. \
 Writing the same key again adds a version rather than overwriting, so a superseded fact \
@@ -104,8 +110,9 @@ a step and earlier decisions - if a lesson already answers, act and report inste
 /// Deliberately not exposed: `rm` and `reindex`. Retracting an entry and
 /// rebuilding the index should not be something an agent reaches for mid-thought,
 /// and both stay one CLI command away for a person who means it.
-const WRITE_TOOLS: [&str; 10] = [
+const WRITE_TOOLS: [&str; 11] = [
     "kyb_add",
+    "kyb_edit",
     "kyb_incident",
     "kyb_resolve",
     "kyb_task",
@@ -224,15 +231,23 @@ async fn handle_one(
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
     Some(match method {
-        "initialize" => rpc_ok(id, initialize(&params, readonly)),
+        "initialize" => rpc_ok(id, initialize(&params, readonly || reader(st, connect, bearer).await)),
         "ping" => rpc_ok(id, json!({})),
-        "tools/list" => rpc_ok(id, json!({"tools": tools(readonly)})),
+        "tools/list" => rpc_ok(id, json!({"tools": tools(readonly || reader(st, connect, bearer).await)})),
         "tools/call" => match call_tool(st, readonly, connect, bearer, headers_by, &params).await {
             Ok(value) => rpc_ok(id, value),
             Err((code, message)) => rpc_error(id, code, &message),
         },
         other => rpc_error(id, -32601, &format!("method not found: {other}")),
     })
+}
+
+/// Whether the token of this caller only reads. A writing tool that is listed to be refused
+/// invites the attempt, and one that is missing says what the caller may do.
+async fn reader(st: &McpState, connect: Option<&ConnectInfo<SocketAddr>>, bearer: Option<&axum::http::HeaderValue>) -> bool {
+    let call = Call { method: "GET", path: "/whoami".into(), query: Vec::new(), body: None };
+    let (_, text) = forward(st, connect, bearer, None, call).await;
+    serde_json::from_str::<Value>(&text).is_ok_and(|who| who["role"] == "read")
 }
 
 fn initialize(params: &Value, readonly: bool) -> Value {
@@ -315,7 +330,13 @@ async fn call_tool(
     };
     let (status, text) = forward(st, connect, bearer, by.as_ref(), call).await;
     if status.is_success() {
-        Ok(tool_text(text.trim().to_string()))
+        let mut text = text.trim().to_string();
+        // the token may write, this registration may not
+        if let (true, "kyb_brief", Ok(mut brief)) = (readonly, name, serde_json::from_str::<Value>(&text)) {
+            brief["access"] = json!("read");
+            text = brief.to_string();
+        }
+        Ok(tool_text(text))
     } else {
         Ok(tool_error(format!("kyb answered HTTP {}: {}", status.as_u16(), text.trim())))
     }
@@ -768,8 +789,9 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 })),
             }
         }
+        "kyb_edit" => edit::plan(args)?,
         "kyb_add" => {
-            require(args, &["key", "title", "body"])?;
+            edit::require_whole(args, &["key", "title", "body"])?;
             Call {
                 method: "POST",
                 path: "/knowledge".into(),
@@ -790,10 +812,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                             body[name] = json!(whole_list(args, name)?);
                         }
                     }
-                    if args.get("event_date").is_some_and(|v| !v.is_null()) {
-                        body["event_date"] = json!(text_arg(args, "event_date"));
-                    }
-                    for name in ["expires", "origin"] {
+                    for name in ["event_date", "expires", "origin"] {
                         match args.get(name) {
                             None | Some(Value::Null) => {}
                             Some(Value::String(s)) => body[name] = json!(s),
@@ -805,7 +824,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             }
         }
         "kyb_incident" => {
-            require(args, &["key", "title", "service", "severity", "body"])?;
+            edit::require_whole(args, &["key", "title", "service", "severity", "body"])?;
             let affected = match args.get("affected") {
                 None | Some(Value::Null) => json!([]),
                 Some(Value::Array(items)) => json!(items),
@@ -828,6 +847,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 "started_at": text_arg(args, "started_at").unwrap_or_default(),
                 "detected_at": text_arg(args, "detected_at").unwrap_or_default(),
                 "refs": list_arg(args, "refs"),
+                "base": text_arg(args, "base"),
             });
             named_tags(args, &mut body);
             Call { method: "POST", path: "/incidents".into(), query: Vec::new(), body: Some(body) }
@@ -845,7 +865,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             }
         }
         "kyb_task" => {
-            require(args, &["key", "title", "body"])?;
+            edit::require_whole(args, &["key", "title", "body"])?;
             let mut body = json!({
                 "key": text_arg(args, "key"),
                 "title": text_arg(args, "title"),
@@ -858,6 +878,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 "knowledge": list_arg(args, "knowledge"),
                 "resolution": text_arg(args, "resolution").unwrap_or_default(),
                 "refs": list_arg(args, "refs"),
+                "base": text_arg(args, "base"),
             });
             named_tags(args, &mut body);
             deadline_fields(args, &mut body)?;
@@ -918,6 +939,9 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
     };
     Ok(call)
 }
+
+#[path = "mcp_edit.rs"]
+mod edit;
 
 // ------------------------------------------------------------- tool schemas
 
@@ -1180,7 +1204,7 @@ reverted or dropped. A ref to the evidence is required.",
         json!({
             "name": "kyb_add",
             "description": "Write one entry: mode=create for a fact the base does not hold, mode=update \
-for a new version of one you have read. Search first. A create is refused (reason: candidates) when \
+for a new version of one you have read, all of it: to change parts of it use kyb_edit. Search first. A create is refused (reason: candidates) when \
 entries that may state the same fact exist: read them, then update one, or repeat the create with \
 their keys in distinct_from if yours is a different fact. If two entries contradict each other and \
 you cannot tell which holds, write neither: file a task that links both. Every version stays in \
@@ -1190,8 +1214,8 @@ in English.",
             "inputSchema": {"type": "object", "required": ["key", "title", "body"], "properties": {
                 "key": {"type": "string", "description": "slug [a-z0-9-]; an update keeps the key"},
                 "title": str_t,
-                "body": {"type": "string", "description": "the whole entry, markdown: on update keep \
-what still holds and move the replaced value to a dated line"},
+                "body": {"type": "string", "description": "the whole entry, markdown. On update say what \
+holds now and, where it helps, why it changed. Leave the former value out: history keeps it"},
                 "mode": {"type": "string", "enum": ["create", "update", "check"], "description":
                     "create refuses a taken key and a fact that may be held already; update needs \
 base; check answers what a create would and writes nothing"},
@@ -1230,12 +1254,14 @@ the same fact is an update of its entry. Left out keeps the stored ones; [] clea
 that still holds"},
             }},
         }),
+        edit::tool(),
         json!({
             "name": "kyb_incident",
             "description": "File an incident report. The key must start with inc-. A report that \
 cannot tell the next person whether the thing is still happening is a story rather than a \
-report, so pass `detection`: a command to run plus the result that means healthy. Tags left out \
-of a rewrite keep the stored ones.",
+report, so pass `detection`: a command to run plus the result that means healthy. To change parts \
+of a report use kyb_edit. The same key again replaces all of it: then send base. Tags left out keep \
+the stored ones.",
             "inputSchema": {"type": "object",
                 "required": ["key", "title", "service", "severity", "body"], "properties": {
                 "key": {"type": "string", "description": "inc-<date>-<slug>"},
@@ -1253,7 +1279,7 @@ healthy result"},
                               "properties": {"scope": str_t, "from": str_t, "to": str_t}}},
                 "started_at": {"type": "string", "description": "RFC3339, if known"},
                 "detected_at": {"type": "string", "description": "RFC3339, if known"},
-                "resolution": str_t,
+                "resolution": str_t, "base": edit::base(),
             }},
         }),
         json!({
@@ -1268,9 +1294,10 @@ Use mitigated to record a workaround and keep the incident open for follow-up.",
         }),
         json!({
             "name": "kyb_task",
-            "description": "Create or rewrite a task. The key must start with task-. Read it first \
-when updating. Omitted tags and deadline fields are preserved, but status defaults to open. \
-Use kyb_task_status for a partial update or kyb_done to close a task.",
+            "description": "Create a task. The key must start with task-. To change parts of its text use \
+kyb_edit, for its status or owner kyb_task_status, to close it kyb_done. The same key again replaces \
+all of it: read it first and send base. Omitted tags and deadline fields are preserved, but status \
+defaults to open.",
             "inputSchema": {"type": "object", "required": ["key", "title", "body"], "properties": {
                 "key": {"type": "string", "description": "task-<slug>"},
                 "title": str_t, "body": str_t,
@@ -1279,7 +1306,7 @@ Use kyb_task_status for a partial update or kyb_done to close a task.",
                 "priority": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
                 "blocked_reason": {"type": "string", "description": "what it waits on; only with \
 status blocked"},
-                "assignee": str_t, "parent_task": str_t, "resolution": str_t,
+                "assignee": str_t, "parent_task": str_t, "resolution": str_t, "base": edit::base(),
                 "knowledge": list_t, "tags": list_t, "refs": list_t,
                 "due": date_t("when it is due"),
                 "hard": {"type": "boolean", "description": "missing it has real consequences: an \
@@ -1448,7 +1475,7 @@ mod mcp_tests {
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
 
-        assert_eq!(names.len(), 23, "got {names:?}");
+        assert_eq!(names.len(), 24, "got {names:?}");
         let unique: HashSet<&&str> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "duplicate tool name in {names:?}");
         for tool in tools {

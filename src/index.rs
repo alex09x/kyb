@@ -718,9 +718,11 @@ impl SearchIndex {
         if alone || hits.len() < opts.limit {
             return Ok(hits);
         }
+        // where versions are asked for, each is a hit of its own; elsewhere one stands for its entry
+        let versions = opts.history && opts.as_of.is_none() && opts.changed_between.is_none();
         for code in named.rarest() {
             for hit in self.search_in(&generation, &text, Some(code), opts)? {
-                if !hits.iter().any(|h| h.key == hit.key && h.sha == hit.sha) {
+                if !hits.iter().any(|h| h.key == hit.key && (!versions || h.sha == hit.sha)) {
                     hits.push(hit);
                 }
             }

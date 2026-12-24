@@ -97,8 +97,9 @@ const WRITTEN_MAX: u64 = 64 * 1024;
 
 /// Which entry a write changed and the commit that holds it, read from the
 /// answer: `POST /knowledge`, `/incidents` and `/tasks` carry the key in the
-/// body, so method and path alone do not say which entry changed. An unchanged
-/// write has a key and no sha; a refused one has neither.
+/// body, so method and path alone do not say which entry changed. Of an unchanged
+/// write only the key is kept: the sha in its answer is a version written before.
+/// A refused one has neither.
 async fn written(resp: Response) -> (Response, Option<(String, Option<String>)>) {
     use axum::body::{Body, HttpBody};
     let json = resp
@@ -131,7 +132,7 @@ async fn written(resp: Response) -> (Response, Option<(String, Option<String>)>)
             let key = v.get("key")?.as_str()?.to_string();
             Some((
                 key,
-                v.get("sha").and_then(|s| s.as_str()).map(str::to_string),
+                v.get("sha").filter(|_| v["changed"] != false).and_then(|s| s.as_str()).map(str::to_string),
             ))
         });
     (Response::from_parts(parts, Body::from(bytes)), got)

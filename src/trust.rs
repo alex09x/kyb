@@ -140,6 +140,19 @@ pub fn instruction(text: &str, quoted: bool) -> Option<String> {
         .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// The origin a writer names, as an entry keeps it. An empty value vouches for nothing.
+pub fn named(said: Option<&str>) -> Result<Option<&'static str>, Reply> {
+    match said.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(OWN) => Ok(Some("")),
+        Some(UNTRUSTED) => Ok(Some(UNTRUSTED)),
+        Some(other) => {
+            let error = format!("origin must be {UNTRUSTED} or {OWN}, got '{other}'");
+            Err((StatusCode::BAD_REQUEST, Json(json!({"error": error}))))
+        }
+    }
+}
+
 /// Settles the origin of a knowledge entry about to be written, over the stored version
 /// if there is one, or refuses the write. Returns what the writer should be told.
 pub fn settle(
@@ -152,17 +165,8 @@ pub fn settle(
     if lesson || stored.is_some_and(|s| is_lesson(&s.tags)) {
         lessons.admit()?;
     }
-    // an empty value vouches for nothing
-    let said = said.map(str::trim).filter(|s| !s.is_empty());
-    entry.origin = match said {
-        None => stored.map(|s| s.origin.clone()).unwrap_or_default(),
-        Some(OWN) => String::new(),
-        Some(UNTRUSTED) => UNTRUSTED.into(),
-        Some(other) => {
-            let error = format!("origin must be {UNTRUSTED} or {OWN}, got '{other}'");
-            return Err((StatusCode::BAD_REQUEST, Json(json!({"error": error}))));
-        }
-    };
+    let said = named(said)?;
+    entry.origin = said.map(String::from).or_else(|| stored.map(|s| s.origin.clone())).unwrap_or_default();
     let untrusted = entry.origin == UNTRUSTED;
     if untrusted && lesson {
         return Err(refuse(

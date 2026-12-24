@@ -169,7 +169,7 @@ pub fn digest(db: &Connection, session: &str, all: bool) -> Result<Value> {
         "requests": prompts, "final_reply": reply.first().map(|r| clip(&Value::from(r.as_str()), 2000)).unwrap_or_default(),
         "commits": commits, "files_edited": edited(db, t, session)?, "errors_seen": errors,
         "keep": "Facts worth keeping beyond this checkout go to KYB once verified: `kyb add` for what \
-                 holds about a system (value now, old value as a dated history line), `kyb confident learn` \
+                 holds about a system (the value now, and why it changed), `kyb confident learn` \
                  for what the owner taught, `kyb incident` for what broke. Never copy secrets."
     }))
 }

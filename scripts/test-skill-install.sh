@@ -23,15 +23,22 @@ for name in codex kyb-server; do
 done
 export PATH="$TEST_ROOT/tools:$PATH"
 
-# When an agent may write is one rule, line breaks aside. As two bare labels ("Local only",
-# "Read-only access") it was taken for the agent's own access, and rounds went unrecorded.
+# When an agent may write is one text, line breaks aside: what forbids it, and that nothing else does.
+# As two bare labels ("Local only", "Read-only access") the limits were taken for the agent's own
+# access, and rounds went unrecorded. A tool in the list must not pass for a permission either.
 says_when_to_write() {
+  local rule text
+  text="$(tr -s '\n ' ' ' < "$1")"
   # shellcheck disable=SC2016
-  local rule='With one, you may write unless the owner said otherwise, `kyb_add` is missing from your tools, or a write is refused with 403. Only then '
-  case "$(tr '\n' ' ' < "$1")" in
-    *"$rule"*) ;;
-    *) echo "no rule of when to write in $1" >&2; exit 1 ;;
-  esac
+  for rule in 'If your instructions say *local only*, take no shared step, not even a read.' \
+              'If they say *read-only*, the owner forbids the write, `kyb_brief` says `access: read` or a write is refused with 403, make no shared write' \
+              'Otherwise write what this guide asks for. You need not ask first, unless the owner told you to.' \
+              'A writing tool in your list is no permission by itself.'; do
+    case "$text" in
+      *"$rule"*) ;;
+      *) echo "missing in $1: $rule" >&2; exit 1 ;;
+    esac
+  done
 }
 
 make_home() {
@@ -100,7 +107,7 @@ for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.m
     [ "$(grep -cF "$marker" "$instructions")" = 1 ] || { echo "bad marker in $instructions" >&2; exit 1; }
   done
   for tool in 'kyb journal search' 'kyb journal mcp' journal_recent journal_search journal_show journal_why journal_digest kyb_brief \
-              'skip the shared steps below' 'skip every write'; do
+              'skip the shared steps below' 'make no shared write'; do
     grep -qF "$tool" "$instructions" || { echo "missing $tool in $instructions" >&2; exit 1; }
   done
   says_when_to_write "$instructions"

@@ -57,7 +57,7 @@ lines=$(wc -l < "$work/brief.txt")
 [ "$lines" -le 40 ] || fail "the brief is $lines lines: $(cat "$work/brief.txt")"
 for want in "DEADLINES: 8 overdue" "OPEN INCIDENTS (12)" "ACTIVE WORK (20)" "RECENTLY RETRACTED (8)" \
             "RECENTLY CHANGED (30)" "+7 more: kyb incidents" "+13 more: kyb tasks" "+3 more: kyb deadlines" \
-            "+25 more: kyb brief --limit N" "  Rejected approach "; do
+            "+25 more: kyb brief --limit N" "  Rejected approach " "Access: write, within"; do
   grep -qF -- "$want" "$work/brief.txt" || fail "no '$want' in: $(cat "$work/brief.txt")"
 done
 grep -q "what happened\|a wrong turn\|doing it" "$work/brief.txt" && fail "a body leaked into the brief"
@@ -68,7 +68,7 @@ curl -sf -H "x-kyb-today: 2026-03-10" "$KYB_URL/brief" > "$work/http.json"
 python3 - "$work/cli.json" "$work/http.json" <<'PY' || fail "--json differs from GET /brief"
 import json, sys
 a, b = (json.load(open(p)) for p in sys.argv[1:])
-assert sorted(a) == sorted(b) == ["changed", "deadlines", "incidents", "lessons", "retracted", "since", "today", "work"], (a, b)
+assert sorted(a) == sorted(b) == ["access", "changed", "deadlines", "incidents", "lessons", "retracted", "since", "today", "work"], (a, b)
 for s in ("deadlines", "incidents", "work", "retracted", "changed", "lessons"):
     assert a[s]["count"] == b[s]["count"] and [i["key"] for i in a[s]["items"]] == [i["key"] for i in b[s]["items"]], s
 PY

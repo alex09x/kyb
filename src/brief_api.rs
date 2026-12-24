@@ -14,7 +14,7 @@
 
 use crate::brief::{self, ChangeRow, IncidentRow, LessonRow, Scope, WorkRow};
 use crate::deadline::{self, Task};
-use crate::{index, model, AppState, Reply, St, Q};
+use crate::{auth, index, model, AppState, Reply, St, Q};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -279,6 +279,8 @@ pub async fn brief(State(st): St, headers: HeaderMap, Q(q): Q<BriefQ>) -> Reply 
     let body: Value = json!({
         "today": clock.today.to_string(),
         "since": since.to_rfc3339(),
+        // said here, so that nobody has to guess it from the tools they see
+        "access": if auth::role() >= auth::Role::Write { "write" } else { "read" },
         "deadlines": deadlines,
         "incidents": brief::section(incident_rows, cap(brief::CAP_INCIDENTS)),
         "work": brief::section(work_rows, cap(brief::CAP_WORK)),

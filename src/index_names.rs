@@ -164,8 +164,8 @@ impl SearchIndex {
                 rows.push(row);
             }
         }
-        // an entry that writes it in two ways is still one entry
-        if rows.len() > 1 {
+        // an entry that has a code in two spellings, or in two fields, is still one entry
+        if any && name.code() && !rows.is_empty() {
             having = searcher.search(&self.having_any(&rows), &Count)?;
         }
         Ok((rows, having))

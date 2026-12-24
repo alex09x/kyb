@@ -89,6 +89,11 @@ if want not in caps:
 PY
 }
 
+# An incident or a task replaced as a whole: an older server ignores its base there.
+require_rewrite_base() { # require_rewrite_base <base>
+  [ -z "$1" ] || require_capability edit "--base" "It would ignore the base and replace the entry all the same."
+}
+
 # has_capability <capability>: a silent yes/no, for a parameter that is only an
 # addition. A server without it is still asked, just without that parameter.
 has_capability() {
@@ -456,6 +461,14 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb add --update --base <sha> --key <slug> --title "..." [--tags a,b] [--refs r1,r2]
                                                     (a new version of what you read; --base: the sha from kyb get, refused if the
                                                      entry moved since. Tags and refs left out stay)
+  kyb edit <key> --base <sha> --old "text as it stands" --new "what takes its place" [--section "Heading"]
+  kyb edit <key> --base <sha> --append ["text"] [--section "Heading"]     (no text: it comes on stdin)
+  kyb edit <key> --base <sha> --section "Heading" [--new "text"]          (rewrites the text under it, from stdin without --new)
+  kyb edit <key> --base <sha> --edits FILE|-         (several at once, all or none: [{"old":"..","new":".."}, {"append":".."}, ...])
+           [--title "..."] [--tags a,b] [--refs r1,r2] [--event-date YYYY-MM-DD] [--origin untrusted|own]
+                                                    (parts of an entry, incident or task, the rest stays as it is; --new ""
+                                                     takes the text out. Saved only when the answer has a new sha. Refused
+                                                     when the entry moved since --base or the text is not there exactly once)
   kyb add --check --key <slug> --title "..."        (what --create would answer; writes nothing)
                                                     (--event-date: the day it happened, apart from the day it is written;
                                                      --expires: only for a fact whose end is known, after it the entry leaves
@@ -506,6 +519,8 @@ incident reports (key must start with inc-, e.g. inc-2026-07-22-orders-api-oom):
                [--affected '[{"scope":"okx","from":"...Z","to":"...Z"}]']   (JSON array)
                [--started <rfc3339>] [--detected <rfc3339>]
                [--resolution "..."] [--tags a,b] [--refs r1,r2]    (body on stdin)
+               (the same key again replaces all of it: add --base <sha>, and it is refused
+                when it has changed since; kyb edit changes only parts)
   kyb incidents [--status S] [--service X] [--open-followups] [--all] [--limit N]
                (live reports only, open first, freshest on top; --all adds archived closed ones,
                 an explicit --status also looks into the archive)
@@ -518,7 +533,8 @@ tasks and ideas (key must start with task-, e.g. task-raise-log-retention):
            [--assignee <label>] [--parent task-<slug>]
            [--knowledge key1,key2] [--resolution "..."] [--tags a,b] [--refs r1,r2]
            [--due DATE] [--hard] [--remind-days N] [--waits-on "event"] [--expected DATE]   (body on stdin)
-           (--blocked-reason only with --status blocked; done/dropped close and archive)
+           (--blocked-reason only with --status blocked; done/dropped close and archive;
+            the same key again replaces all of it: add --base <sha>; kyb edit changes only parts)
   kyb task-status <key> [--status open|in_progress|blocked]
            [--assignee <label>] [--parent task-<slug>] [--blocked-reason "what it waits on"]
            [--due DATE] [--hard|--no-hard] [--remind-days N] [--waits-on "event"] [--expected DATE]
@@ -679,6 +695,57 @@ if os.environ["ANYWAY"]:
 print(json.dumps(req))' "$key" "$title" "$tags" "$refs" "$base" "$enforced_by" "$enforced_set" "$event_date" "$event_set")"
     kyb_curl -X POST "$BASE/knowledge" -H 'content-type: application/json' -d "$payload" | pretty
     ;;
+  edit)
+    key="${1:-}"; [ $# -gt 0 ] && shift || true
+    base=""; old=""; new=""; append=""; section=""; edits=""; title=""; tags=""; refs=""; event_date=""; origin=""; given=""; piped=""
+    case "$key" in ""|--*) die "edit: name the entry first: kyb edit <key> --base <sha> --old ... --new ..." ;; esac
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --base) base="$2"; shift 2 ;;
+        --old) old="$2"; given="$given old"; shift 2 ;;
+        --new) new="$2"; given="$given new"; shift 2 ;;
+        --append)
+          given="$given append"; shift
+          if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then append="$1"; shift; else piped="append"; fi ;;
+        --section) section="$2"; given="$given section"; shift 2 ;;
+        --edits) edits="$2"; given="$given edits"; shift 2 ;;
+        --title) title="$2"; given="$given title"; shift 2 ;;
+        --tags) tags="$2"; given="$given tags"; shift 2 ;;
+        --refs) refs="$2"; given="$given refs"; shift 2 ;;
+        --event-date) event_date="$2"; given="$given event_date"; shift 2 ;;
+        --origin) origin="$2"; given="$given origin"; shift 2 ;;
+        *) die "edit: unknown flag $1" ;;
+      esac
+    done
+    [ -n "$base" ] || die "edit: --base is required, the sha that kyb get showed"
+    case "$given " in
+      *" edits "*) case "$given " in *" old "*|*" new "*|*" append "*|*" section "*) die "edit: --edits holds all the changes; put this one into it too" ;; esac ;;
+      *" old "*|*" new "*|*" append "*) ;;
+      *" section "*) piped="new"; given="$given new" ;;
+    esac
+    require_capability edit "kyb edit" "An older server has no such route. Send the whole entry: kyb add --update --base <sha>."
+    case "$piped" in append) append="$(cat)" ;; new) new="$(cat)" ;; esac
+    if [ "$edits" = "-" ]; then edits="$(cat)"; elif [ -n "$edits" ]; then edits="$(cat "$edits")" || die "edit: cannot read the file of --edits"; fi
+    payload="$(BASE_SHA="$base" OLD="$old" NEW="$new" APPEND="$append" SECTION="$section" EDITS="$edits" TITLE="$title" TAGS="$tags" REFS="$refs" \
+      EVENT_DATE="$event_date" ORIGIN="$origin" GIVEN="$given" python3 -c '
+import json, os, sys
+env, given = os.environ, os.environ["GIVEN"].split()
+req = {"base": env["BASE_SHA"]}
+if "edits" in given:
+    try:
+        edits = json.loads(env["EDITS"])
+    except json.JSONDecodeError as e:
+        sys.exit(f"kyb: --edits is not valid JSON ({e}); expected: [{{\"old\": ..., \"new\": ...}}, {{\"append\": ...}}]")
+    req["edits"] = edits if isinstance(edits, list) else [edits]
+else:
+    one = {name: env[name.upper()] for name in ("old", "new", "append", "section") if name in given}
+    req["edits"] = [one] if one else []
+# left out, each of these stays as it is stored
+req.update({name: env[name.upper()] for name in ("title", "event_date", "origin") if name in given})
+req.update({name: [x.strip() for x in env[name.upper()].split(",") if x.strip()] for name in ("tags", "refs") if name in given})
+print(json.dumps(req))')"
+    kyb_curl -X POST "$BASE/knowledge/$(urlenc "$key")/edit" -H 'content-type: application/json' -d "$payload" | pretty
+    ;;
   incident)
     if [ "${1:-}" = "--template" ]; then
       cat <<'TPL'
@@ -713,7 +780,7 @@ TPL
       exit 0
     fi
     key=""; title=""; service=""; hosts=""; severity=""; status="open"
-    knowledge=""; resolution=""; detection=""; affected=""; started=""; detected=""; tags=""; tags_set=0; refs=""
+    knowledge=""; resolution=""; detection=""; affected=""; started=""; detected=""; tags=""; tags_set=0; refs=""; base=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --key) key="$2"; shift 2 ;;
@@ -730,13 +797,15 @@ TPL
         --detected) detected="$2"; shift 2 ;;
         --tags) tags="$2"; tags_set=1; shift 2 ;;
         --refs) refs="$2"; shift 2 ;;
+        --base) base="$2"; shift 2 ;;
         *) die "incident: unknown flag $1" ;;
       esac
     done
     [ -n "$key" ] && [ -n "$title" ] && [ -n "$service" ] && [ -n "$severity" ] \
       || die "incident: --key, --title, --service and --severity are required (body comes from stdin)"
+    require_rewrite_base "$base"
     body="$(cat)"
-    payload="$(BODY="$body" RESOLUTION="$resolution" DETECTION="$detection" AFFECTED="$affected" python3 -c '
+    payload="$(BODY="$body" RESOLUTION="$resolution" DETECTION="$detection" AFFECTED="$affected" REWRITES="$base" python3 -c '
 import json, os, sys
 key, title, service, hosts, severity, status, knowledge, started, detected, tags, refs = sys.argv[1:12]
 split = lambda s: [x.strip() for x in s.split(",") if x.strip()]
@@ -750,7 +819,7 @@ print(json.dumps({
     "service": service, "hosts": split(hosts), "severity": severity, "status": status,
     "knowledge": split(knowledge), "resolution": os.environ["RESOLUTION"],
     "detection": os.environ["DETECTION"], "affected": affected,
-    "started_at": started, "detected_at": detected,
+    "started_at": started, "detected_at": detected, **({"base": os.environ["REWRITES"]} if os.environ["REWRITES"] else {}),
     **({"tags": split(tags)} if sys.argv[-1] == "1" else {}), "refs": split(refs),
 }))' "$key" "$title" "$service" "$hosts" "$severity" "$status" "$knowledge" "$started" "$detected" "$tags" "$refs" "$tags_set")"
     kyb_curl -X POST "$BASE/incidents" -H 'content-type: application/json' -d "$payload" | pretty
@@ -789,7 +858,7 @@ print(json.dumps({"status": sys.argv[1], "resolution": os.environ["RESOLUTION"]}
     ;;
   task)
     key=""; title=""; status="open"; priority=""; blocked_reason=""
-    assignee=""; parent=""; knowledge=""; resolution=""; tags=""; tags_set=0; refs=""
+    assignee=""; parent=""; knowledge=""; resolution=""; tags=""; tags_set=0; refs=""; base=""
     dl_reset
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -810,14 +879,16 @@ print(json.dumps({"status": sys.argv[1], "resolution": os.environ["RESOLUTION"]}
         --resolution) resolution="$2"; shift 2 ;;
         --tags) tags="$2"; tags_set=1; shift 2 ;;
         --refs) refs="$2"; shift 2 ;;
+        --base) base="$2"; shift 2 ;;
         *) die "task: unknown flag $1" ;;
       esac
     done
     [ -n "$key" ] && [ -n "$title" ] || die "task: --key and --title are required (body comes from stdin)"
+    require_rewrite_base "$base"
     deadline="$(deadline_json)"
     require_deadlines_if_set
     body="$(cat)"
-    payload="$(BODY="$body" RESOLUTION="$resolution" BLOCKED_REASON="$blocked_reason" ASSIGNEE="$assignee" DEADLINE="$deadline" python3 -c '
+    payload="$(BODY="$body" RESOLUTION="$resolution" BLOCKED_REASON="$blocked_reason" ASSIGNEE="$assignee" DEADLINE="$deadline" REWRITES="$base" python3 -c '
 import json, os, sys
 key, title, status, priority, parent, knowledge, tags, refs = sys.argv[1:9]
 split = lambda s: [x.strip() for x in s.split(",") if x.strip()]
@@ -829,6 +900,7 @@ p = {
     **({"tags": split(tags)} if sys.argv[-1] == "1" else {}), "refs": split(refs),
 }
 p.update(json.loads(os.environ["DEADLINE"]))
+if os.environ["REWRITES"]: p["base"] = os.environ["REWRITES"]
 print(json.dumps(p))' "$key" "$title" "$status" "$priority" "$parent" "$knowledge" "$tags" "$refs" "$tags_set")"
     kyb_curl -X POST "$BASE/tasks" -H 'content-type: application/json' -d "$payload" | pretty
     ;;
@@ -1168,6 +1240,9 @@ def more(section, hint):
 since = b["since"][:10]
 d, inc, work, gone, changed = b["deadlines"], b["incidents"], b["work"], b["retracted"], b["changed"]
 lessons = b.get("lessons") or {"count": 0, "more": 0, "items": []}
+if b.get("access"):
+    print("Access: " + ("write, within what your instructions and the owner allow." if b["access"] == "write"
+                        else "read only. Make no shared writes, report what should change."))
 if not any(s["count"] for s in (d, inc, work, gone, changed, lessons)):
     print("KYB brief: nothing due, open or in progress, and nothing changed since %s." % since)
     raise SystemExit(0)
