@@ -77,6 +77,23 @@ pub struct VersionInfo {
     /// The agent, session and workspace the client named for this write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<crate::auth::By>,
+    /// Its text; of a deletion the one that was taken out.
+    #[serde(skip)]
+    pub blob: git2::Oid,
+}
+
+/// Reads the texts of versions that the history index knows. Each by its blob: a commit leads
+/// to it through a tree with every entry there was, which costs more than the text.
+pub struct Versions(Repository);
+
+impl Versions {
+    pub fn read(&self, version: &VersionInfo) -> Result<Entry> {
+        entry_of(&self.0.find_blob(version.blob)?)
+    }
+}
+
+fn entry_of(blob: &git2::Blob<'_>) -> Result<Entry> {
+    Entry::from_markdown(std::str::from_utf8(blob.content()).context("file is not utf-8")?)
 }
 
 /// One version of one key from history — the unit of indexing.
@@ -411,11 +428,13 @@ impl Store {
         // pre-migration commits hold the file at the legacy flat path
         for rel in Self::candidate_rels(key) {
             let Ok(te) = tree.get_path(Path::new(&rel)) else { continue };
-            let blob = te.to_object(&repo)?.peel_to_blob()?;
-            let s = std::str::from_utf8(blob.content()).context("file is not utf-8")?;
-            return Ok(Some(Entry::from_markdown(s)?));
+            return Ok(Some(entry_of(&te.to_object(&repo)?.peel_to_blob()?)?));
         }
         Ok(None)
+    }
+
+    pub fn versions(&self) -> Result<Versions> {
+        Ok(Versions(self.repo()?))
     }
 
     /// Commit time of any revision git can resolve - a sha, a prefix, a tag.
@@ -847,7 +866,7 @@ impl Store {
             let who = commit.author();
             let author = crate::auth::shown_author(who.name().unwrap_or_default(), who.email().unwrap_or_default());
             let by = crate::auth::By::from_message(commit.message().unwrap_or_default());
-            for (key, change, _) in &changes {
+            for (key, change, blob) in &changes {
                 let change: &str = match moved.get(key) {
                     None => change,
                     Some(true) => continue,
@@ -861,6 +880,7 @@ impl Store {
                     change: change.into(),
                     author: Some(author.clone()),
                     by: by.clone(),
+                    blob: *blob,
                 });
             }
         }

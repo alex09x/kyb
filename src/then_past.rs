@@ -138,7 +138,7 @@ struct Read {
 
 /// The versions of `key`, up to the version `last` when one is given.
 fn versions(st: &AppState, key: &str, last: Option<&str>) -> Result<Read> {
-    let all = st.history_cached(key)?;
+    let (all, texts) = (st.history_cached(key)?, st.store.versions()?);
     let newest = last.and_then(|last| all.iter().position(|v| v.sha.starts_with(last))).unwrap_or(0);
     let (mut out, mut bytes, mut named) = (Read::default(), 0, false);
     for version in &all[newest..] {
@@ -148,7 +148,8 @@ fn versions(st: &AppState, key: &str, last: Option<&str>) -> Result<Read> {
         }
         let at = chrono::DateTime::parse_from_rfc3339(&version.committed_at)?.timestamp();
         let mut now = Version { sha: version.sha.clone(), at, ..Default::default() };
-        if let Some(read) = st.store.get_at(key, &version.sha)?.filter(|_| version.change != "deleted") {
+        if version.change != "deleted" {
+            let read = texts.read(version)?;
             now.said = statements(&read);
             now.untrusted = read.origin == trust::UNTRUSTED;
             now.replaces = read.supersedes;

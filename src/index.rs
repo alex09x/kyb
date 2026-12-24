@@ -30,6 +30,8 @@ use tantivy::{Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocum
 
 #[path = "index_asked.rs"]
 mod asked;
+#[path = "index_columns.rs"]
+mod columns;
 #[path = "index_leads.rs"]
 mod leads;
 #[path = "index_names.rs"]
@@ -872,26 +874,8 @@ impl SearchIndex {
         let generation = self.generation();
         let searcher = &generation.searcher;
         let addrs = searcher.search(&BooleanQuery::new(self.admitted(&generation, opts)), &DocSetCollector)?;
-        let mut columns = HashMap::new();
-        let mut keys = HashSet::with_capacity(addrs.len());
-        let mut key = String::new();
-        for addr in addrs {
-            let column = match columns.entry(addr.segment_ord) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let reader = searcher.segment_reader(addr.segment_ord);
-                    e.insert(reader.fast_fields().str("key")?)
-                }
-            };
-            let Some(column) = column.as_ref() else { continue };
-            for ord in column.term_ords(addr.doc_id) {
-                key.clear();
-                if column.ord_to_str(ord, &mut key)? {
-                    keys.insert(key.clone());
-                }
-            }
-        }
-        Ok(keys)
+        let addrs: Vec<_> = addrs.into_iter().collect();
+        Ok(columns::keys(searcher, &addrs)?.into_iter().collect())
     }
 
     /// What a live document has to be for a search about the present to show it.
@@ -988,17 +972,11 @@ impl SearchIndex {
             ));
         }
         let addrs = searcher.search(&BooleanQuery::new(clauses), &DocSetCollector)?;
+        let addrs: Vec<_> = addrs.into_iter().collect();
         let mut current: HashMap<String, u64> = HashMap::new();
-        for addr in addrs {
-            let doc: TantivyDocument = searcher.doc(addr)?;
-            let key = doc.get_first(self.fields.key).and_then(|v| v.as_str()).unwrap_or_default();
-            let seq = doc.get_first(self.fields.seq).and_then(|v| v.as_u64()).unwrap_or(0);
-            match current.get_mut(key) {
-                Some(best) => *best = (*best).max(seq),
-                None => {
-                    current.insert(key.to_string(), seq);
-                }
-            }
+        for (key, seq) in columns::keys(searcher, &addrs)?.into_iter().zip(columns::seqs(searcher, &addrs)?) {
+            let best = current.entry(key).or_insert(seq);
+            *best = (*best).max(seq);
         }
         // a knowledge entry deleted by T, and not written again since, had no
         // current version at T - judged by the tombstones of this very generation
@@ -1030,45 +1008,22 @@ impl SearchIndex {
         limit: usize,
         snapshot: Option<&HashMap<String, u64>>,
     ) -> Result<Vec<(f32, tantivy::DocAddress)>> {
-        let mut best: HashMap<String, (u64, usize)> = HashMap::new();
-        let mut rows: Vec<(f32, tantivy::DocAddress)> = Vec::with_capacity(top.len());
-        for (score, addr) in top {
-            let doc: TantivyDocument = searcher.doc(addr)?;
-            let key = doc
-                .get_first(self.fields.key)
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let seq = doc.get_first(self.fields.seq).and_then(|v| v.as_u64()).unwrap_or(0);
-            if let Some(current) = snapshot {
-                if current.get(&key) == Some(&seq) {
-                    rows.push((score, addr));
-                    if rows.len() == limit {
-                        break;
-                    }
+        let addrs: Vec<tantivy::DocAddress> = top.iter().map(|(_, addr)| *addr).collect();
+        let seqs = columns::seqs(searcher, &addrs)?;
+        // a number belongs to one version of one entry
+        let keep: HashSet<u64> = match snapshot {
+            Some(current) => current.values().copied().collect(),
+            None => {
+                let mut newest: HashMap<String, u64> = HashMap::new();
+                for (key, seq) in columns::keys(searcher, &addrs)?.into_iter().zip(&seqs) {
+                    let best = newest.entry(key).or_insert(*seq);
+                    *best = (*best).max(*seq);
                 }
-                continue;
+                newest.into_values().collect()
             }
-            let idx = rows.len();
-            rows.push((score, addr));
-            match best.get(&key) {
-                Some((prev_seq, _)) if *prev_seq >= seq => {}
-                _ => {
-                    best.insert(key, (seq, idx));
-                }
-            }
-        }
-        if snapshot.is_some() {
-            return Ok(rows);
-        }
-        let keep: HashSet<usize> = best.values().map(|(_, idx)| *idx).collect();
-        Ok(rows
-            .into_iter()
-            .enumerate()
-            .filter(|(idx, _)| keep.contains(idx))
-            .map(|(_, row)| row)
-            .take(limit)
-            .collect())
+        };
+        let rows = top.into_iter().zip(seqs).filter(|(_, seq)| keep.contains(seq));
+        Ok(rows.map(|(row, _)| row).take(limit).collect())
     }
 
     fn to_hit(

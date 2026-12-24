@@ -44,6 +44,8 @@ const MEANING: f64 = 3.0;
 /// as they did then.
 const READ: usize = 12;
 const STILL: usize = 4;
+/// What its words leave this far behind the first is not read.
+const AWAY: f64 = 0.9;
 /// So many of the found entries that changed since are named with the version of that time.
 const WHOLE: usize = 3;
 /// What is this far behind the first is not told.
@@ -138,6 +140,8 @@ fn rows(what: What, past: &[Past], share: impl Fn(&str) -> f64) -> Vec<Row> {
     sort(&mut still);
     rows.truncate(READ);
     rows.extend(still.into_iter().take(STILL));
+    let best = rows.iter().map(|row| row.score).fold(f64::MIN, f64::max);
+    rows.retain(|row| row.score >= best - AWAY);
     rows
 }
 

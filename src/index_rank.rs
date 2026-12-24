@@ -11,7 +11,7 @@
 //! The order of equally good hits, and which hits are no answer at all.
 
 use super::asked::{Asked, Row, View, Words};
-use super::{head_doc_id, hist_doc_id, Hit, SearchIndex};
+use super::{columns, head_doc_id, hist_doc_id, Hit, SearchIndex};
 use anyhow::Result;
 use std::collections::{BTreeSet, HashMap};
 use tantivy::collector::{Count, TopDocs};
@@ -72,20 +72,11 @@ impl SearchIndex {
                 break;
             }
         }
-        let mut columns = HashMap::new();
-        let mut rows = Vec::with_capacity(top.len());
-        for (score, addr) in top {
-            let column = match columns.entry(addr.segment_ord) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(searcher.segment_reader(addr.segment_ord).fast_fields().u64("seq")?)
-                }
-            };
-            rows.push((score, column.first(addr.doc_id).unwrap_or(0), addr));
-        }
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        let addrs: Vec<DocAddress> = top.iter().map(|(_, addr)| *addr).collect();
+        let mut rows: Vec<_> = top.into_iter().zip(columns::seqs(searcher, &addrs)?).collect();
+        rows.sort_by(|((a, _), first), ((b, _), second)| b.total_cmp(a).then(second.cmp(first)));
         rows.truncate(limit);
-        Ok(rows.into_iter().map(|(score, _, addr)| (score, addr)).collect())
+        Ok(rows.into_iter().map(|(row, _)| row).collect())
     }
 
     /// Which of `hits` can be an answer to the question: close enough by meaning, or holding
