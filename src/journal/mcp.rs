@@ -23,6 +23,7 @@ fn journal_discovery_explains_the_checkout_and_matches_the_skill() {
     git2::Repository::init(dir.path()).unwrap();
     let mut server = Server {
         repo: Some(Repo::find(dir.path()).unwrap()),
+        words: vec![],
     };
     let start = server.answer(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
     let intro = start["result"]["instructions"].as_str().unwrap();
@@ -86,9 +87,11 @@ fn tools() -> Value {
         {
             "name":"journal_show",
             "annotations":{"readOnlyHint":true},
-            "description":"Read events in order. Use next_start to continue a truncated response. Events marked clipped omit some text.",
+            "description":"Read events in order. In a range long tool data is shortened, and such events are marked clipped: read one \
+    alone, with the same start and end, to see up to 40000 characters of it. Use next_start to continue a truncated response.",
             "inputSchema":{"type":"object","required":["session"],"properties":{
-                "session":session,"start":event,"end":event,"all":all
+                "session":session,"start":event,"end":event,"all":all,
+                "full":{"type":"boolean","description":"Do not shorten a range. Default false."}
             }}
         },
         {
@@ -129,6 +132,8 @@ fn text(a: &Value, k: &str) -> Result<String> {
 
 struct Server {
     repo: Option<Repo>,
+    /// The words of the last search: a long text in a range is shown where it has them.
+    words: Vec<String>,
 }
 
 impl Server {
@@ -142,6 +147,7 @@ impl Server {
             let vector = vectors::prepare(&q);
             let db = index::open(repo)?;
             let limit = int(a, "limit").unwrap_or(5).max(1) as usize;
+            self.words = turns::terms(&index::parse_query(&q, 0).words.join(" "));
             return Ok(Value::from(turns::search_turns(&db, &q, limit, vector)?));
         }
         let db = index::open(repo)?;
@@ -153,9 +159,10 @@ impl Server {
                 Value::from(commands::show(
                     repo,
                     &session,
-                    int(a, "start").unwrap_or(1),
-                    int(a, "end"),
+                    (int(a, "start").unwrap_or(1), int(a, "end")),
                     seen.as_ref(),
+                    a["full"].as_bool() == Some(true),
+                    &self.words,
                 ))
             }
             "journal_why" => {
@@ -215,7 +222,7 @@ fn checkout(reply: &Value) -> Option<Repo> {
 }
 
 pub fn serve(repo: Option<Repo>) -> Result<()> {
-    let mut server = Server { repo };
+    let mut server = Server { repo, words: vec![] };
     let mut roots = false;
     let mut pending = None;
     let mut expired = None;

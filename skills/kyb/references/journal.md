@@ -51,8 +51,10 @@ or a failed wait means you cannot assume semantic search is complete.
   and `end: 18`. Bounds are inclusive. If `journal_why` or `journal_digest` returns
   an `error` field, report that limitation instead of inventing a reason.
   `after:7d` uses a rolling window. `after:2026-01-01` starts at midnight UTC.
-  In `show`, `clipped` means data was shortened. A partial answer is not a complete
-  transcript. Check timestamps and branches when two runs disagree.
+  `show` of several events shortens long tool data and marks the event `clipped`, around the
+  words of your last search where the text has them. Read one event alone, with the same start
+  and end, to see up to 40,000 characters of it, or pass `full: true` (`--full`). A partial
+  answer is not a complete transcript. Check timestamps and branches when two runs disagree.
   Among matching edits, a patch replacing earlier text in the same file and
   session can rank first. Quote an exact phrase to look for the earlier wording.
 - A new checkout can be empty while history imports. During a model switch or

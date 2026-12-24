@@ -237,7 +237,7 @@ fn work_a_session_does_after_its_merged_commit_on_an_unmerged_branch_stays_hidde
     let turns = super::turns::search_turns(&db, "lanterns", 5, None).unwrap();
     assert!(!serde_json::Value::from(turns).to_string().contains("orchids"), "a turn shows no hidden neighbour");
     for s in ["s1", "s2"] {
-        let shown = commands::show(&t.repo, s, 1, None, Some(&commands::seen(&db, s).unwrap()));
+        let shown = commands::show(&t.repo, s, (1, None), Some(&commands::seen(&db, s).unwrap()), false, &[]);
         assert!(!serde_json::Value::from(shown).to_string().contains("orchids"), "show {s}");
         assert!(!commands::digest(&db, s, false).unwrap().to_string().contains("orchids"), "digest {s}");
     }

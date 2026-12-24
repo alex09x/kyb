@@ -10,8 +10,11 @@
 
 //! Search results as turns: a turn runs from a prompt to the next one. Long agent turns hold dozens
 //! of replies and tool results, so each turn is cut to its request, the events that matched (around
-//! the match) and the events nearest to them; all turns together fit in SEARCH_CHARS, because
-//! clients cut a longer answer blindly.
+//! the match) and what the agent said meanwhile, its last word first; all turns together fit in
+//! ANSWER_CHARS, most of it for the best one.
+//!
+//! What an agent reads is what a search costs. The tool calls next to a match fill much of the text
+//! and are hardly ever the only place of a value that is asked for, so a search leaves them out.
 
 use super::index::{files_of, CHUNK_CHARS};
 use super::search::{search, Hit};
@@ -22,18 +25,20 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-const REQUEST_CHARS: usize = 800;
+/// What all turns of an answer take together, in characters.
+const ANSWER_CHARS: usize = 9000;
+const REQUEST_CHARS: usize = 400;
 /// Files and commits listed per turn, and characters per commit.
-const MAX_LISTED: usize = 20;
+const MAX_LISTED: usize = 8;
 const COMMIT_CHARS: usize = 300;
 /// The JSON around a turn and around each event in it, in characters.
-const TURN_OVERHEAD: usize = 250;
+const TURN_OVERHEAD: usize = 140;
 const EVENT_OVERHEAD: usize = 40;
-const FOCUS_CHARS: usize = 2400;
+const FOCUS_CHARS: usize = 1600;
 const NEIGHBOUR_CHARS: usize = 700;
 
 pub fn search_chars() -> usize {
-    std::env::var("KYB_JOURNAL_SEARCH_CHARS").ok().and_then(|v| v.parse().ok()).unwrap_or(18000)
+    std::env::var("KYB_JOURNAL_SEARCH_CHARS").ok().and_then(|v| v.parse().ok()).unwrap_or(ANSWER_CHARS)
 }
 
 pub fn terms(q: &str) -> Vec<String> {
@@ -182,8 +187,10 @@ fn turn(db: &Connection, t: &str, session: &str, start: i64, focus: &[(i64, usiz
         picked.insert(*seq, w);
     }
     let fseqs: Vec<i64> = focus.iter().map(|f| f.0).collect();
-    let mut near: Vec<&&Row> = body.iter().filter(|r| !picked.contains_key(&r.seq)).collect();
-    near.sort_by_key(|r| fseqs.iter().map(|f| (r.seq - f).abs()).min().unwrap_or(0));
+    // what the agent said of the work, the last word on it first
+    let last = body.iter().rev().find(|r| r.kind == "reply").map(|r| r.seq);
+    let mut near: Vec<&&Row> = body.iter().filter(|r| r.kind == "reply" && !picked.contains_key(&r.seq)).collect();
+    near.sort_by_key(|r| (Some(r.seq) != last, fseqs.iter().map(|f| (r.seq - f).abs()).min().unwrap_or(0)));
     for row in near {
         if left < 200 {
             break;
@@ -194,7 +201,7 @@ fn turn(db: &Connection, t: &str, session: &str, start: i64, focus: &[(i64, usiz
     }
     let events: Vec<Value> =
         body.iter().filter_map(|r| picked.get(&r.seq).map(|t| json!({"seq": r.seq, "type": r.kind, "text": t}))).collect();
-    Ok(json!({
+    let mut out = json!({
         "session": session,
         "turn_events": [rows.first().map(|r| r.seq).unwrap_or(start), rows.last().map(|r| r.seq).unwrap_or(start)],
         "at": rows.first().map(|r| when(r.at)).unwrap_or_default(),
@@ -204,7 +211,9 @@ fn turn(db: &Connection, t: &str, session: &str, start: i64, focus: &[(i64, usiz
         "files_edited": files,
         "files_left_out": files_more,
         "commits": commits,
-    }))
+    });
+    out.as_object_mut().expect("a turn").retain(|_, value| ![json!([]), json!(0), json!("")].contains(value));
+    Ok(out)
 }
 
 /// The turns the best events of `q` belong to, best turn first; journal_show gives a whole turn.
@@ -235,8 +244,11 @@ pub(super) fn search_turns(db: &Connection, q: &str, limit: usize, emb: Option<s
     let mut out = vec![];
     let mut left = search_chars();
     let n = order.len();
+    // the second turn gets half of what the first one does, the third a third of it
+    let part = |i: usize| 1.0 / (i + 1) as f64;
     for (i, key) in order.iter().enumerate() {
-        let tv = turn(db, t, &key.0, key.1, &focus[key], &words, left / (n - i))?;
+        let share = part(i) / (i..n).map(part).sum::<f64>();
+        let tv = turn(db, t, &key.0, key.1, &focus[key], &words, (left as f64 * share) as usize)?;
         left = left.saturating_sub(tv.to_string().chars().count());
         out.push(tv);
     }
