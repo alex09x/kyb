@@ -80,11 +80,16 @@ jobs:
       - name: Check deployment script syntax
         run: bash -n scripts/deploy.sh
       - uses: dtolnay/rust-toolchain@stable
-      # The latest stable Mitts, with the build cache of this OS and architecture.
-      - uses: alex09x/mitts@v0
+      # The latest stable Mitts. Its build cache is off: Mitts 0.6.10 restores what the build script
+      # of ort-sys said, but not the library that the script had downloaded, and the build fails.
+      - &setup-mitts
+        uses: alex09x/mitts@v0
+        with:
+          cache: false
       - run: mitts --version
       - run: mitts test --locked -c
-      # Save once for the two Linux jobs. PRs only restore trusted caches.
+      # Save once for the two Linux jobs. PRs only restore trusted caches. Nothing is saved while
+      # the cache is off.
       - &save-mitts
         uses: alex09x/mitts/save@v0
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -100,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: alex09x/mitts@v0
+      - *setup-mitts
       - run: mitts --version
       - name: Restore the embedding model
         id: model-cache
@@ -274,7 +279,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # Both macOS builds use the same release profile and deployment target.
-      - uses: alex09x/mitts@v0
+      - *setup-mitts
       - run: mitts --version
       - name: Build macOS binary
         run: mitts build --release --locked
@@ -360,7 +365,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: alex09x/mitts@v0
+      - *setup-mitts
       - run: mitts --version
 
       - name: Assert Apple Silicon runner
