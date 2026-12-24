@@ -19,6 +19,7 @@
 use crate::fusion::{self, Scale};
 use crate::index::{Asked, By, Hit, SearchOpts, Words, VIA_KEY};
 use crate::links::VIA_LINK;
+use crate::meaning::Meaning;
 use crate::{look, verdict, AppState};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -52,8 +53,8 @@ const NOTE: &str = "no hits: entries that the hits lead to, for what those leave
 pub struct Question<'a> {
     pub text: &'a str,
     pub asked: &'a Asked,
-    /// Its vector and the measure of similarity, when the model had a part in the search.
-    pub meaning: Option<(&'a [f32], Scale)>,
+    /// The question as a model read it and the measure of similarity, when one had a part in the search.
+    pub meaning: Option<(&'a Meaning<'a>, Scale)>,
 }
 
 /// An entry on the way.
@@ -99,7 +100,7 @@ async fn follow(st: &AppState, question: &Question<'_>, starts: Vec<(usize, Hit)
     let (mut nodes, mut places): (Vec<Node>, Vec<_>) = (vec![], vec![]);
     let hits: Vec<&Hit> = starts.iter().map(|(_, hit)| hit).collect();
     let held = st.index.holding(question.asked, &hits, fusion::TOGETHER)?;
-    let measured = nearness(st, question, &hits).await;
+    let measured = nearness(question, &hits).await;
     for (((place, hit), (have, at)), near) in starts.into_iter().zip(held).zip(measured) {
         let words = open(&have, &Words::new());
         let strength = near.map_or(words, |near| (words + near.clamp(0.0, 1.0)) / 2.0) / (1 + place) as f64;
@@ -118,7 +119,7 @@ async fn follow(st: &AppState, question: &Question<'_>, starts: Vec<(usize, Hit)
         leads.retain(|(_, lead)| !seen.contains(&lead.hit.key) && (lead.by != By::Name || !page.contains(&lead.hit.key)));
         let hits: Vec<&Hit> = leads.iter().map(|(_, lead)| &lead.hit).collect();
         let held = st.index.holding(question.asked, &hits, fusion::TOGETHER)?;
-        let measured = nearness(st, question, &hits).await;
+        let measured = nearness(question, &hits).await;
         let mut best: HashMap<String, Node> = HashMap::new();
         for (((from, lead), (has, _)), near) in leads.into_iter().zip(held).zip(measured) {
             let before = &nodes[from];
@@ -146,10 +147,10 @@ async fn follow(st: &AppState, question: &Question<'_>, starts: Vec<(usize, Hit)
 }
 
 /// How near the question each of `hits` is by the measure of the search; None without a model.
-async fn nearness(st: &AppState, question: &Question<'_>, hits: &[&Hit]) -> Vec<Option<f64>> {
-    let (Some(semantic), Some((vector, scale))) = (&st.semantic, question.meaning) else { return vec![None; hits.len()] };
+async fn nearness(question: &Question<'_>, hits: &[&Hit]) -> Vec<Option<f64>> {
+    let Some((meaning, scale)) = question.meaning else { return vec![None; hits.len()] };
     let keys: Vec<&str> = hits.iter().map(|hit| hit.key.as_str()).collect();
-    semantic.similarity(vector, &keys).await.into_iter().map(|near| near.map(|near| scale.place(near))).collect()
+    meaning.similarity(&keys).await.into_iter().map(|near| near.map(|near| scale.place(near))).collect()
 }
 
 /// What `words` hold of the question beyond those of `have`, from 0 to 1.
@@ -180,7 +181,7 @@ fn choose(nodes: &[Node], page: &HashSet<String>, (named, stated): (f64, f64)) -
 
 async fn rows(st: &AppState, question: &Question<'_>, nodes: &[Node], shown: &[usize]) -> Result<Vec<Value>> {
     let hits: Vec<&Hit> = shown.iter().map(|at| &nodes[*at].hit).collect();
-    let passages = look::read(st, question.asked, question.meaning.map(|(vector, _)| vector), &hits).await?;
+    let passages = look::read(st, question.asked, question.meaning.map(|(meaning, _)| meaning), &hits).await?;
     let mut out = vec![];
     for ((node, way), passage) in shown.iter().filter_map(|at| Some((&nodes[*at], nodes[*at].way.as_ref()?))).zip(passages) {
         let (hit, from) = (&node.hit, &nodes[way.from].hit);

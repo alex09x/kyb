@@ -66,6 +66,28 @@ fn other_languages_keep_their_words(#[case] question: &str, #[case] names: &[&st
     assert_eq!(found(question), names, "{question}");
 }
 
+/// Which model reads a question hangs on this.
+#[rstest]
+#[case("Which port does the Zorbax relay use?", false)]
+#[case("kubelet cgroupfs mismatch", false)]
+#[case("zorbax", false)]
+#[case("host-17 192.0.2.17:9310", false)]
+#[case("what does the café service keep in redis", false)]
+#[case("who wrote the déjà vu note on the relay", false)]
+#[case("", false)]
+#[case("Какой порт у сервиса zorbax в проде?", true)]
+#[case("порт postgres", true)]
+#[case("zorbax使用哪个端口", true)]
+#[case("एपीआई कहाँ चलता है", true)]
+#[case("Welchen Port benutzt der Dienst Zorbax auf lyra8?", true)]
+#[case("¿Qué puerto usa el servicio de facturación Zorbax?", true)]
+#[case("Hangi sunucu fatura servisini çalıştırıyor?", true)]
+#[case("Cổng nào của dịch vụ thanh toán được dùng?", true)]
+#[case("gdzie leżą kopie bazy", true)]
+fn a_question_in_another_language_is_told_by_its_signs(#[case] question: &str, #[case] other: bool) {
+    assert_eq!(other_language(question), other, "{question}");
+}
+
 #[rstest]
 #[case("kenyuns", "kenyans", true)]
 #[case("gemrany", "germany", true)]

@@ -20,6 +20,7 @@ fn test_app() -> (tempfile::TempDir, axum::Router) {
         index_dir: dir.path().join("index"),
         audit_path: dir.path().join("audit.jsonl"),
         model_dir: dir.path().join("no-model"),
+        multilingual_dir: None,
         addr: "127.0.0.1:0".into(),
     };
     let state = build_state_with(&cfg, auth::Auth::off()).unwrap();

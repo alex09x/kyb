@@ -170,3 +170,19 @@ async fn an_unfamiliar_word_does_not_hide_the_answer() {
         assert_eq!((&v["verdict"], &v["unknown"]), (&json!("near"), &json!([name])), "{question}: {v}");
     }
 }
+
+/// Two parts of the search need a model of their own. A request for one that is not there is
+/// refused, and the server does not say it has it.
+#[tokio::test]
+async fn a_part_without_its_model_is_not_on() {
+    let (app, _data, _idx) = app_with_tmp();
+    for (part, setting) in [("rerank", "KYB_RERANKER"), ("languages", "KYB_MULTILINGUAL_MODEL")] {
+        let (status, v) = call(&app, "GET", &format!("/search?q=relay&features={part}"), None).await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["error"].as_str().unwrap().contains(setting), "{v}");
+    }
+    let (_, v) = call(&app, "GET", "/healthz", None).await;
+    let on: Vec<&str> = v["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(on.contains(&"strength") && !on.contains(&"rerank") && !on.contains(&"languages"), "{v}");
+    assert_eq!((&v["vectors_pending"], &v["multilingual_vectors_pending"]), (&Value::Null, &Value::Null), "{v}");
+}

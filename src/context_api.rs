@@ -278,8 +278,8 @@ pub async fn context(State(st): St, Q(q): Q<ContextQ>) -> Reply {
             };
             let named = st.index.named(&search_query, false, st.features.codes).unwrap_or_default();
             if let Ok(mut hits) = st.index.search_named(&search_query, &named, st.semantic.is_none(), &opts) {
-                let _ = crate::hybrid(&st, (&search_query, &named), &opts, st.features, limit.max(12), &mut hits).await;
-                let related = st.semantic.as_ref().and_then(|s| s.related);
+                let used = crate::hybrid(&st, (&search_query, &named), &opts, st.features, limit.max(12), &mut hits).await;
+                let related = used.related(&st);
                 if let Err(e) = only_on_topic(&st, &[&search_query], &mut hits, related) {
                     return crate::err500(e);
                 }

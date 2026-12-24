@@ -30,6 +30,11 @@ const FOREIGN: &str = include_str!("words/foreign.txt");
 
 /// So much of a question's plain words have to be English for it to be read as English.
 const ENGLISH: f64 = 0.6;
+/// And with one sign of another language, less than this for it to be in that language.
+const HARDLY: f64 = 0.5;
+/// Letters of another script make a question one in another language from this share on: names
+/// and terms often stand in it in Latin letters.
+const SCRIPT: f64 = 0.3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Name {
@@ -242,13 +247,34 @@ pub fn names(question: &str) -> Vec<Name> {
     out
 }
 
-/// Whether text in Latin letters is English, by its plain words.
-fn english(runs: &[Run]) -> bool {
+/// The signs of another language in a text in Latin letters, words with accents and little words
+/// of those languages, and the share of its plain words that are English.
+fn signs(runs: &[Run]) -> (usize, f64) {
     let plain: Vec<&str> = runs.iter().map(|r| r.text).filter(|w| w.len() > 1 && w.chars().all(char::is_lowercase)).collect();
     let accented = plain.iter().filter(|w| !w.is_ascii()).count();
     let little = runs.iter().filter(|r| FOREIGN.lines().any(|f| f == r.text.to_lowercase())).count();
     let known = plain.iter().filter(|w| ordinary(w)).count();
-    accented < 2 && little < 2 && accented + little < 2 && known as f64 >= ENGLISH * plain.len() as f64
+    (accented + little, if plain.is_empty() { 1.0 } else { known as f64 / plain.len() as f64 })
+}
+
+/// Whether text in Latin letters is English, by its plain words.
+fn english(runs: &[Run]) -> bool {
+    let (signs, known) = signs(runs);
+    signs < 2 && known >= ENGLISH
+}
+
+/// Whether a question is in another language than English, for a model that reads those.
+///
+/// Words that no list knows are no sign of it: "kubelet cgroupfs mismatch" is English. It takes
+/// letters of another script, accents, or little words like "der" and "qué".
+pub fn other_language(question: &str) -> bool {
+    let letters = question.chars().filter(|c| c.is_alphabetic());
+    let (all, other) = letters.fold((0, 0), |(all, other), c| (all + 1, other + usize::from(!latin(c))));
+    if other > 0 && other as f64 >= SCRIPT * all as f64 {
+        return true;
+    }
+    let (signs, known) = signs(&runs(question));
+    signs >= 2 || signs == 1 && known < HARDLY
 }
 
 /// Words for a place where knowledge is kept.

@@ -27,12 +27,12 @@
 //! grown by base-more.jsonl, with the model in KYB_MULTILINGUAL_MODEL
 //! (scripts/multilingual-model.sh). A question whose expected key is `-` has no answer in
 //! the base: it is left out of the scores, and only the similarity of its nearest entry is
-//! printed, next to that of the answerable ones.
+//! printed, next to that of the answerable ones. With KYB_MODEL set as well, the same model is
+//! then put beside the main one (search_eval_beside.rs).
 
 use crate::api_tests::call;
 use crate::{
-    auth, begin_vector_rebuild, build_app, build_state_with, config, exact_match, finish_vector_rebuild, fusion, index,
-    model, store, AppState,
+    auth, build_app, build_state_with, config, exact_match, fusion, index, model, store, vectors, AppState,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -201,6 +201,15 @@ async fn serve(
     model: &str,
     entries: Vec<model::Entry>,
 ) -> (Arc<AppState>, [tempfile::TempDir; 2]) {
+    serve_with(model, None, entries).await
+}
+
+/// The same with another model beside the main one.
+async fn serve_with(
+    model: &str,
+    beside: Option<&str>,
+    entries: Vec<model::Entry>,
+) -> (Arc<AppState>, [tempfile::TempDir; 2]) {
     let data = tempfile::tempdir().unwrap();
     let idx = tempfile::tempdir().unwrap();
     let cfg = config::Config {
@@ -208,6 +217,7 @@ async fn serve(
         index_dir: idx.path().to_path_buf(),
         audit_path: idx.path().join("audit.jsonl"),
         model_dir: model.into(),
+        multilingual_dir: beside.map(PathBuf::from),
         addr: String::new(),
     };
     let store = store::Store::open(data.path()).unwrap();
@@ -216,8 +226,9 @@ async fn serve(
         store.upsert(entry, "2026-12-21").unwrap();
     }
     let st = build_state_with(&cfg, auth::Auth::off()).unwrap();
-    let job = begin_vector_rebuild(&st).await.expect("the model must load");
-    finish_vector_rebuild(&st, job).await;
+    let jobs = vectors::begin_rebuild(&st).await;
+    assert_eq!(jobs.len(), 1 + usize::from(beside.is_some()), "every model must load");
+    vectors::finish_rebuild(&st, jobs).await;
     assert_eq!(st.semantic.as_ref().unwrap().pending(), 0);
     (st, [data, idx])
 }
@@ -372,5 +383,7 @@ async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
     shipped
 }
 
+#[path = "search_eval_beside.rs"]
+mod beside;
 #[path = "search_eval_long.rs"]
 mod long;

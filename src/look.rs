@@ -13,6 +13,7 @@
 //! entries that are only near (verdict.rs).
 
 use crate::index::{Asked, Held, Hit, Place, SearchIndex};
+use crate::meaning::Meaning;
 use crate::{fusion, passages, AppState};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -23,13 +24,13 @@ const WIDTH: usize = 100;
 /// And so many of a sentence that says how two entries belong together.
 const SENTENCE: usize = 40;
 
-/// The passage to read in each of `hits`; `question` is its vector, when the model had a part
-/// in the search.
-pub async fn read(st: &AppState, asked: &Asked, question: Option<&[f32]>, hits: &[&Hit]) -> Result<Vec<String>> {
+/// The passage to read in each of `hits`; `meaning` is the question as a model read it, when one
+/// had a part in the search.
+pub async fn read(st: &AppState, asked: &Asked, meaning: Option<&Meaning<'_>>, hits: &[&Hit]) -> Result<Vec<String>> {
     let held = st.index.together(asked, hits.iter().copied(), fusion::TOGETHER)?;
-    let pieces = match (&st.semantic, question) {
-        (Some(semantic), Some(question)) => semantic.closest_pieces(question, &hits.iter().map(|hit| hit.key.as_str()).collect()).await,
-        _ => HashMap::new(),
+    let pieces = match meaning {
+        Some(meaning) => meaning.closest_pieces(&hits.iter().map(|hit| hit.key.as_str()).collect()).await,
+        None => HashMap::new(),
     };
     let look = Look { index: &st.index, asked, held: &held, pieces: &pieces };
     Ok(hits.iter().map(|hit| look.passage(hit)).collect())
@@ -41,7 +42,7 @@ pub struct Look<'a> {
     pub asked: &'a Asked,
     /// Where the words of the question stand (`SearchIndex::together`).
     pub held: &'a HashMap<String, Held>,
-    /// Which piece of the body is the nearest by meaning (`Semantic::closest_pieces`).
+    /// Which piece of the body is the nearest by meaning (`Meaning::closest_pieces`).
     pub pieces: &'a HashMap<String, usize>,
 }
 

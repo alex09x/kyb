@@ -13,8 +13,8 @@
 //! The hits stay as they are, about the present. This goes beside them: the statements that
 //! stood in the entries then (then_past.rs), with their days and the version to read.
 
-use crate::embed::Semantic;
 use crate::index::{Asked, Hit, SearchOpts};
+use crate::meaning::Meaning;
 use crate::then_past::{once, past, Life, Past};
 use crate::when::{What, When};
 use crate::{asking, iso_secs, trust, AppState};
@@ -170,9 +170,9 @@ fn cut(rows: &mut Vec<Row>) {
 }
 
 /// Adds to each statement how close to the question it is in meaning.
-async fn read(semantic: &Semantic, question: &[f32], rows: &mut [Row]) -> Result<()> {
+async fn read(meaning: &Meaning<'_>, rows: &mut [Row]) -> Result<()> {
     let texts: Vec<String> = rows.iter().map(|row| format!("{}. {}", row.title, short(&row.life.said))).collect();
-    for (row, close) in rows.iter_mut().zip(semantic.closeness(question, &texts).await?) {
+    for (row, close) in rows.iter_mut().zip(meaning.closeness(&texts).await?) {
         row.score += MEANING * f64::from(close);
     }
     Ok(())
@@ -186,8 +186,9 @@ fn short(text: &str) -> String {
 }
 
 /// The part of the answer about the time `when`; None when the found entries say nothing of
-/// it but what they say today. `question` is its vector, when the model had a part in the search.
-pub async fn say(st: &Arc<AppState>, q: &str, question: Option<&[f32]>, when: When, found: Vec<String>, opts: &SearchOpts) -> Option<Value> {
+/// it but what they say today. `meaning` is the question as a model read it, when one had a part in
+/// the search.
+pub async fn say(st: &Arc<AppState>, q: &str, meaning: Option<&Meaning<'_>>, when: When, found: Vec<String>, opts: &SearchOpts) -> Option<Value> {
     let (state, words, filters) = (st.clone(), q.to_string(), opts.clone());
     let looked = tokio::task::spawn_blocking(move || look(&state, &words, &when, found, &filters)).await;
     let (mut out, mut rows) = match looked.map_err(anyhow::Error::from).and_then(|looked| looked) {
@@ -197,8 +198,8 @@ pub async fn say(st: &Arc<AppState>, q: &str, question: Option<&[f32]>, when: Wh
             return None;
         }
     };
-    if let (Some(semantic), Some(question), true) = (&st.semantic, question, rows.len() > 1) {
-        if let Err(e) = read(semantic, question, &mut rows).await {
+    if let (Some(meaning), true) = (meaning, rows.len() > 1) {
+        if let Err(e) = read(meaning, &mut rows).await {
             eprintln!("kyb: the statements about the past stay in the order of their words: {e:#}");
         }
     }

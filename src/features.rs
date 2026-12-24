@@ -43,10 +43,13 @@ pub struct Features {
     /// Marks in a question are punctuation, and only what is written as a query is read as one
     /// (query_text.rs).
     pub plain: bool,
+    /// A question in another language than English is read by a model that knows it, on a server
+    /// with one beside its main model (meaning.rs).
+    pub languages: bool,
 }
 
 type Switch = (&'static str, fn(&mut Features) -> &mut bool);
-const SWITCHES: [Switch; 8] = [
+const SWITCHES: [Switch; 9] = [
     ("strength", |f| &mut f.strength),
     ("supersedes", |f| &mut f.supersedes),
     ("unknown", |f| &mut f.unknown),
@@ -55,18 +58,19 @@ const SWITCHES: [Switch; 8] = [
     ("rerank", |f| &mut f.rerank),
     ("chains", |f| &mut f.chains),
     ("plain", |f| &mut f.plain),
+    ("languages", |f| &mut f.languages),
 ];
 
 impl Default for Features {
     /// What a server does when nobody says otherwise.
     fn default() -> Features {
-        Features { strength: true, supersedes: true, unknown: true, codes: true, then: true, rerank: true, chains: true, plain: true }
+        Features { strength: true, supersedes: true, unknown: true, codes: true, then: true, rerank: true, chains: true, plain: true, languages: true }
     }
 }
 
 impl Features {
     const NONE: Features =
-        Features { strength: false, supersedes: false, unknown: false, codes: false, then: false, rerank: false, chains: false, plain: false };
+        Features { strength: false, supersedes: false, unknown: false, codes: false, then: false, rerank: false, chains: false, plain: false, languages: false };
 
     pub fn from_env() -> Result<Features> {
         let named = std::env::var("KYB_FEATURES").unwrap_or_default();

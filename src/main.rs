@@ -45,6 +45,7 @@ mod journal;
 mod links;
 mod look;
 mod mcp;
+mod meaning;
 mod model;
 mod names;
 mod passages;
@@ -70,6 +71,7 @@ mod then;
 mod then_past;
 mod title;
 mod trust;
+mod vectors;
 mod verdict;
 mod verify;
 mod web;
@@ -98,6 +100,8 @@ pub struct AppState {
     audit: audit::Audit,
     /// Vectors + model; None when no model is installed (lexical-only mode).
     semantic: Option<embed::Semantic>,
+    /// The same for a model that reads the questions in other languages (meaning.rs).
+    multilingual: Option<embed::Semantic>,
     /// One lock for ALL writes: Tantivy allows a single IndexWriter and git
     /// commits are strictly sequential anyway. Search takes no locks.
     writer: Arc<Mutex<IndexWriter>>,
@@ -245,39 +249,6 @@ impl AppState {
 type St = State<Arc<AppState>>;
 type Reply = (StatusCode, Json<Value>);
 
-fn vector_docs(st: &AppState) -> Option<Vec<(String, Vec<String>)>> {
-    st.semantic.as_ref()?;
-    // live tree + archived incidents/tasks: everything the default search
-    // covers must be reachable semantically too
-    let mut entries = match st.store.list_committed() {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("kyb: cannot list canon for embeddings: {e:#}");
-            return None;
-        }
-    };
-    match st.store.archived_latest() {
-        Ok(mut archived) => entries.append(&mut archived),
-        Err(e) => eprintln!("kyb: archived entries not embedded: {e:#}"),
-    }
-    Some(entries.iter().map(|e| (e.key.clone(), passages::of(e))).collect())
-}
-
-async fn finish_vector_rebuild(st: &AppState, job: embed::RebuildJob) {
-    let Some(sem) = st.semantic.as_ref() else { return };
-    match sem.finish_rebuild(job).await {
-        Ok(n) => eprintln!("kyb: embedded {n} entries"),
-        Err(e) => eprintln!("kyb: embedding failed, staying lexical: {e:#}"),
-    }
-}
-
-/// Installs every cached vector and returns what is left to compute.
-async fn begin_vector_rebuild(st: &AppState) -> Option<embed::RebuildJob> {
-    let sem = st.semantic.as_ref()?;
-    let _writer = st.writer.lock().await;
-    Some(sem.begin_rebuild(vector_docs(st)?).await)
-}
-
 /// Decision records are read at start without vectors, so a check works in
 /// words from the first request; `embed_confident` adds the vectors after.
 fn load_confident(st: &AppState, data_dir: &std::path::Path) {
@@ -337,12 +308,14 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
             None
         }
     };
+    let multilingual = meaning::beside(semantic.as_ref(), cfg.multilingual_dir.as_deref(), cfg.index_dir.join(index::MULTILINGUAL_CACHE));
     let reranker = rerank::Reranker::from_env(semantic.is_some());
     let st = Arc::new(AppState {
         store,
         index,
         audit,
         semantic,
+        multilingual,
         writer: Arc::new(Mutex::new(writer)),
         audit_path: cfg.audit_path.clone(),
         history_index: std::sync::Mutex::new(None),
@@ -470,7 +443,10 @@ async fn main() -> Result<()> {
     }
     let state = build_state(&cfg)?;
     let indexed = boot.elapsed();
-    let vectors = begin_vector_rebuild(&state).await;
+    let vectors = {
+        let _writer = state.writer.lock().await;
+        vectors::begin_rebuild(&state).await
+    };
     embed_confident(&state).await;
     let ready = boot.elapsed();
     let state_auth_line = state.auth.describe();
@@ -478,9 +454,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.addr).await?;
     // New or changed text, or another model: minutes on a big base. The service answers
     // meanwhile, by words and by the vectors it has; healthz counts what is left.
-    if let Some(job) = vectors {
-        tokio::spawn(async move { finish_vector_rebuild(&state, job).await });
-    }
+    tokio::spawn(async move { vectors::finish_rebuild(&state, vectors).await });
     eprintln!(
         "kyb: ready in {:.1}s (canon, index and model load {:.1}s, embeddings {:.1}s)",
         ready.as_secs_f64(),
@@ -681,19 +655,14 @@ async fn locked_write_in_turn(
     // again after git moved: a scan that began between the first forget and the
     // commit read the old HEAD, and this bump keeps it from being cached
     st.note_write(&key);
-    if let (true, Some(entry)) = (st.semantic.is_some(), committed) {
+    if let (true, Some(entry)) = (vectors::any(st), committed) {
         // A task of its own, so a client that hangs up does not leave the entry without
         // vectors. The reply waits for a usual entry, which a search can then find at once,
         // but not for the hundreds of pieces of a huge one.
         let st = st.clone();
         let vectors = tokio::spawn(async move {
             let _turn = turn;
-            let Some(sem) = st.semantic.as_ref() else { return };
-            let ticket = sem.begin_upsert(&entry.key).await;
-            drop(w);
-            if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
-                eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
-            }
+            vectors::upsert(st, entry, w).await;
         });
         let _ = tokio::time::timeout(VECTORS_IN_REPLY, vectors).await;
     }
@@ -1955,6 +1924,10 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
             let error = "features: this server has no reranker (KYB_RERANKER)";
             return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
         }
+        Ok(Some(named)) if named.languages && st.multilingual.is_none() => {
+            let error = "features: this server has no model beside its main one for questions in other languages (KYB_MULTILINGUAL_MODEL)";
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+        }
         Ok(named) => named.unwrap_or(st.features),
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))),
     };
@@ -2029,7 +2002,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         && as_of.is_none()
         && window.is_none()
         && !q.trim().is_empty()
-        && st.semantic.is_some()
+        && st.reader(q, features).is_some()
         && p.semantic != Some(false);
     // a page of listings, versions or a snapshot is not a set of answers to a question
     let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
@@ -2080,7 +2053,8 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     if !only_answers {
         hits.truncate(limit);
     }
-    let related = st.semantic.as_ref().and_then(|s| s.related);
+    // Across languages closeness does not tell an answer from the nearest of a base without one.
+    let related = used.related(&st).filter(|_| !features.languages || !st.translates(q, features));
     let when = if judged && features.then { when::asked(q, chrono::Utc::now()) } else { None };
     let (mut kinds, mut judged_by) = (vec![], None);
     if judged {
@@ -2096,7 +2070,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     }
     let mut page = verdict::Page::sort_out(&mut hits, &mut kinds, limit, only_answers);
     if let Some(asked) = &judged_by {
-        page.quote(&st, asked, used.question.as_deref()).await;
+        page.quote(&st, asked, used.meaning.as_ref()).await;
     }
     let count = hits.len();
     // a question about the past is answered by the versions of then, not by what is linked today,
@@ -2104,7 +2078,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     let follow = features.chains && when.is_none() && p.semantic != Some(false);
     let chains = match &judged_by {
         Some(asked) if follow => {
-            let meaning = used.question.as_deref().zip(used.scale);
+            let meaning = used.meaning.as_ref().zip(used.scale);
             let answers = hits.iter().zip(&kinds).enumerate().filter(|(_, (h, kind))| h.is_head && **kind == verdict::Kind::Answer);
             let starts = answers.take(chains::STARTS).map(|(place, (h, _))| (place, h.clone())).collect();
             let on_page = hits.iter().map(|h| h.key.clone()).collect();
@@ -2115,7 +2089,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     let then = match when {
         Some(when) => {
             let answers = hits.iter().zip(&kinds).filter(|(h, kind)| h.is_head && **kind == verdict::Kind::Answer);
-            then::say(&st, q, used.question.as_deref(), when, answers.map(|(h, _)| h.key.clone()).collect(), &opts).await
+            then::say(&st, q, used.meaning.as_ref(), when, answers.map(|(h, _)| h.key.clone()).collect(), &opts).await
         }
         None => None,
     };
@@ -2139,7 +2113,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
             }
         }
     }
-    let mut answer = json!({"count": count, "semantic": used.semantic, "hits": hits});
+    let mut answer = json!({"count": count, "semantic": used.meaning.is_some(), "hits": hits});
     if let Some(then) = then {
         answer["then"] = then;
     }
@@ -2152,6 +2126,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     if !named.codes.is_empty() {
         answer["codes"] = json!(named.codes.iter().map(|code| &code.text).collect::<Vec<_>>());
     }
+    page.deaf = want_semantic && st.deaf_to(q, features);
     page.tell(&st.index, features.unknown && judged, only_answers, &named.unknown, &mut answer);
     let told = [&answer["hits"], &answer["then"]["statements"], &answer["near"], &answer["chains"]["entries"]];
     let untrusted = told.into_iter().find_map(trust::note);
@@ -2228,13 +2203,19 @@ fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<
 
 /// Which models had a part in a search.
 #[derive(Default)]
-struct Used {
-    semantic: bool,
+struct Used<'a> {
     reranker: bool,
-    /// The vector of the question, for whoever compares it with something else, and what
+    /// The question as a model read it, for whoever compares it with something else, and what
     /// counts as near it.
-    question: Option<Vec<f32>>,
+    meaning: Option<meaning::Meaning<'a>>,
     scale: Option<fusion::Scale>,
+}
+
+impl Used<'_> {
+    /// The similarity below which a hit is only the nearest there is.
+    fn related(&self, st: &AppState) -> Option<f32> {
+        self.meaning.as_ref().map_or_else(|| st.semantic.as_ref().and_then(|main| main.related), |meaning| meaning.related())
+    }
 }
 
 /// Blend lexical hits with vector search over the whole base.
@@ -2242,22 +2223,22 @@ struct Used {
 /// The vector side can contribute entries BM25 never saw — that is the point:
 /// a question in words the entry does not use has no lexical anchor at all. Failure is never fatal; the lexical order is already
 /// a valid answer, so a broken model just means plain BM25.
-async fn hybrid(
-    st: &Arc<AppState>,
+async fn hybrid<'a>(
+    st: &'a Arc<AppState>,
     (q, named): (&str, &index::Named),
     opts: &index::SearchOpts,
     features: features::Features,
     limit: usize,
     hits: &mut Vec<index::Hit>,
-) -> Used {
-    let Some(sem) = st.semantic.as_ref() else { return Used::default() };
+) -> Used<'a> {
+    let Some(model) = st.reader(q, features) else { return Used::default() };
     let budget = limit.max(24);
     // expired and replaced entries keep their vectors, and must not take the places of others
     let filtered = semantic_pick::has_filters(opts)
         || st.index.some_expired()
         || !opts.superseded && st.index.some_replaced();
-    let question = match sem.embed_query(q).await {
-        Ok(vector) => vector,
+    let meaning = match meaning::Meaning::read(model, q).await {
+        Ok(meaning) => meaning,
         Err(e) => {
             eprintln!("kyb: semantic search skipped: {e:#}");
             return Used::default();
@@ -2265,7 +2246,7 @@ async fn hybrid(
     };
     // a filtered search ranks the whole base and spends the budget on keys that
     // pass the filters; cutting first would lose a match just below the cut
-    let ranked = sem.nearest(&question, if filtered { usize::MAX } else { budget }, usize::MAX).await;
+    let ranked = meaning.nearest(if filtered { usize::MAX } else { budget }).await;
     // one index query names every live key that passes the filters; only the
     // picked ones are read in full below. It runs off the async workers, since
     // a broad filter (kind=knowledge) matches most of the base.
@@ -2327,14 +2308,14 @@ async fn hybrid(
     let read = match reranker {
         Some(reranker) => {
             let first = order.iter().take(rerank::READ).map(|(key, _)| key.as_str()).collect();
-            let pieces = sem.closest_pieces(&question, &first).await;
+            let pieces = meaning.closest_pieces(&first).await;
             let look = look::Look { index: &st.index, asked: &asked, held: &held, pieces: &pieces };
             reranker.reorder(q, &mut order, |key| by_key.get(key).map(|hit| look.titled(hit)).unwrap_or_default()).await
         }
         None => false,
     };
     hits.extend(order.iter().filter_map(|(key, _)| by_key.remove(key)).take(limit));
-    Used { semantic: true, reranker: read, question: Some(question), scale: fusion::Scale::of(&scored) }
+    Used { reranker: read, meaning: Some(meaning), scale: fusion::Scale::of(&scored) }
 }
 
 /// Which topics does the base actually cover? Without this an agent can only
@@ -2421,9 +2402,7 @@ async fn remove_committed(
                         e.context("git committed but the index was not updated — run POST /reindex"),
                     );
                 }
-                if let Some(sem) = st.semantic.as_ref() {
-                    sem.invalidate(key).await;
-                }
+                vectors::invalidate(st, key).await;
                 st.note_write(key);
                 let mut told = json!({"key": key, "deleted": true, "sha": sha});
                 let back = supersede::back_after(st, entry);
@@ -2452,21 +2431,13 @@ async fn remove_committed(
 async fn reindex(State(st): St) -> Reply {
     let mut w = st.writer.lock().await;
     let res = st.index.reindex(&mut w, &st.store);
-    let vector_job = match (&res, st.semantic.as_ref()) {
-        (Ok(_), Some(sem)) => match vector_docs(&st) {
-            Some(docs) => Some(sem.begin_rebuild(docs).await),
-            None => None,
-        },
-        _ => None,
-    };
+    let jobs = if res.is_ok() { vectors::begin_rebuild(&st).await } else { vec![] };
     drop(w);
     match res {
         Err(e) => err500(e),
         Ok((heads, hist)) => {
-            if let Some(job) = vector_job {
-                // a task of its own: a client that hangs up must not leave entries without vectors
-                let _ = tokio::spawn(async move { finish_vector_rebuild(&st, job).await }).await;
-            }
+            // a task of its own: a client that hangs up must not leave entries without vectors
+            let _ = tokio::spawn(async move { vectors::finish_rebuild(&st, jobs).await }).await;
             (StatusCode::OK, Json(json!({"ok": true, "head_docs": heads, "history_docs": hist})))
         }
     }
@@ -2519,8 +2490,12 @@ async fn healthz(State(st): St) -> Reply {
     let open_tasks = heads.iter().filter(|e| e.is_live_task()).count();
     let index_docs = st.index.reader.searcher().num_docs();
     let last = st.store.head_info().ok().flatten();
-    // whatever the switch says, without its model nothing reads the hits
-    let features = features::Features { rerank: st.features.rerank && st.reranker.is_some(), ..st.features };
+    // whatever the switches say, without its model neither of the two does anything
+    let features = features::Features {
+        rerank: st.features.rerank && st.reranker.is_some(),
+        languages: st.features.languages && st.multilingual.is_some(),
+        ..st.features
+    };
     (
         StatusCode::OK,
         Json(json!({
@@ -2530,6 +2505,7 @@ async fn healthz(State(st): St) -> Reply {
             "open_tasks": open_tasks,
             "index_docs": index_docs,
             "vectors_pending": st.semantic.as_ref().map(|s| s.pending()),
+            "multilingual_vectors_pending": st.multilingual.as_ref().map(|s| s.pending()),
             "features": features.names(),
             "reranker": st.reranker.is_some(),
             "last_commit": last.map(|(sha, time)| json!({"sha": sha, "time": time})),
@@ -2581,6 +2557,7 @@ mod api_tests {
             audit_path: idx.path().join("audit.jsonl"),
             // API tests assert lexical behaviour; point at a dir with no model
             model_dir: idx.path().join("no-model"),
+            multilingual_dir: None,
             addr: String::new(),
         };
         // the tests must not depend on what KYB_AUTH happens to be in the environment
@@ -2606,6 +2583,7 @@ mod api_tests {
             index_dir: idx.path().to_path_buf(),
             audit_path: idx.path().join("audit.jsonl"),
             model_dir: idx.path().join("no-model"),
+            multilingual_dir: None,
             addr: String::new(),
         };
         let mut book = auth::Book::default();

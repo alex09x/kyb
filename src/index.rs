@@ -333,6 +333,8 @@ fn iso(secs: i64) -> String {
 /// The file of embedding vectors kept next to the Tantivy files in the index
 /// directory, keyed by text hash and model fingerprint.
 pub const VECTOR_CACHE: &str = "vectors.cache";
+/// The same of the model beside the main one (meaning.rs).
+pub const MULTILINGUAL_CACHE: &str = "vectors-multilingual.cache";
 
 /// The extensions of a Tantivy segment's component files, deletes aside.
 const SEGMENT_EXTENSIONS: [&str; 6] = ["idx", "pos", "term", "store", "fast", "fieldnorm"];

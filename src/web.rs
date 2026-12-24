@@ -196,6 +196,7 @@ mod tests {
             index_dir: idx.path().to_path_buf(),
             audit_path: audit_path.clone(),
             model_dir: idx.path().join("no-model"),
+            multilingual_dir: None,
             addr: String::new(),
         };
         // the tests must not depend on what KYB_AUTH happens to be in the environment

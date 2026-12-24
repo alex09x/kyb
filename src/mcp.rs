@@ -1399,6 +1399,7 @@ mod mcp_tests {
             audit_path: audit_path.clone(),
             // these tests assert dispatch, not ranking: no model, lexical only
             model_dir: idx.path().join("no-model"),
+            multilingual_dir: None,
             addr: String::new(),
         };
         // the tests must not depend on what KYB_AUTH happens to be in the environment

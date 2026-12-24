@@ -516,6 +516,8 @@ pub struct Semantic {
     /// Below it an entry is near the question only because something has to be nearest.
     /// None: not measured for this model, so nothing is called weak.
     pub related: Option<f32>,
+    /// Whether it knows other languages than English.
+    pub multilingual: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -576,6 +578,7 @@ impl Semantic {
         Ok(Semantic {
             same_topic: embedder.recipe.map_or(SAME_TOPIC, |r| r.same_topic),
             related: embedder.recipe.map_or(Some(RELATED), |r| r.related),
+            multilingual: embedder.recipe.is_some(),
             pending: AtomicUsize::new(0),
             embedder: tokio::sync::Mutex::new(embedder),
             vectors: tokio::sync::RwLock::new(VectorState::default()),

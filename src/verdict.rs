@@ -17,6 +17,7 @@
 //! question can be read in the reply.
 
 use crate::index::{Asked, Hit, SearchIndex};
+use crate::meaning::Meaning;
 use crate::names::Name;
 use crate::{look, trust, AppState};
 use anyhow::Result;
@@ -24,6 +25,10 @@ use serde_json::{json, Value};
 
 /// So many near entries are listed beside the answers.
 const NEAR: usize = 5;
+
+const DEAF: &str = "this server compares meanings in English only, and the question is in another language: ask again in English";
+const LEFT_OUT: &str = "entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them";
+const ONLY_NEAR: &str = "no entry has the names under unknown. The entries under near fit the rest of the question: they may answer it if such a name was only a guess or another name of the same thing, and are about something else if not";
 
 #[derive(Debug, PartialEq)]
 pub enum Kind {
@@ -46,6 +51,8 @@ pub struct Page {
     near: Vec<Hit>,
     lacks: Vec<Vec<String>>,
     passages: Vec<String>,
+    /// The question is in a language the model of this server does not read.
+    pub deaf: bool,
 }
 
 /// What each hit is to the question `asked`, which names `unknown`.
@@ -96,12 +103,12 @@ impl Page {
     }
 
     /// Reads what the near entries say on the rest of the question, when there is no answer to
-    /// read instead. `question` is its vector, when the model had a part in the search.
-    pub async fn quote(&mut self, st: &AppState, asked: &Asked, question: Option<&[f32]>) {
+    /// read instead. `meaning` is the question as a model read it, when one had a part in the search.
+    pub async fn quote(&mut self, st: &AppState, asked: &Asked, meaning: Option<&Meaning<'_>>) {
         if self.answers > 0 || self.near.is_empty() {
             return;
         }
-        match look::read(st, asked, question, &self.near.iter().collect::<Vec<_>>()).await {
+        match look::read(st, asked, meaning, &self.near.iter().collect::<Vec<_>>()).await {
             Ok(passages) => self.passages = passages,
             Err(e) => eprintln!("kyb: the near entries are listed without their text: {e:#}"),
         }
@@ -110,6 +117,7 @@ impl Page {
     /// Adds `verdict`, and beside a page without an answer the names nobody knows and what
     /// was left out.
     pub fn tell(self, index: &SearchIndex, verdict: bool, only_answers: bool, unknown: &[Name], answer: &mut Value) {
+        let deaf = verdict && self.deaf && self.answers == 0;
         if verdict {
             answer["verdict"] = json!(match (self.answers, self.nears) {
                 (0, 0) => "none",
@@ -120,19 +128,26 @@ impl Page {
                 answer["unknown"] = json!(unknown.iter().map(|n| &n.text).collect::<Vec<_>>());
             }
         }
-        if !only_answers {
-            return;
+        if only_answers {
+            self.left_out(index, answer);
         }
+        if deaf {
+            answer["hint"] = json!(DEAF);
+        }
+    }
+
+    /// What a page of answers alone does not hold.
+    fn left_out(self, index: &SearchIndex, answer: &mut Value) {
         if self.weak > 0 {
             answer["weak_left_out"] = json!(self.weak);
-            answer["hint"] = json!("entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them");
+            answer["hint"] = json!(LEFT_OUT);
         }
         if !self.near.is_empty() {
             let mut passages = self.passages.into_iter();
             let rows = self.near.iter().zip(self.lacks).map(|(hit, lacks)| row(index, hit, &lacks, passages.next()));
             answer["near"] = rows.collect();
             if self.answers == 0 {
-                answer["hint"] = json!("no entry has the names under unknown. The entries under near fit the rest of the question: they may answer it if such a name was only a guess or another name of the same thing, and are about something else if not");
+                answer["hint"] = json!(ONLY_NEAR);
             }
         }
     }
