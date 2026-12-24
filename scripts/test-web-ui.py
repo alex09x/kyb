@@ -310,9 +310,9 @@ def run(base, headed, coverage=None):
                      "/knowledge/vrf-synthetic-")
         expected_404 = set()
         page.on("response", lambda r: expected_404.add(r.url) if r.status == 404 and any(x in r.url for x in synthetic) else None)
-        # The ledger check invents an event for key k1 at sha s2; a diff fetch the ledger's observer
-        # schedules for it can land after that check restored the real loader, and its 404 is ours.
-        synthetic = synthetic + ("/knowledge/k1/diff",)
+        # The ledger checks invent events for the keys k1 and k; a diff fetch the ledger's observer
+        # schedules for one can land after its check restored the real loader, and its 404 is ours.
+        synthetic = synthetic + ("/knowledge/k1/diff", "/knowledge/k/diff")
 
         def on_console(m):
             if m.type != "error":
