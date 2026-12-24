@@ -48,4 +48,13 @@ KYB_AUTH=required KYB_ANON=read KYB_AUTH_FILE=/data/secrets/book.json \
 TZ=America/Los_Angeles \
   docker compose -f "$REPO/docker-compose.yml" config --format json | assert_env TZ=America/Los_Angeles
 
-echo "Docker Compose bind and auth tests passed"
+# the optional models and the switches of the search: empty unless the operator names them
+unset KYB_MULTILINGUAL_MODEL KYB_RERANKER KYB_FEATURES
+for file in docker-compose.yml docs/docker-compose.yml; do
+  docker compose -f "$REPO/$file" config --format json | assert_env KYB_MULTILINGUAL_MODEL= KYB_RERANKER= KYB_FEATURES=
+  KYB_MULTILINGUAL_MODEL=/data/models/arctic KYB_RERANKER=/data/models/reranker KYB_FEATURES=none \
+    docker compose -f "$REPO/$file" config --format json \
+    | assert_env KYB_MULTILINGUAL_MODEL=/data/models/arctic KYB_RERANKER=/data/models/reranker KYB_FEATURES=none
+done
+
+echo "Docker Compose bind, auth and model tests passed"

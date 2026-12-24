@@ -21,5 +21,13 @@ services:
       # Whose calendar decides "today" for a caller that does not send its own
       # date (the CLI does): an IANA zone such as America/Los_Angeles.
       TZ: "${TZ:-UTC}"
+      # A second embedding model that reads only the questions in other languages, and one that
+      # reads the first hits together with the question: directories inside the container, so put
+      # the files under ./data (scripts/multilingual-model.sh ./data/models/arctic --fetch) and name
+      # /data/models/arctic here. Empty = none.
+      KYB_MULTILINGUAL_MODEL: "${KYB_MULTILINGUAL_MODEL:-}"
+      KYB_RERANKER: "${KYB_RERANKER:-}"
+      # The parts of the search to use. Empty = all, "none" = the search of 0.10.11.
+      KYB_FEATURES: "${KYB_FEATURES:-}"
     volumes:
       - ./data:/data # ./data/kyb-data — git canon, ./data/index — Tantivy, ./data/auth.json — token book

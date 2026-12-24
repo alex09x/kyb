@@ -23,6 +23,12 @@
 #   KYB_AUTH          off | compat | required — turn tokens on before exposing it
 #   KYB_ANON          "read" lets callers without a token read
 #   TZ                whose "today" decides deadlines, e.g. America/Los_Angeles
+#   KYB_MULTILINGUAL_MODEL, KYB_RERANKER
+#                     directories inside the container with an optional second model:
+#                     for questions in other languages, and for reordering the first
+#                     hits. Put the files under ./data and name them /data/...
+#   KYB_FEATURES      parts of the search to use (default all; "none" is the search
+#                     of 0.10.11)
 #
 # The image is multi-arch (linux/amd64, linux/arm64) and carries the embedding
 # model, so hybrid search works with no network access.
@@ -38,5 +44,8 @@ services:
       KYB_AUTH_FILE: /data/auth.json
       KYB_ANON: "${KYB_ANON:-}"
       TZ: "${TZ:-UTC}"
+      KYB_MULTILINGUAL_MODEL: "${KYB_MULTILINGUAL_MODEL:-}"
+      KYB_RERANKER: "${KYB_RERANKER:-}"
+      KYB_FEATURES: "${KYB_FEATURES:-}"
     volumes:
       - ./data:/data
