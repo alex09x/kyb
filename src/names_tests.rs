@@ -74,6 +74,8 @@ fn other_languages_keep_their_words(#[case] question: &str, #[case] names: &[&st
 #[case("host-17 192.0.2.17:9310", false)]
 #[case("what does the café service keep in redis", false)]
 #[case("who wrote the déjà vu note on the relay", false)]
+#[case("Which film came out earlier, Au Revoir Les Enfants or Physical Jerks?", false)]
+#[case("does the Wi-Fi bridge reach the second Wi-Fi network", false)]
 #[case("", false)]
 #[case("Какой порт у сервиса zorbax в проде?", true)]
 #[case("порт postgres", true)]
@@ -84,6 +86,8 @@ fn other_languages_keep_their_words(#[case] question: &str, #[case] names: &[&st
 #[case("Hangi sunucu fatura servisini çalıştırıyor?", true)]
 #[case("Cổng nào của dịch vụ thanh toán được dùng?", true)]
 #[case("gdzie leżą kopie bazy", true)]
+#[case("WELCHEN PORT BENUTZT DER DIENST", true)]
+#[case("ORA-00942 ON THE BILLING DATABASE", false)]
 fn a_question_in_another_language_is_told_by_its_signs(#[case] question: &str, #[case] other: bool) {
     assert_eq!(other_language(question), other, "{question}");
 }

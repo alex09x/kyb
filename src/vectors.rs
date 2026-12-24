@@ -56,6 +56,8 @@ pub async fn begin_rebuild(st: &AppState) -> Vec<RebuildJob> {
     jobs
 }
 
+/// One model after the other, as they share the processor, and the main one first: most
+/// questions are its.
 pub async fn finish_rebuild(st: &AppState, jobs: Vec<RebuildJob>) {
     for (model, job) in models(st).zip(jobs) {
         match model.finish_rebuild(job).await {

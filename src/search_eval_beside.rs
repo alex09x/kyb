@@ -13,8 +13,12 @@
 use super::*;
 use std::time::Duration;
 
-/// Everything a server has on by itself, but for the choice of the model.
-const WITHOUT: &str = "strength,supersedes,unknown,codes,then,chains,plain";
+/// Everything this server has on, but for the choice of the model.
+async fn without_languages(app: &axum::Router) -> String {
+    let healthz = call(app, "GET", "/healthz", None).await.1;
+    let on: Vec<&str> = healthz["features"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|name| *name != "languages").collect();
+    on.join(",")
+}
 
 async fn ask(app: &axum::Router, question: &str, rest: &str) -> Value {
     let text: String = question.bytes().map(|b| format!("%{b:02X}")).collect();
@@ -33,14 +37,18 @@ async fn languages_eval_beside_the_main_model() {
         return;
     };
     let (st, _dirs) = serve_with(&main, Some(&other), notes(&["base.jsonl", "base-more.jsonl"])).await;
+    if st.multilingual.is_none() {
+        return; // the main model reads every question itself
+    }
     let app = build_app(st);
+    let less = without_languages(&app).await;
 
     // a question in English gets the same reply to the letter, whoever else is there
     let english = questions(&eval_dir().join("questions.tsv"));
     let everywhere = questions(&eval_dir().join("questions-languages.tsv"));
     for q in english.iter().chain(everywhere.iter().filter(|q| q.kind == "en")) {
         for weak in ["", "&weak=false"] {
-            let without = ask(&app, &q.text, &format!("{weak}&features={WITHOUT}")).await;
+            let without = ask(&app, &q.text, &format!("{weak}&features={less}")).await;
             assert_eq!(ask(&app, &q.text, weak).await, without, "{}", q.text);
         }
     }
@@ -48,7 +56,7 @@ async fn languages_eval_beside_the_main_model() {
     // and in another language as many of them find their entry as with that model alone
     let mut found_by = [Tally::default(), Tally::default()];
     for q in everywhere.iter().filter(|q| q.want != ["-"]) {
-        for (tally, rest) in found_by.iter_mut().zip(["", &format!("&features={WITHOUT}")]) {
+        for (tally, rest) in found_by.iter_mut().zip(["", &format!("&features={less}")]) {
             tally.add(&q.kind, &keys(&ask(&app, &q.text, rest).await), &q.want);
         }
     }
@@ -89,7 +97,10 @@ async fn search_eval_a_question_nobody_reads_is_told_so() {
     let answer = ask(&app, foreign, "&weak=false").await;
     assert_eq!(answer["verdict"], "none", "{answer}");
     assert!(answer["hint"].as_str().unwrap().contains("ask again in English"), "{answer}");
-    assert!(ask(&app, foreign, "&weak=false&features=none").await["hint"].as_str().is_none_or(|hint| !hint.contains("in English only")));
+    let again = |answer: &Value| answer["hint"].as_str().is_some_and(|hint| hint.contains("ask again in English"));
+    // the entries it takes for close are on this page, and the reply says what that is worth
+    assert!(again(&ask(&app, foreign, "").await));
+    assert!(!again(&ask(&app, foreign, "&weak=false&features=none").await));
     let english = ask(&app, "who paints the fence of the observatory", "&weak=false").await;
-    assert!(english["hint"].as_str().is_none_or(|hint| !hint.contains("in English only")), "{english}");
+    assert!(!again(&english), "{english}");
 }

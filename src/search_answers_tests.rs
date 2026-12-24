@@ -185,6 +185,26 @@ async fn an_abbreviation_the_question_explains_is_not_missed() {
     assert_eq!((&v["verdict"], &v["unknown"]), (&json!("near"), &json!(["ZRX"])), "{v}");
 }
 
+/// Entries are in English, so a question in another language finds one by a name at best.
+#[tokio::test]
+async fn a_question_no_model_reads_is_to_be_asked_again_in_english() {
+    let (app, _data, _idx) = app_with_tmp();
+    put(&app, "quarn-relay", "The quarn relay", "The quarn relay listens on port 7341.").await;
+    put(&app, "backups", "Nightly backups", "Tables are copied every night, and nobody has to start it.").await;
+    let again = |v: &Value| v["hint"].as_str().is_some_and(|hint| hint.contains("ask again in English"));
+    for lost in ["wer+hat+die+Sicherung+der+Tabellen+eingerichtet", "%D0%B3%D0%B4%D0%B5+%D0%BA%D0%BE%D0%BF%D0%B8%D0%B8+%D0%B1%D0%B0%D0%B7%D1%8B"] {
+        for way in ["", "&weak=false"] {
+            assert!(again(&ask(&app, &format!("q={lost}{way}")).await), "{lost}{way}");
+        }
+        for way in ["&semantic=false", "&features=none", "&history=true"] {
+            assert!(!again(&ask(&app, &format!("q={lost}{way}")).await), "{lost}{way}");
+        }
+    }
+    let by_name = ask(&app, "q=%D0%BF%D0%BE%D1%80%D1%82+quarn-relay").await;
+    assert_eq!((&by_name["hits"][0]["key"], again(&by_name)), (&json!("quarn-relay"), false), "{by_name}");
+    assert!(!again(&ask(&app, "q=who+paints+the+fence+of+the+observatory&weak=false").await));
+}
+
 /// Two parts of the search need a model of their own. A request for one that is not there is
 /// refused, and the server does not say it has it.
 #[tokio::test]

@@ -227,7 +227,8 @@ async fn serve_with(
     }
     let st = build_state_with(&cfg, auth::Auth::off()).unwrap();
     let jobs = vectors::begin_rebuild(&st).await;
-    assert_eq!(jobs.len(), 1 + usize::from(beside.is_some()), "every model must load");
+    let two = beside.is_some() && !st.semantic.as_ref().unwrap().multilingual;
+    assert_eq!(jobs.len(), 1 + usize::from(two), "every model must load");
     vectors::finish_rebuild(&st, jobs).await;
     assert_eq!(st.semantic.as_ref().unwrap().pending(), 0);
     (st, [data, idx])

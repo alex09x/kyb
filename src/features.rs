@@ -43,8 +43,8 @@ pub struct Features {
     /// Marks in a question are punctuation, and only what is written as a query is read as one
     /// (query_text.rs).
     pub plain: bool,
-    /// A question in another language than English is read by a model that knows it, on a server
-    /// with one beside its main model (meaning.rs).
+    /// A question in another language than English is read by a model that knows it, and the
+    /// reply says so on a server without one (meaning.rs).
     pub languages: bool,
 }
 

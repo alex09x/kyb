@@ -67,16 +67,21 @@ impl AppState {
         beside.or(self.semantic.as_ref())
     }
 
+    /// Whether some model of this server knows more languages than English.
+    pub fn many_languages(&self) -> bool {
+        self.semantic.iter().chain(&self.multilingual).any(|model| model.multilingual)
+    }
+
     /// Whether `question` is in another language than the entries and is read by a model that
     /// knows it.
     pub fn translates(&self, question: &str, features: Features) -> bool {
         self.reader(question, features).is_some_and(|model| model.multilingual) && names::other_language(question)
     }
 
-    /// Whether the meaning of `question` was lost on this server: it is in another language, and
-    /// the model that read it knows English alone.
+    /// Whether the meaning of `question` is lost on this server: it is in another language, and
+    /// no model reads it, or one that knows English alone.
     pub fn deaf_to(&self, question: &str, features: Features) -> bool {
-        self.reader(question, features).is_some_and(|model| !model.multilingual) && names::other_language(question)
+        self.reader(question, features).is_none_or(|model| !model.multilingual) && names::other_language(question)
     }
 }
 

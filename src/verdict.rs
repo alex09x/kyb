@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 /// So many near entries are listed beside the answers.
 const NEAR: usize = 5;
 
-const DEAF: &str = "this server compares meanings in English only, and the question is in another language: ask again in English";
+const UNREAD: &str = "no model of this server knows the language of the question: ask again in English, unless a hit answers it";
 const LEFT_OUT: &str = "entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them";
 const ONLY_NEAR: &str = "no entry has the names under unknown. The entries under near fit the rest of the question: they may answer it if such a name was only a guess or another name of the same thing, and are about something else if not";
 
@@ -51,8 +51,8 @@ pub struct Page {
     near: Vec<Hit>,
     lacks: Vec<Vec<String>>,
     passages: Vec<String>,
-    /// The question is in a language the model of this server does not read.
-    pub deaf: bool,
+    /// No model of this server reads the question, and no hit answers it by its words.
+    unread: bool,
 }
 
 /// What each hit is to the question `asked`, which names `unknown`.
@@ -102,6 +102,13 @@ impl Page {
         page
     }
 
+    /// Notes that no model of this server knows the language of the question. What such a model
+    /// takes for close is chance, so only the words of a hit can make it an answer.
+    pub fn unread(&mut self, index: &SearchIndex, asked: &Asked, unknown: &[Name], hits: &[Hit]) -> Result<()> {
+        self.unread = !kinds(index, asked, unknown, hits, Some(f32::INFINITY))?.contains(&Kind::Answer);
+        Ok(())
+    }
+
     /// Reads what the near entries say on the rest of the question, when there is no answer to
     /// read instead. `meaning` is the question as a model read it, when one had a part in the search.
     pub async fn quote(&mut self, st: &AppState, asked: &Asked, meaning: Option<&Meaning<'_>>) {
@@ -117,7 +124,7 @@ impl Page {
     /// Adds `verdict`, and beside a page without an answer the names nobody knows and what
     /// was left out.
     pub fn tell(self, index: &SearchIndex, verdict: bool, only_answers: bool, unknown: &[Name], answer: &mut Value) {
-        let deaf = verdict && self.deaf && self.answers == 0;
+        let unread = self.unread;
         if verdict {
             answer["verdict"] = json!(match (self.answers, self.nears) {
                 (0, 0) => "none",
@@ -131,8 +138,8 @@ impl Page {
         if only_answers {
             self.left_out(index, answer);
         }
-        if deaf {
-            answer["hint"] = json!(DEAF);
+        if unread {
+            answer["hint"] = json!(UNREAD);
         }
     }
 

@@ -1925,8 +1925,8 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
             let error = "features: this server has no reranker (KYB_RERANKER)";
             return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
         }
-        Ok(Some(named)) if named.languages && st.multilingual.is_none() => {
-            let error = "features: this server has no model beside its main one for questions in other languages (KYB_MULTILINGUAL_MODEL)";
+        Ok(Some(named)) if named.languages && !st.many_languages() => {
+            let error = "features: this server has no model for questions in other languages (KYB_MULTILINGUAL_MODEL)";
             return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
         }
         Ok(named) => named.unwrap_or(st.features),
@@ -2072,6 +2072,12 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     let mut page = verdict::Page::sort_out(&mut hits, &mut kinds, limit, only_answers);
     if let Some(asked) = &judged_by {
         page.quote(&st, asked, used.meaning.as_ref()).await;
+        // a search by words that was asked for outright compares no meanings in any language
+        if features.languages && p.semantic != Some(false) && st.deaf_to(q, features) {
+            if let Err(e) = page.unread(&st.index, asked, &named.unknown, &hits) {
+                return err500(e);
+            }
+        }
     }
     let count = hits.len();
     // a question about the past is answered by the versions of then, not by what is linked today,
@@ -2127,7 +2133,6 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     if !named.codes.is_empty() {
         answer["codes"] = json!(named.codes.iter().map(|code| &code.text).collect::<Vec<_>>());
     }
-    page.deaf = want_semantic && st.deaf_to(q, features);
     page.tell(&st.index, features.unknown && judged, only_answers, &named.unknown, &mut answer);
     let told = [&answer["hits"], &answer["then"]["statements"], &answer["near"], &answer["chains"]["entries"]];
     let untrusted = told.into_iter().find_map(trust::note);
@@ -2494,7 +2499,7 @@ async fn healthz(State(st): St) -> Reply {
     // whatever the switches say, without its model neither of the two does anything
     let features = features::Features {
         rerank: st.features.rerank && st.reranker.is_some(),
-        languages: st.features.languages && st.multilingual.is_some(),
+        languages: st.features.languages && st.many_languages(),
         ..st.features
     };
     (

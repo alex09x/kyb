@@ -32,6 +32,9 @@ const FOREIGN: &str = include_str!("words/foreign.txt");
 const ENGLISH: f64 = 0.6;
 /// And with one sign of another language, less than this for it to be in that language.
 const HARDLY: f64 = 0.5;
+/// From here on it is English whatever signs of other languages stand in it, as in the title
+/// "Au Revoir Les Enfants" or in "Wi-Fi" and "IL-1".
+const MOSTLY: f64 = 0.7;
 /// Letters of another script make a question one in another language from this share on: names
 /// and terms often stand in it in Latin letters.
 const SCRIPT: f64 = 0.3;
@@ -251,19 +254,25 @@ pub fn names(question: &str) -> Vec<Name> {
 }
 
 /// The signs of another language in a text in Latin letters, words with accents and little words
-/// of those languages, and the share of its plain words that are English.
+/// of those languages, and the share of its plain words that are English. In a text all in
+/// capitals there are none, and only the signs can tell.
 fn signs(runs: &[Run]) -> (usize, f64) {
     let plain: Vec<&str> = runs.iter().map(|r| r.text).filter(|w| w.len() > 1 && w.chars().all(char::is_lowercase)).collect();
     let accented = plain.iter().filter(|w| !w.is_ascii()).count();
     let little = runs.iter().filter(|r| FOREIGN.lines().any(|f| f == r.text.to_lowercase())).count();
-    let known = plain.iter().filter(|w| ordinary(w)).count();
-    (accented + little, if plain.is_empty() { 1.0 } else { known as f64 / plain.len() as f64 })
+    let signs = accented + little;
+    let known = match plain.len() {
+        0 if signs < 2 => 1.0,
+        0 => 0.0,
+        all => plain.iter().filter(|w| ordinary(w)).count() as f64 / all as f64,
+    };
+    (signs, known)
 }
 
 /// Whether text in Latin letters is English, by its plain words.
 fn english(runs: &[Run]) -> bool {
     let (signs, known) = signs(runs);
-    signs < 2 && known >= ENGLISH
+    known >= if signs < 2 { ENGLISH } else { MOSTLY }
 }
 
 /// Whether a question is in another language than English, for a model that reads those.
@@ -277,7 +286,7 @@ pub fn other_language(question: &str) -> bool {
         return true;
     }
     let (signs, known) = signs(&runs(question));
-    signs >= 2 || signs == 1 && known < HARDLY
+    signs >= 2 && known < MOSTLY || signs == 1 && known < HARDLY
 }
 
 /// Words for a place where knowledge is kept.
