@@ -27,6 +27,19 @@ ok()   { echo "  ok   $1"; }
 fail() { echo "  FAIL $1 - $2"; fails=$((fails + 1)); }
 expect() { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1" "wanted '$3' in: $2" ;; esac; }
 refuse() { case "$2" in *"$3"*) fail "$1" "found '$3' in: $2" ;; *) ok "$1" ;; esac; }
+same() { [ "$2" = "$3" ] && ok "$1" || fail "$1" "wanted '$3', got '$2'"; }
+# within <seconds> <command...>: what it says on stderr, or "still running". macOS has no timeout command.
+within() {
+  python3 -c '
+import subprocess, sys
+try:
+    print(subprocess.run(sys.argv[2:], input=sys.stdin.read(), capture_output=True, text=True, timeout=float(sys.argv[1])).stderr)
+except subprocess.TimeoutExpired:
+    print("still running")
+' "$@"
+}
+# mode_of <file>: its rights as a number. The stat command takes other options on Linux than on macOS.
+mode_of() { python3 -c 'import os, stat, sys; print("%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode))' "$1"; }
 
 export KYB_AUTH_FILE="$tmp/auth.json"
 t_read="$("$bin" auth add --id reader --name "Rita Reader" --role read | head -1)"
@@ -57,8 +70,27 @@ expect "a made-up token is not saved" "$(echo "kyb_made-up" | "$cli" login 2>&1)
 [ ! -e "$HOME/.config/kyb/token" ] && ok "nothing was written for it" || fail "nothing was written for it" "token file exists"
 
 expect "login names who the token belongs to" "$(echo "$t_read" | "$cli" login 2>&1)" "Rita Reader"
-perm="$(stat -f '%Lp' "$HOME/.config/kyb/token" 2>/dev/null || stat -c '%a' "$HOME/.config/kyb/token")"
-[ "$perm" = "600" ] && ok "the token file is owner-only" || fail "the token file is owner-only" "mode $perm"
+token_file="$HOME/.config/kyb/token"
+same "the token file is owner-only" "$(mode_of "$token_file")" 600
+# a file that was there before with wider rights: the login takes its place
+printf 'an old one\n' > "$token_file"; chmod 644 "$token_file"; ln "$token_file" "$tmp/second-name"
+expect "login over a file that others may read" "$(echo "$t_read" | "$cli" login 2>&1)" "Rita Reader"
+same "it is owner-only from then on" "$(mode_of "$token_file")" 600
+same "and holds the new token" "$(cat "$token_file")" "$t_read"
+same "another name of the old file keeps its text and rights" "$(cat "$tmp/second-name") $(mode_of "$tmp/second-name")" "an old one 644"
+# a link is not followed, and what it leads to is not touched
+printf 'of somebody else\n' > "$tmp/theirs"; chmod 644 "$tmp/theirs"; rm "$token_file"; ln -s "$tmp/theirs" "$token_file"
+expect "login does not write through a link" "$(echo "$t_read" | "$cli" login 2>&1; echo "exit $?")" "nothing was saved"
+expect "and fails" "$(echo "$t_read" | "$cli" login 2>&1; echo "exit $?")" "exit 1"
+same "the file behind the link is as it was" "$(cat "$tmp/theirs") $(mode_of "$tmp/theirs")" "of somebody else 644"
+[ -L "$token_file" ] && ok "the link is still there" || fail "the link is still there" "$(ls -l "$token_file")"
+rm "$token_file"; mkdir "$token_file"
+expect "a folder of that name is left alone" "$(echo "$t_read" | "$cli" login 2>&1)" "nothing was saved"
+rmdir "$token_file"; mkfifo "$token_file"
+expect "a pipe of that name holds nobody up" "$(echo "$t_read" | within 20 "$cli" login)" "nothing was saved"
+rm "$token_file"
+expect "login on a clean place" "$(echo "$t_read" | "$cli" login 2>&1)" "Rita Reader"
+same "no other file is left beside it" "$(ls -A "$HOME/.config/kyb")" "token"
 expect "a reader reads" "$("$cli" tags 2>&1)" '"tags"'
 expect "a reader's write is refused with the role it needs" "$(echo body | "$cli" add --key cli-note --title T 2>&1)" "needs the write role"
 
@@ -102,8 +134,7 @@ refuse "a newline in a value cannot add a config line" "$(by_of env KYB_WORKSPAC
 expect "via says the CLI" "$(by_of env)" "cli"
 expect "an https URL is passed to curl as https" "$(KYB_URL="https://127.0.0.1:$port" "$cli" whoami 2>&1)" "cannot reach 127.0.0.1:$port"
 
-mode="$(stat -f '%Lp' "$KYB_AUTH_FILE" 2>/dev/null || stat -c '%a' "$KYB_AUTH_FILE")"
-[ "$mode" = "600" ] && ok "the book is owner-only" || fail "the book is owner-only" "mode $mode"
+same "the book is owner-only" "$(mode_of "$KYB_AUTH_FILE")" 600
 expect "the server says at start what is in force" "$(cat "$tmp/server.log")" "auth required - 2 principals"
 expect "a reader cannot read the request log" "$("$cli" tags >/dev/null 2>&1; curl -s -H "authorization: Bearer $t_read" "http://127.0.0.1:$port/api/audit")" "needs the admin role"
 

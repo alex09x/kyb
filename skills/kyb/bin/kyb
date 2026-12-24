@@ -30,7 +30,7 @@ fi
 # by `kyb login`). A server that does not ask for tokens ignores it. The token is
 # handed to curl through a config stream, never as an argument: the command line
 # of a process is readable by every user of the machine.
-KYB_TOKEN="${KYB_TOKEN:-$(cat "$HOME/.config/kyb/token" 2>/dev/null || true)}"
+KYB_TOKEN="${KYB_TOKEN:-$([ ! -f "$HOME/.config/kyb/token" ] || cat "$HOME/.config/kyb/token" 2>/dev/null || true)}"
 
 die() { echo "kyb: $*" >&2; exit 1; }
 
@@ -87,6 +87,33 @@ if want not in caps:
            + flag + " (it reports: " + (", ".join(caps) or "none") + ").",
            why)
 PY
+}
+
+# save_token <token>: into ~/.config/kyb/token, for this user alone. A new file that is private from
+# its first byte takes the place of the old one, so the wider rights of that one end with it. A link,
+# or anything else that is no ordinary file of this user, is left as it is, and nothing is saved.
+# The folder is the user's own, so nobody else changes it between the look and the replacement.
+save_token() {
+  mkdir -p "$HOME/.config/kyb"
+  printf '%s\n' "$1" | python3 -c '
+import os, stat, sys, tempfile
+path = sys.argv[1]
+token = sys.stdin.read()
+try:
+    there = os.lstat(path)
+except FileNotFoundError:
+    there = None
+if there and not (stat.S_ISREG(there.st_mode) and there.st_uid == os.getuid()):
+    sys.exit("kyb: %s is a link or no ordinary file of yours; nothing was saved. Remove it, or pass the token in KYB_TOKEN" % path)
+fd, new = tempfile.mkstemp(prefix=".token.", dir=os.path.dirname(path))
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    os.replace(new, path)
+except BaseException:
+    os.unlink(new)
+    raise
+' "$HOME/.config/kyb/token"
 }
 
 # An incident or a task replaced as a whole: an older server ignores its base there.
@@ -1769,8 +1796,7 @@ print(json.dumps(req))' "$key" "$how" "$sha")"
       *'"auth":"off"'*) die "this server does not ask for tokens; nothing was saved" ;;
       *) die "the server does not know this token; nothing was saved" ;;
     esac
-    mkdir -p "$HOME/.config/kyb"
-    ( umask 077; printf '%s\n' "$token" > "$HOME/.config/kyb/token" )
+    save_token "$token" || exit 1
     printf '%s\n' "$who" | pretty
     ;;
   logout)

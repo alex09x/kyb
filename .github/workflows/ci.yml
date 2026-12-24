@@ -255,6 +255,8 @@ jobs:
           python3 scripts/test-journal-model.py "$ARCHIVE"
           python3 scripts/test-journal-agents.py "$ARCHIVE"
           python3 scripts/test-journal-recovery.py "$ARCHIVE"
+      - name: Exercise the CLI against a server that asks for tokens
+        run: KYB_SERVER_BIN=target/linux-client/bin/kyb-server bash scripts/test-cli-auth.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux-client-${{ matrix.machine }}
