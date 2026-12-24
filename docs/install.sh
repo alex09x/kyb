@@ -272,10 +272,11 @@ check_journal() {
   out="$(cd "$probe" && git init -q . \
     && printf '{"session_id":"check","cwd":"%s","prompt":"KYB installation check"}' "$probe" \
       | KYB_JOURNAL_IDLE_SECS=1 "$exe" journal hook claude UserPromptSubmit \
-    && KYB_JOURNAL_IDLE_SECS=1 "$exe" journal wait --timeout 60 2>&1 | tr -d ' \n')" || true
-  case "$out" in
+    && KYB_JOURNAL_IDLE_SECS=1 "$exe" journal wait --timeout 60 2>&1)" || true
+  case "$(printf '%s' "$out" | tr -d ' \n')" in
     *'"ready":true'*'"vectors":1'*) ok "the local journal records and searches by meaning on this machine" ;;
-    *) die "the journal is installed, but its search model does not work here: ${out:-no answer}.
+    # the answer names the reason, and the model is only one of them
+    *) die "the journal is installed, but the check of its search by meaning failed: ${out:-no answer}
 Search by words works. Details: ~/.cache/kyb-journal.log" ;;
   esac
 }
