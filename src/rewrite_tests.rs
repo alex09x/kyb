@@ -118,6 +118,15 @@ async fn a_repeated_update_of_a_fact_is_written_once() {
     let head = post(&app, "/knowledge", with(update.clone(), json!({"body": "Port 7004.", "base": made}))).await.1["sha"].clone();
     let (status, said) = post(&app, "/knowledge", update.clone()).await;
     assert_eq!((status, &said["already"], &said["sha"], &said["head"]), (OK, &json!(true), &made, &head), "{said}");
+
+    // and when it was taken out since, the base does not hold what the writer sent, nor does the
+    // next entry of that key
+    call(&app, "DELETE", "/knowledge/relay", None).await;
+    for _ in 0..2 {
+        let (status, said) = post(&app, "/knowledge", update.clone()).await;
+        assert_eq!((status, said.get("already")), (CONFLICT, None), "{said}");
+        assert_eq!(post(&app, "/knowledge", fact.clone()).await.0, OK);
+    }
 }
 
 /// What was retracted and written again is another entry, and a base that is none is refused as before.

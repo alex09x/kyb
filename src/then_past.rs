@@ -34,6 +34,8 @@ pub struct Version {
     pub said: Vec<String>,
     pub untrusted: bool,
     pub replaces: Vec<String>,
+    /// The end of its term.
+    pub term: Option<i64>,
 }
 
 /// A statement while it stood in its entry.
@@ -125,6 +127,17 @@ pub fn lives(versions: &[Version]) -> Vec<Life> {
     out
 }
 
+/// Past its term an entry says nothing until it is written again: an empty version stands there.
+/// The newest of them held until `end`.
+pub fn gaps(versions: &mut Vec<Version>, end: i64) {
+    for n in (1..=versions.len()).rev() {
+        let (version, next) = (&versions[n - 1], versions.get(n).map_or(end, |next| next.at));
+        if let Some(at) = version.term.map(|term| term.max(version.at)).filter(|at| *at < next) {
+            versions.insert(n, Version { at, ..Default::default() });
+        }
+    }
+}
+
 /// What was read of an entry.
 #[derive(Default)]
 struct Read {
@@ -133,7 +146,6 @@ struct Read {
     /// There are older ones.
     cut: bool,
     title: String,
-    expires: String,
 }
 
 /// The versions of `key`, up to the version `last` when one is given.
@@ -152,11 +164,12 @@ fn versions(st: &AppState, key: &str, last: Option<&str>) -> Result<Read> {
             let read = texts.read(version)?;
             now.said = statements(&read);
             now.untrusted = read.origin == trust::UNTRUSTED;
+            now.term = chrono::DateTime::parse_from_rfc3339(&read.expires).map(|t| t.timestamp()).ok();
             now.replaces = read.supersedes;
             bytes += read.body.len() + read.resolution.len() + read.detection.len();
             // as it was called last
             if !std::mem::replace(&mut named, true) {
-                (out.title, out.expires) = (read.title, read.expires);
+                out.title = read.title;
             }
         }
         out.versions.push(now);
@@ -197,7 +210,7 @@ pub fn past(st: &AppState, keys: Vec<(usize, String)>, opts: &SearchOpts) -> Res
             Some(by) => Some(by),
             None => replaced(st, &key)?,
         };
-        let Read { mut versions, cut, title, expires } = versions(st, &key, by.as_ref().map(|(sha, _)| sha.as_str()))?;
+        let Read { mut versions, cut, title } = versions(st, &key, by.as_ref().map(|(sha, _)| sha.as_str()))?;
         for version in &versions {
             for (old, sha) in version.replaces.iter().filter_map(|raw| supersede::named(raw)) {
                 // it is told of only where a search for it would be: one deleted since by what
@@ -215,13 +228,7 @@ pub fn past(st: &AppState, keys: Vec<(usize, String)>, opts: &SearchOpts) -> Res
         }
         let since = versions.first().map_or(0, |v| v.at);
         let replaced = by.as_ref().map(|(_, by)| by.at);
-        // past its term it says nothing more, also when it was deleted or replaced after that
-        let end = versions.iter().rposition(|v| !v.said.is_empty()).map_or(0, |last| last + 1);
-        let (newest, gone) = (versions[..end].last().map_or(0, |v| v.at), versions.get(end).map(|v| v.at).or(replaced));
-        let term = chrono::DateTime::parse_from_rfc3339(&expires).map(|t| t.timestamp().max(newest)).ok();
-        if let Some(at) = term.filter(|t| gone.map_or(*t <= chrono::Utc::now().timestamp(), |at| *t < at)) {
-            versions.insert(end, Version { at, ..Default::default() });
-        }
+        gaps(&mut versions, replaced.unwrap_or(chrono::Utc::now().timestamp() + 1));
         let written = versions.iter().map(|v| (v.at, (!v.said.is_empty()).then(|| v.sha.clone())));
         let written = written.chain(replaced.map(|at| (at, None))).collect();
         versions.extend(by.map(|(_, by)| by));

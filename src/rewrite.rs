@@ -34,8 +34,9 @@ pub fn made_before(st: &AppState, key: &str, base: &str, nothing_new: impl Fn(&m
     let read = versions.iter().position(|v| live(v) && v.sha.starts_with(&base))?;
     let next = versions[..read].iter().rposition(live)?;
     let made = st.store.get_at(key, &versions[next].sha).ok().flatten().filter(|v| nothing_new(v))?;
-    // closing a task takes it from the tree; a fact that was retracted in between is another one
-    if made.kind == model::KIND_KNOWLEDGE && read - next > 1 {
+    // closing a task takes it from the tree; a fact that was retracted is gone, and another one
+    // when it is written again
+    if made.kind == model::KIND_KNOWLEDGE && !versions[..read].iter().all(live) {
         return None;
     }
     let (made, head) = (&versions[next].sha, &versions.iter().find(|v| live(v))?.sha);

@@ -9,7 +9,7 @@
  */
 
 use super::*;
-use crate::then_past::{lives, Version};
+use crate::then_past::{gaps, lives, Version};
 use crate::api_tests::{app_with_tmp, call};
 use axum::Router;
 
@@ -36,6 +36,39 @@ fn a_statement_stands_from_one_version_to_another() {
         // and one that comes back stands again
         ("The relay listens on port 7410", 5, None, None, "v5"),
     ]);
+}
+
+#[test]
+fn an_entry_says_nothing_between_its_term_and_the_next_version() {
+    let port = ["Port 7410"];
+    let stood = |end| {
+        let mut versions = [(10, 20), (30, 60), (40, 45), (50, 0), (70, 65), (80, 90)].map(|(at, term)| Version { term: Some(term), ..version(at, &port) });
+        // it was written again after the first term and before the second, taken out after the third,
+        // and the next one had run out when it was written
+        versions[3] = version(50, &[]);
+        let mut versions = Vec::from(versions);
+        gaps(&mut versions, end);
+        lives(&versions).iter().map(|l| (l.from, l.until)).collect::<Vec<_>>()
+    };
+    assert_eq!(stood(100), [(10, Some(20)), (30, Some(45)), (70, Some(70)), (80, Some(90))]);
+    // the last term is not over yet
+    assert_eq!(stood(90)[3], (80, None));
+}
+
+/// What came in the time asked and is gone since belongs to it. One that took the place of
+/// another is told with that one.
+#[test]
+fn what_came_then_and_is_gone_since_has_changed_then() {
+    let versions = [version(10, &["Port 7410"]), version(20, &["Port 7420", "Backups go to oak1"]), version(40, &["Port 7430"])];
+    let past = [Past { key: "relay".into(), place: 0, title: "Relay".into(), since: 10, cut: false, lives: lives(&versions), versions: vec![] }];
+    let told = |from, to| {
+        let mut said: Vec<_> = rows(What::Changed(from, to), &past, false, |_| 1.0).into_iter().map(|row| row.life.said).collect();
+        said.sort();
+        said
+    };
+    assert_eq!(told(15, 25), ["Backups go to oak1", "Port 7410"]);
+    assert_eq!(told(35, 45), ["Backups go to oak1", "Port 7420"]);
+    assert_eq!(told(25, 35), Vec::<String>::new());
 }
 
 /// The statements told of one entry with a port and an owner that changed.

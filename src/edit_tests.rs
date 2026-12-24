@@ -76,6 +76,9 @@ fn a_match_inside_a_word_or_a_number_is_none() {
         ("The host is oak-a10.", "oak-a1"),
         ("It moves 1,500 rows.", "500"),
         ("Set max_retries to 3.", "retries"),
+        ("The café is closed.", "caf"),
+        ("The cafe\u{301} is closed.", "cafe"),
+        ("Ask in ti\u{1ebf}ng.", "ti"),
     ] {
         let unfit = refused(body, json!([{"old": old, "new": "x"}]));
         assert_eq!(unfit.reason, "not_found", "{old}");
@@ -84,6 +87,8 @@ fn a_match_inside_a_word_or_a_number_is_none() {
     // the whole one is meant where both stand
     assert_eq!(edited("port 8080, then port 80.", json!([{"old": "port 80", "new": "port 81"}])), "port 8080, then port 81.");
     assert_eq!(edited("It runs on oak-a:8080.", json!([{"old": "8080", "new": "9090"}])), "It runs on oak-a:9090.");
+    // where words stand without a space between them, any place may be the end of one
+    assert_eq!(edited("`部署后重启服务`", json!([{"old": "重启", "new": "停止"}])), "`部署后停止服务`");
 }
 
 #[test]
@@ -165,6 +170,8 @@ fn an_added_text_joins_what_it_follows() {
         ("## A\n\n## B\n\ntwo", json!({"section": "## A", "append": "one"}), "## A\n\none\n\n## B\n\ntwo"),
         // under a heading its own text comes before the headings below it, and a new one after them
         ("## A\n\none\n\n### B\n\ntwo", json!({"section": "A", "append": "more"}), "## A\n\none\n\nmore\n\n### B\n\ntwo"),
+        // the same line below another heading is not the one that was asked for
+        ("## A\n\n- one\n\n### B\n\n- two", json!({"section": "A", "append": "- two"}), "## A\n\n- one\n- two\n\n### B\n\n- two"),
         ("## A\n\none\n\n### B\n\ntwo", json!({"section": "A", "append": "### C\n\nthree"}), "## A\n\none\n\n### B\n\ntwo\n\n### C\n\nthree"),
         ("Hosts:\n- oak-a\n\nThe rest.", json!({"section": "Hosts", "append": "- oak-b"}), "Hosts:\n- oak-a\n- oak-b\n\nThe rest."),
         ("Hosts:\n\nPorts:\n- 7001", json!({"section": "hosts", "append": "- oak-b"}), "Hosts:\n- oak-b\n\nPorts:\n- 7001"),

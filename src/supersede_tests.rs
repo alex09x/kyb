@@ -85,6 +85,18 @@ async fn a_replaced_entry_leaves_the_present_only() {
     assert_eq!(v["hits"].as_array().unwrap().iter().filter(marked).count(), 1, "{v}");
 }
 
+/// The key of a replaced entry looks up the one in its place, whatever words that one has.
+#[tokio::test]
+async fn an_old_key_is_answered_by_the_entry_in_its_place() {
+    let (app, _data, _idx) = app_with_tmp();
+    let old = put(&app, json!({"key": "quarn-west", "title": "Where the lamps are kept", "body": "The lamps are kept in Vossborg."})).await;
+    put(&app, json!({"key": "lamp-store", "title": "Where the lamps are kept", "body": "The lamps are kept in Tarnfield.", "supersedes": [old]})).await;
+    for more in ["", "&weak=false"] {
+        let (_, v) = call(&app, "GET", &format!("/search?q=quarn-west{more}"), None).await;
+        assert_eq!((&v["hits"][0]["key"], &v["verdict"]), (&json!("lamp-store"), &json!("direct")), "{more} {v}");
+    }
+}
+
 /// Taking the replacement back, or its claim, brings the old entry back. So does the end
 /// of its term: that is how a value holds for the time of a sale.
 #[tokio::test]

@@ -170,7 +170,15 @@ fn part(body: &str, name: &str) -> Result<Part, Misfit> {
 
 /// Whether the ends of a match fall inside a word or a number: "port 80" is not in "port 8080".
 fn cuts(text: &str, at: &Range<usize>) -> bool {
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let word = |c: Option<char>| {
+        c.is_some_and(|c| match c {
+            // an accent may be a character of its own
+            '_' | '\u{300}'..='\u{36f}' => true,
+            // scripts from Thai on write no space between words; more Latin and Greek stands among them
+            '\u{e00}'..='\u{1dff}' | '\u{2000}'.. => false,
+            _ => c.is_alphanumeric(),
+        })
+    };
     let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
     let point = |c: Option<char>| c.is_some_and(|c| matches!(c, '.' | ','));
     let split = |inner: Option<char>, next: Option<char>, after: Option<char>| {
@@ -320,9 +328,10 @@ fn append(body: &str, part: Option<Part>, text: &str, before: &[Span]) -> Result
     if text.trim().is_empty() {
         return Err(misfit("invalid", "append is empty", vec![]));
     }
-    let scope = part.as_ref().map_or(0..body.len(), |p| p.text.clone());
+    // a new heading goes behind all of the part, other text before the parts within it
+    let at = |p: &Part| if parts::heading(text).is_some() { p.text.end } else { p.own };
+    let held = &body[part.as_ref().map_or(0..body.len(), |p| p.text.start..at(p).max(p.text.start))];
     let line = |c: Option<char>| c.is_none_or(|c| c == '\n');
-    let (held, at) = (&body[scope], |p: &Part| if parts::heading(text).is_some() { p.text.end } else { p.own });
     let mut same = held.match_indices(text);
     if same.any(|(at, _)| line(held[..at].chars().next_back()) && line(held[at + text.len()..].chars().next())) {
         return Ok(None);

@@ -2057,9 +2057,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     }
     // a query that is an entry's key or whole title is a lookup: that entry first.
     // Only for the current state - a past version is found by its words.
-    if !recent && !history && as_of.is_none() && window.is_none() {
-        exact_first(&st, q, &opts, &mut hits);
-    }
+    let led = !recent && !history && as_of.is_none() && window.is_none() && exact_first(&st, q, &opts, &mut hits);
     if !only_answers {
         hits.truncate(limit);
     }
@@ -2076,6 +2074,9 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
             Ok(kinds) => kinds,
             Err(e) => return err500(e),
         };
+        if let Some(first) = kinds.first_mut().filter(|_| led) {
+            *first = verdict::Kind::Answer;
+        }
         judged_by = Some(asked);
     }
     let mut page = verdict::Page::sort_out(&mut hits, &mut kinds, limit, only_answers);
@@ -2199,26 +2200,29 @@ pub(crate) fn exact_match<'a>(
 }
 
 /// Puts the entry a query names exactly at the top: from among the hits, or,
-/// when the query is a key the scores left out, fetched by that key.
-fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<index::Hit>) {
+/// when the query is a key the scores left out, fetched by that key. Returns whether the key of a
+/// replaced entry led there: then it is the answer, though it may share no word with the query.
+fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<index::Hit>) -> bool {
     let named = exact_match(q, hits.iter().map(|h| (h.key.as_str(), h.title.as_str())));
     match named {
         Some(i) => {
             let h = hits.remove(i);
             hits.insert(0, h);
+            false
         }
         None if model::is_valid_key(q.trim()) => {
             // the key of a replaced entry leads to the one that replaced it
             let by = if opts.superseded { None } else { st.index.replaced(q.trim()) };
             let key = by.as_ref().map_or(q.trim(), |r| r.by.as_str());
+            // one that is among the hits keeps what the search knows of it
+            let there = hits.iter().position(|h| h.key == key).map(|at| hits.remove(at));
             hits.retain(|h| h.key != key);
-            if let Ok(Some(h)) = st.index.get_live(key, opts) {
-                if passes_filters(opts, &h) {
-                    hits.insert(0, h);
-                }
-            }
+            let fetched = || st.index.get_live(key, opts).ok().flatten().filter(|h| passes_filters(opts, h));
+            let Some(h) = there.or_else(fetched) else { return false };
+            hits.insert(0, h);
+            by.is_some()
         }
-        None => {}
+        None => false,
     }
 }
 

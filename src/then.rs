@@ -90,8 +90,14 @@ fn part(what: What, life: &Life, past: &Past) -> Option<Part> {
         What::Until(at) => (at, at),
         What::Before => return life.until.map(|_| Part::Gone),
         What::Changed(from, to) => {
-            let kind = if life.until.is_some() { Part::Gone } else { Part::Later };
-            return (from..=to).contains(&life.until.unwrap_or(life.from)).then_some(kind);
+            let within = |at: i64| (from..=to).contains(&at);
+            // what took the place of another statement is told with that one
+            let told = || past.lives.iter().any(|other| other.until == Some(life.from) && other.became.as_ref() == Some(&life.said));
+            return match life.until {
+                None => within(life.from).then_some(Part::Later),
+                Some(until) if within(until) => Some(Part::Gone),
+                Some(_) => (within(life.from) && !told()).then_some(Part::Gone),
+            };
         }
     };
     // nothing was written yet: what the entry said at first comes closest
