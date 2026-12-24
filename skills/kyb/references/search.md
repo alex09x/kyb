@@ -51,7 +51,8 @@ kubernetes, `orders api` reaches the key `orders-api-deploy`.
   quotes what the entries said at that time: each of its `statements` has the words (`said`), the
   version (`sha`), the time they stood there (`from`, `until`) and what they `became`. `same`
   names the hits that said then what they say today, `whole` the versions of that time to read
-  with `kyb get <key> --at <sha>`. For the whole base at one moment use `--as-of`.
+  with `kyb get <key> --at <sha>`. For the whole base at one moment use `--as-of`. Words of time
+  are read in English and Russian, dates in figures in any language.
 - **One step further**: `chains` quotes up to two entries that the first hits lead to, with those
   on the way to them, for the part of the question that the hits leave open. `by` says how the
   two are connected: an author wrote the `link`, `knowledge` and `parent_task`, while `name` and

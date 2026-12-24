@@ -17,7 +17,7 @@ use crate::index::{Asked, Hit, SearchOpts};
 use crate::meaning::Meaning;
 use crate::then_past::{once, past, Life, Past};
 use crate::when::{What, When};
-use crate::{asking, iso_secs, trust, AppState};
+use crate::{asking, iso_secs, names, trust, AppState};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -44,6 +44,9 @@ const MEANING: f64 = 3.0;
 /// as they did then.
 const READ: usize = 12;
 const STILL: usize = 4;
+/// The words of a question in another language put none of them first, so more of these are
+/// read then.
+const STILL_ALONE: usize = 12;
 /// What its words leave this far behind the first is not read.
 const AWAY: f64 = 0.9;
 /// So many of the found entries that changed since are named with the version of that time.
@@ -110,8 +113,8 @@ fn same(what: What, past: &Past) -> bool {
 
 /// The statements that belong to what is asked, the best first; `share` says how much of the
 /// question a text holds. Of those that stand as they did only a few come along, from entries
-/// that have changed otherwise.
-fn rows(what: What, past: &[Past], share: impl Fn(&str) -> f64) -> Vec<Row> {
+/// that have changed otherwise. With `deaf` the words of the question say nothing of either.
+fn rows(what: What, past: &[Past], deaf: bool, share: impl Fn(&str) -> f64) -> Vec<Row> {
     let (mut rows, mut still) = (vec![], vec![]);
     for past in past {
         let title = share(&past.title);
@@ -122,7 +125,7 @@ fn rows(what: What, past: &[Past], share: impl Fn(&str) -> f64) -> Vec<Row> {
             let (itself, together) = (share(&text), share(&format!("{}. {text}", past.title)));
             // what stands today is told when it is what the question is about, not its entry alone,
             // and a title when another one took its place
-            if (life.until.is_none() && together <= title) || (life.said == past.title && life.became.is_none()) {
+            if (life.until.is_none() && together <= title && !deaf) || (life.said == past.title && life.became.is_none()) {
                 continue;
             }
             let gone = match part {
@@ -139,7 +142,7 @@ fn rows(what: What, past: &[Past], share: impl Fn(&str) -> f64) -> Vec<Row> {
     sort(&mut rows);
     sort(&mut still);
     rows.truncate(READ);
-    rows.extend(still.into_iter().take(STILL));
+    rows.extend(still.into_iter().take(if deaf { STILL_ALONE } else { STILL }));
     let best = rows.iter().map(|row| row.score).fold(f64::MIN, f64::max);
     rows.retain(|row| row.score >= best - AWAY);
     rows
@@ -308,7 +311,7 @@ fn look(st: &AppState, q: &str, when: &When, mut found: Vec<String>, opts: &Sear
             out["whole"] = json!(whole);
         }
     }
-    Ok((out, rows(when.what, &past, |text| st.index.held_in(&asked, text))))
+    Ok((out, rows(when.what, &past, names::other_language(q), |text| st.index.held_in(&asked, text))))
 }
 
 #[cfg(test)]

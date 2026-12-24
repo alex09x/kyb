@@ -63,15 +63,15 @@ type Seconds = (i64, i64);
 /// How many words name it, its first day and how many months it takes.
 type Stretch = (usize, NaiveDate, u32);
 
-const MONTHS: [&str; 12] = [
+pub const MONTHS: [&str; 12] = [
     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
 ];
 /// Words after which "may", "march" and "fall" are a time, and "this May" is one too.
-const TIMES: [&str; 18] = [
+pub const TIMES: [&str; 18] = [
     "in", "since", "until", "till", "before", "after", "by", "during", "of", "last", "this", "early", "mid", "late", "around", "about",
     "circa", "still",
 ];
-const COUNTS: [&str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+pub const COUNTS: [&str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const UNITS: [&str; 7] = ["minute", "hour", "day", "week", "month", "quarter", "year"];
 
 fn days(first: NaiveDate, last: NaiveDate) -> Seconds {
@@ -171,7 +171,7 @@ fn stretch(words: &[Word], i: usize, today: NaiveDate) -> Option<Stretch> {
         return (first != 12 || count == 1).then_some((named + 1 + more - i, on(y)?, count));
     }
     // "Spring" is a product, unless a year says otherwise
-    if count == 3 && word.text.starts_with(char::is_uppercase) && !word.text.starts_with('Q') && named > 0 {
+    if count == 3 && !word.time && word.text.starts_with(char::is_uppercase) && !word.text.starts_with('Q') && named > 0 {
         return None;
     }
     let mut start = latest(first, 1, today)?;
@@ -273,7 +273,8 @@ fn month(words: &[Word], i: usize) -> Option<u32> {
     let low = word.low.as_str();
     let nth = MONTHS.iter().position(|m| *m == low || (3..=4).contains(&low.len()) && m.starts_with(low))?;
     let time = || {
-        word.text.starts_with(char::is_uppercase)
+        word.time
+            || word.text.starts_with(char::is_uppercase)
             || words.get(i + 1).is_some_and(|w| year(&w.low).is_some())
             || i > 0 && TIMES.contains(&words[i - 1].low.as_str())
     };

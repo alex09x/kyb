@@ -15,13 +15,16 @@
 //! The time is read out of the question here, and `then.rs` says what the found entries
 //! said at it.
 //!
-//! Only English is understood, and dates in figures in any language. What can be read two
-//! ways (8/1/2026) is not read at all. Days are UTC, as in `as_of`.
+//! English is understood, Russian by its words of time (when_russian.rs), and dates in figures
+//! in any language. What can be read two ways (8/1/2026) is not read at all. Days are UTC, as in
+//! `as_of`.
 
 use chrono::{DateTime, Utc};
 
 #[path = "when_dates.rs"]
 mod dates;
+#[path = "when_russian.rs"]
+mod russian;
 
 #[derive(Debug, PartialEq)]
 pub struct When {
@@ -47,7 +50,10 @@ pub enum What {
 /// A word of the question without the punctuation around it.
 struct Word<'a> {
     text: &'a str,
+    /// In lower case, and in English.
     low: String,
+    /// Its form says that it is a word of time: "may" may be another one, "мая" is not.
+    time: bool,
 }
 
 /// The first and the last of the words that ask it, and what they ask.
@@ -100,12 +106,13 @@ pub fn asked(question: &str, now: DateTime<Utc>) -> Option<When> {
     let split = |w: &'_ str| ["mid-", "early-", "late-"].iter().any(|part| w.get(..part.len()).is_some_and(|w| w.eq_ignore_ascii_case(part)));
     let apart = question.split_whitespace().flat_map(|w| w.splitn(if split(w) { 2 } else { 1 }, '-'));
     let bare = apart.map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty());
-    let words: Vec<Word> = bare.map(|text| Word { text, low: text.to_lowercase().replace('’', "'") }).collect();
+    let words: Vec<Word> = bare.map(|text| Word { text, low: text.to_lowercase().replace('’', "'"), time: false }).collect();
+    let words = russian::read(words);
     let (first, last, what) = (0..words.len()).find_map(|i| dated(&words, i, now)).or_else(|| undated(&words, now))?;
     let place = |word: &Word| word.text.as_ptr() as usize - question.as_ptr() as usize;
     let said = question[place(&words[first])..place(&words[last]) + words[last].text.len()].to_string();
     let turned = |w: &Word| CHANGED.contains(&w.low.as_str()) || matches!(what, What::Changed(..)) && BECAME.contains(&w.low.as_str());
-    let verbs = words.iter().filter(|w| turned(w)).map(|w| format!(" {}", w.low));
+    let verbs = words.iter().filter(|w| turned(w)).map(|w| format!(" {}", w.text.to_lowercase()));
     Some(When { apart: said.clone() + &verbs.collect::<String>(), said, what })
 }
 

@@ -46,7 +46,7 @@ fn told_of(what: What, share: impl Fn(&str) -> f64) -> Vec<String> {
         version(30, &["Port 7420", "Owner Bob", "Backups go to oak1"]),
     ];
     let past = [Past { key: "relay".into(), place: 0, title: "Relay".into(), since: 10, cut: false, lives: lives(&versions), versions: vec![] }];
-    let mut rows = rows(what, &past, share);
+    let mut rows = rows(what, &past, false, share);
     cut(&mut rows);
     rows.into_iter().map(|row| row.life.said).collect()
 }
@@ -88,6 +88,19 @@ fn what_stands_as_it_did_is_told_when_the_question_is_about_it() {
     assert_eq!(told_of(What::At(25, 25), owner), ["Owner Ann", "Owner Bob"], "and here it has");
 }
 
+/// A question in Russian shares no word with the entry but its name: all that stood then goes to
+/// the model, also what stands today, and it says which was meant.
+#[test]
+fn what_the_words_do_not_tell_apart_is_left_to_the_model() {
+    let versions = [version(10, &["Port 7410", "Owner Ann"]), version(20, &["Port 7420", "Owner Ann"])];
+    let past = [Past { key: "relay".into(), place: 0, title: "Relay".into(), since: 10, cut: false, lives: lives(&versions), versions: vec![] }];
+    let name = |text: &str| if text.contains("Relay") { 1.0 } else { 0.0 };
+    let read = |day: i64, deaf: bool| rows(What::At(day, day), &past, deaf, name).into_iter().map(|row| row.life.said).collect::<Vec<_>>();
+    assert_eq!(read(15, true), ["Port 7410", "Port 7420", "Owner Ann"]);
+    assert_eq!(read(15, false), ["Port 7410"]);
+    assert_eq!(read(25, true), Vec::<String>::new(), "nothing has changed since: the hits say it");
+}
+
 #[test]
 fn the_oldest_version_read_may_not_be_the_first() {
     let lives = lives(&[version(YEAR, &["Port 7410", "Owner Ann"]), version(2 * YEAR, &["Port 7420", "Owner Ann"])]);
@@ -97,7 +110,7 @@ fn the_oldest_version_read_may_not_be_the_first() {
     assert_eq!(told(&past), [], "nobody wrote of that time");
     past.cut = true;
     assert_eq!(told(&past), [Part::Before, Part::Still]);
-    let rows = rows(long_ago, &[past], |text| if text.contains("Port") { 1.0 } else { 0.3 });
+    let rows = rows(long_ago, &[past], false, |text| if text.contains("Port") { 1.0 } else { 0.3 });
     assert_eq!(row(&rows[0])["or_earlier"], true);
 }
 
