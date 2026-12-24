@@ -96,14 +96,33 @@ The [shared server setup](#quick-start) is optional. You can use both modes in t
 - **Tantivy is the index** — a disposable cache rebuilt from git on every start. It covers
   the latest version of every key *and every historical version*, so agents can search what
   the knowledge said before it changed (`--history`: "what moved where").
-- **Search is hybrid** — BM25 with English stemming fused (reciprocal rank) with vector
-  search over every entry (bge-base-en-v1.5, int8 ONNX, runs locally on CPU in ~7 ms).
-  A question in words the entry never uses can still land; exact technical terms rank first.
-  No model on disk → the service runs lexical-only.
+- **Search is hybrid** — BM25 with English stemming and vector search over every entry
+  (bge-base-en-v1.5, int8 ONNX, runs locally on CPU in ~7 ms), in one order by how strong each
+  match is. A question in words the entry never uses can still land. A code such as `ERR-4512` or
+  `v1.22.3` is found however it is written and outweighs ordinary words. No model on disk → the
+  service runs lexical-only.
+- **A search says whether it found the answer** — `verdict` is `direct`, `near` or `none`. When
+  the question names something no entry has, the reply lists that name, and the hits that only fit
+  the rest of the question are marked.
+- **A new entry can replace an old one** — it names the version it read in `supersedes`. The old
+  entry leaves the answers about the present and stays in history. When the new text seems to lose a
+  statement or to join two different things, the server writes nothing and lists what speaks
+  against it, until the writer changes the text or confirms.
+- **Questions about the past get its words** — ask "what was the retry limit in July" and `then`
+  quotes what the entries said in July, each statement with its commit and the time it stood. The
+  words of time are understood in English and in Russian.
+- **Hits lead to what they mention** — `chains` adds up to two entries that the first hits link to
+  or name, when those answer what the hits leave open, with the sentence that connects them.
+- **Questions of several steps** — `kyb query --steps` also returns the statements that lead from
+  one to the next by the names in them, up to twelve. It goes by the words alone.
 - **Entries are English** — a write with a word in another script outside code is refused,
   and the answer names the word. One language is what lets every query reach every entry.
 - **Writes are upserts by key** — a no-op when content did not change. Flat key space plus
   tags; no projects, no namespaces.
+- **A change can be sent alone** — `kyb edit` puts a new text in the place of an old one, adds a
+  line or rewrites a section, and the rest of the entry stays as it is. The change names the version
+  it was written for. When the entry has moved since, nothing is written and the reply says what
+  moved.
 - **Secrets never enter the base** — writes are rejected if the body looks like a token, a
   private key or a password. Store pointers instead.
 
@@ -116,9 +135,15 @@ The [shared server setup](#quick-start) is optional. You can use both modes in t
 Agents use the `kyb` CLI over HTTP. The Rust/axum server stores Markdown and history in Git,
 then builds search state from that history. Tantivy provides BM25 search; an optional
 bge-base-en-v1.5 ONNX model supplies in-memory vectors, one for the start of an entry and one for
-each paragraph after it. Reciprocal rank fusion combines
-lexical and semantic candidates. All search modules run inside the server. Without a model,
-lexical search still works.
+each paragraph after it. All search modules run inside the server. Without a model, lexical search
+still works.
+
+Both sides bring candidates, and one score puts them in order ([`src/fusion.rs`](src/fusion.rs)).
+The words count 0.65: the share of the question's rare words that stand within 25 words of each
+other in the entry, less the share that the eighth best entry has too. The similarity of the
+vectors counts 0.35. So a long entry of many facts is found by the one sentence that answers, and
+a question in other words is decided by the vectors. An optional second model reads the first 24
+hits together with the question and reorders them (`KYB_RERANKER`).
 
 ---
 
@@ -193,6 +218,11 @@ the same close-with-an-outcome discipline and none of the incident ceremony.
   for the project and for all projects come first and are listed whole. The skill and the MCP tool tell
   an agent to call it before infrastructure work, as context for its task and never as a to-do
   list. Nothing calls it automatically, so sub-agents do not each load it into their context.
+  The agent also gives it the line of its instructions that limits KYB in this project, or `none`,
+  and is told what the limit means here. That line is not logged. A model can still overlook a
+  limit. So the journal's MCP server, which runs in the project's folder, quotes what the project
+  file says of KYB, and a read token or an endpoint registered with `?readonly=1` enforces the
+  limit.
 - **A decision journal** — `kyb confident` (`/confident`, MCP `kyb_confident_*`). When an agent
   asks its owner to decide something, it opens a record: the decision as one English line, the
   target, the options, what it checked. It then records who decided what, in which words, and
@@ -380,7 +410,10 @@ KYB_PUBLISH_ADDR=10.0.0.10 docker compose up -d
 | `KYB_LESSON_WRITERS` | `write` | `admin`: only admin tokens write, change or retract lessons; the others propose drafts |
 | `KYB_ANON` | *(unset)* | `read`: with `KYB_AUTH=required`, callers without a token may read (a public demo) |
 | `KYB_PUBLISH_ADDR` | `127.0.0.1` | Docker Compose host interface; set one exact private IP for remote clients |
-| `KYB_MODEL` | *(unset)* | dir with `model.onnx` + `tokenizer.json`; absent = lexical-only. For questions in other languages see [Search quality](#questions-in-other-languages) |
+| `KYB_MODEL` | *(unset)* | dir with `model.onnx` + `tokenizer.json`; absent = lexical-only |
+| `KYB_MULTILINGUAL_MODEL` | *(unset)* | dir with a second model that reads only the questions in other languages, see [Questions in other languages](#questions-in-other-languages) |
+| `KYB_RERANKER` | *(unset)* | dir with a cross-encoder that reads the first 24 hits with the question, see [Reranking the first hits](#reranking-the-first-hits); needs `KYB_MODEL` |
+| `KYB_FEATURES` | *(all)* | parts of the search to use, comma-separated: `strength`, `supersedes`, `unknown`, `codes`, `then`, `rerank`, `chains`, `plain`, `languages`. `none` searches the way 0.10.11 did. `/healthz` lists those that are on |
 | `KYB_AUDIT` | `audit.jsonl` | JSONL request log |
 | `TZ` | `UTC` (Docker Compose) | the server's time zone, e.g. `America/Los_Angeles`: whose "today" the deadline block uses for a caller that sends no `X-KYB-Today` (the CLI always sends its own) |
 
@@ -401,8 +434,10 @@ kyb query "nats streams" --as-of 2026-08-01      # the base as it stood then: on
                                                  # and knowledge deleted by then is absent
 kyb query "" --changed-between 2026-08-01,2026-08-07   # what moved while you were away
 kyb diff nats-streams [--from <rev>] [--to <rev>]      # what changed in it (defaults to the two newest)
+kyb query "relay port" --superseded              # also the entries another one took the place of, marked
+kyb query "relay port" --features none           # the search of 0.10.11, to compare; or name the parts to use
 
-# The three above ask a server-version-dependent question, so the CLI checks
+# The five above ask a server-version-dependent question, so the CLI checks
 # /healthz first and refuses rather than let an older server answer a question
 # about the past with today's data.  Plain queries are unaffected.
 kyb tags                                    # which topics the base covers
@@ -410,8 +445,12 @@ kyb add --key nats-streams --title "..." --tags nats,infra <<< "body"    # upser
 kyb add --key nats-outage --title "..." --event-date 2026-08-01 <<< "body"  # the day it happened, not the day it is written
 kyb add --create --key orders-timeout --title "..." <<< "body"   # refused if the base may hold this fact already; shows the entries
 kyb add --update --base <sha> --key orders-timeout --title "..." <<< "body"  # refused if someone wrote it after you read it
+kyb edit orders-timeout --base <sha> --old "30 s" --new "45 s"    # only the change; refused if the text is not there once
+kyb edit orders-timeout --base <sha> --section Runbook --append "- drain first"   # at the end of the entry or of one part of it
+kyb edit orders-timeout --base <sha> --edits changes.json         # several at once: all of them or none
 kyb add --create --key sale-limit --title "..." --expires 3d <<< "body"      # leaves current answers in 3 days, stays in history
 kyb add --create --key vendor-says --title "..." --origin untrusted <<< "body"  # a stranger's words: found marked, never a rule
+kyb add --create --key relay-east --title "..." --supersedes relay-west@<sha> <<< "body"   # takes the place of that entry
 kyb get nats-streams [--at <sha>]           # current or any historical version
 kyb history nats-streams                    # the whole chain of changes
 kyb export --out kyb.jsonl                  # every key as of one commit: active, archived and
@@ -439,6 +478,7 @@ kyb task --key task-answer-quote --title "..." --waits-on "the quote" --expected
 kyb task-status task-renew-api-cert --due 2026-03-21    # move a deadline: a version, shown by kyb diff
 kyb deadlines [--within 14d] [--overdue] [--hard] [--tag a,b] [--assignee A] [--json]
 kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--json]   # what is live, as pointers
+kyb brief --owner-says "KYB: local only"   # and what a limit in your instructions means here
 kyb confident check "api: release patch vs minor after a fix" [--target api]   # before asking the owner
 kyb confident ask --gist "..." [--options "a|b"] [--proposed a]   # when asking; prints the record id
 kyb confident decided <id> --by owner --verdict choose_option [--quote "..."] [--ref <commit>]
@@ -482,12 +522,14 @@ npx skills add alex09x/kyb
 For **local sessions**, configure a stdio client to launch `kyb journal mcp` with
 the repository as its working directory. It exposes five reads. Start with
 `journal_recent` or `journal_search`, inspect a range with `journal_show`, trace a
-line with `journal_why` or summarize a session with `journal_digest`.
+line with `journal_why` or summarize a session with `journal_digest`. Its instructions
+begin with what `AGENTS.md`, `CLAUDE.md` and the like say of KYB: the lines that name it and
+those under a heading that does. So a limit such as "KYB is view only here" is seen before a write.
 
 For **shared knowledge**, register the server's HTTP endpoint with your client.
 Use `kyb_brief` for a workspace overview, `kyb_query` for an English search and
 `kyb_get` to read the full entry. The [tool map](skills/kyb/SKILL.md#shared-mcp-tools)
-lists all 23 shared tools, with arguments and examples.
+lists all 24 shared tools, with arguments and examples.
 
 ```sh
 claude mcp add --transport http kyb http://<host>:9310/mcp   # Claude Code
@@ -508,8 +550,8 @@ implementation of what `POST /knowledge` means, the audit log records MCP-driven
 any other write, and a route that changes changes here with it.
 
 It is stateless: no sessions, no server-initiated stream, `GET` and `DELETE` answer `405` and
-say so. Batches work. `?readonly=1` on the URL leaves 13 reads and drops ten write tools for that
-registration — a guard rail for an agent, not a security boundary, since nothing stops a
+say so. Batches work. `?readonly=1` on the URL leaves 13 reads and drops the eleven write tools for that
+registration, and so does a token that may only read. The URL is a guard rail for an agent, not a security boundary, since nothing stops a
 caller from omitting it. The boundary is the token: `/mcp` passes the caller's
 `Authorization` header to every tool call it replays, so a tool can do exactly what the same
 token can do over REST.
@@ -659,7 +701,8 @@ from `src/web/css` and `src/web/js` at compile time and driven end to end by a b
 | `POST` | `/lessons/drafts/{key}/promote`, `/lessons/drafts/{key}/reject` | promote with owner approval and admin access, or record why the proposal was rejected |
 | `GET`, `POST` | `/context/feedback` | list workspace feedback or record an outcome for a specific source revision |
 | `GET` | `/impact` | `?service=<name>` or `?host=<name>` — incidents on it, the notes they cite, the open tasks pointing at them |
-| `POST` | `/knowledge` | upsert by key. Body: `{key, title, body, tags?, refs?}` → `{key, sha, changed, action}`. Identical content = `changed:false`, no commit |
+| `POST` | `/knowledge` | upsert by key. Body: `{key, title, body, tags?, refs?, supersedes?}` → `{key, sha, changed, action}`. Identical content = `changed:false`, no commit. `supersedes: ["old-key@sha"]` puts the entry in the place of others. A `409` with `supersedes_in_doubt` lists what speaks against it, and nothing is written; `supersedes_anyway: ["old-key"]` confirms |
+| `POST` | `/knowledge/{key}/edit` | changes to parts of an entry, incident or task. Body: `{base, edits: [...], title?, tags?, refs?, event_date?, origin?}`, where an edit is `{old, new}`, `{append}` or `{section, new}`, and `section` also tells an `append` where to go → `{key, sha, changed, now, …}`: `now` shows the changed places, `old_value_still_in` the lines that still give a replaced value. All edits are made or none. A `409` says what moved since `base`, or which text is not there exactly once |
 | `GET` | `/knowledge/{key}` | the entry (kind-specific fields included); archived incidents/tasks come back with `archived:true`; `?at=<sha>` returns a version from history |
 | `GET` | `/knowledge/{key}/history` | `{key, versions:[{sha, committed_at, message, change}]}`, newest first |
 | `POST` | `/incidents` | upsert a report; reply carries `unknown_knowledge` for dangling links and `hints` for missing structure. `status:resolved` requires `resolution` and archives |
@@ -677,12 +720,12 @@ from `src/web/css` and `src/web/js` at compile time and driven end to end by a b
 | `POST` | `/confident/{id}/abandon` | `{why?}` — an open question nobody answered |
 | `GET` | `/confident`, `/confident/{id}` | `?status=open\|decided\|abandoned&workspace=&limit=` → `{count, items}`; each record carries `stale` (open for over 48 hours) |
 | `POST` | `/tasks/{key}/resolve` | `{resolution, status?=done}` — flips status, records the outcome; a non-`blocked` status clears `blocked_reason`; `done`/`dropped` archive |
-| `GET` | `/search` | `?q=&tag=&history=&limit=&sort=recent&kind=&status=&service=&priority=&assignee=&parent_task=` → ranked hits with full bodies; an empty `q` lists newest first |
+| `GET` | `/search` | `?q=&tag=&limit=&sort=recent&history=&as_of=&changed_between=&semantic=&weak=&expired=&superseded=&steps=&features=&kind=&status=&service=&priority=&assignee=&parent_task=` → `{count, semantic, verdict, hits, …}`, ranked hits with full bodies; an empty `q` lists newest first. Beside the hits: `unknown` (names of the question that no entry has), `near` and `weak_left_out` (what `weak=false` took off the page), `then` (what the entries said at the time asked about), `chains` (entries the hits lead to), `steps` (with `steps=true`, statements that lead from one to the next), `codes`, `reranked`. The [search guide](skills/kyb/references/search.md) explains each |
 | `GET` | `/export` | `?at=<rev>&after=<key>&limit=` → JSON lines: a `snapshot` line (the commit, `total`, `counts` per kind and state), one `entry` line per key in key order with `state` `active`\|`archived`\|`retracted` (a removed key as it was just before removal), an `end` line with `next_after` and `complete`. Pages that pass the same `at` read one commit, so writes made meanwhile change nothing; earlier versions stay in `/knowledge/{key}/history`. Needs the read role, like `/search` |
 | `GET` | `/tags` | which topics the base covers, most used first |
 | `DELETE` | `/knowledge/{key}` | knowledge: retract (drops from the default search); incident/task: archive (stays searchable) |
 | `POST` | `/reindex` | full index rebuild from git |
-| `GET` | `/healthz` | `{ok, entries, open_incidents, open_tasks, index_docs, vectors_pending, last_commit}` — `vectors_pending` counts the entries still waiting for vectors after a start (null without a model); `open_tasks` counts every live status (`open`, `in_progress`, `blocked`) |
+| `GET` | `/healthz` | `{ok, entries, open_incidents, open_tasks, index_docs, vectors_pending, multilingual_vectors_pending, features, reranker, last_commit, version, capabilities}` — `vectors_pending` counts the entries still waiting for vectors after a start (null without a model), `multilingual_vectors_pending` does so for the second one; `open_tasks` counts every live status (`open`, `in_progress`, `blocked`); `features` lists the parts of the search that are on, `capabilities` what a client may ask for |
 
 `GET /search`, `/knowledge/{key}`, `/tasks` and `/incidents` add a `deadlines` object to a
 successful answer when an open task is late or inside its reminder window
@@ -704,19 +747,18 @@ entry, 16 that name a rare term from it, and 14 that are an entry's key or whole
 script needs the model (`KYB_MODEL`, `./model` by default) and prints top-1 (the right entry
 comes first) and recall@5 (it is among the first five).
 
+0.11.0 puts hits in order by how strong each match is, where 0.10.11 joined two ranked lists by
+place. A request with `features=none` is searched the way 0.10.11 did it, so one server can answer
+your own questions both ways. The tables in this section describe the older order. They were
+measured on the days they name, before 0.11.0.
+
 Measured 2026-12-16 with the pinned bge-base-en-v1.5 int8, each cell top-1 / recall@5:
 
 | search | paraphrase | keyword | exact | all 85 |
 |---|:---:|:---:|:---:|:---:|
 | lexical only (BM25) | 25 / 34 | 11 / 16 | 14 / 14 | 50 / 64 |
 | vector only | 36 / 50 | 11 / 16 | 12 / 14 | 59 / 80 |
-| fused, as shipped | 35 / 51 | 12 / 16 | 14 / 14 | 61 / 81 |
-
-The fusion constants come from the sweep the script prints. With `bge-base-en-v1.5` (an
-English-only model matching KYB's English-only canon), `k=5` and vector weight `0.8` score
-61 / 81 overall — lifting paraphrase recall@5 from 46 / 55 (under the previous
-`multilingual-e5-small` default) to 51 / 55 while keeping agreed-on hits ahead of single-list
-hits.
+| fused, as shipped then | 35 / 51 | 12 / 16 | 14 / 14 | 61 / 81 |
 
 A query equal to an entry's key or whole title puts that entry first. The rule protects against
 a base where another entry repeats the key often enough to outscore it on words, and a test
@@ -751,27 +793,63 @@ A server that finds new or changed text at the start computes the missing vector
 20 to 35 ms per piece on a desktop CPU, and answers meanwhile with those it has. A write replies
 within about half a second; the vectors of a very long entry follow in the background.
 
+### Reranking the first hits
+
+`KYB_RERANKER` names the directory of a cross-encoder. It reads the question together with the
+title and about a hundred words of each of the first 24 hits, and reorders them. The pinned model
+is [multilingual-reranker-small](https://huggingface.co/Horizon-Labs/multilingual-reranker-small)
+(Apache-2.0, 268 MB):
+
+```bash
+scripts/reranker-model.sh "$HOME/kyb-reranker" --fetch   # checked against pinned SHA-256
+KYB_RERANKER="$HOME/kyb-reranker" kyb-server             # beside KYB_MODEL
+```
+
+It runs inside the server, so no text leaves the machine, and the index stays the same. A search
+takes many times as long with it, and the model stays in memory. For that reason it is off unless
+you name a directory. When the model fails, or another search keeps it busy for two seconds, the
+hits stay in the order they had.
+
 ### Questions in other languages
 
 Entries are written in English, and the server refuses text in other scripts. Questions can come
-in other languages if you give the server a multilingual model:
+in other languages if you give the server a multilingual model beside its main one:
 
 ```bash
 scripts/multilingual-model.sh "$HOME/kyb-arctic" --fetch   # 311 MB, checked against pinned SHA-256
-KYB_MODEL="$HOME/kyb-arctic" kyb-server
+KYB_MULTILINGUAL_MODEL="$HOME/kyb-arctic" kyb-server       # beside KYB_MODEL
 ```
+
+With Docker Compose, put the files under `./data/models/arctic` and set
+`KYB_MULTILINGUAL_MODEL=/data/models/arctic` in `.env`.
 
 This is Snowflake's
 [arctic-embed-m-v2.0](https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0) (int8,
-Apache-2.0). Granite R2, the journal's model, works here too: point `KYB_MODEL` at a directory
-filled by `scripts/journal-model.sh`. The server recognises both by the files' content and
-prepares queries the way each model expects. After a switch, in either direction, it computes all
+Apache-2.0). Granite R2, the journal's model, works here too and is three times smaller: point the
+variable at a directory filled by `scripts/journal-model.sh`. The server recognises both by the
+files' content and prepares queries the way each model expects.
+
+Each question goes to one of the two models. The second one reads a question in another script or
+with words of another language, and the main one reads everything else, so the reply to a question
+in English is the same with and without it. A hit for a question in another language is not marked
+`weak` for its distance in meaning: between languages that distance does not tell an answer from the
+nearest entry of a base that has none. A server without such a model finds little for these questions.
+Unless the words of the question lead to an entry, a name or a number for instance, its reply says that
+the question should be asked again in English.
+
+The first start with a second model computes its vectors in the background, and every write computes
+them for the new text. The reply to a write does not wait for them. Both models stay in memory, so
+check what the host has to spare before you add one. `/healthz` counts the entries that still wait
+for the second model in `multilingual_vectors_pending`.
+
+A multilingual model can also be the only one: name it in `KYB_MODEL`. Then it reads the questions in
+English too, where it finds a little less. After a change of the main model the server computes all
 vectors again in the background; the entries themselves do not change.
 
 `eval/search/questions-languages.tsv` asks the same thirty questions in English and thirteen other
 languages (Arabic, Chinese, French, German, Hindi, Italian, Japanese, Korean, Polish, Portuguese,
 Russian, Spanish and Turkish) over 150 English entries. The table shows how often the right entry
-was among the first five, measured 2026-12-21 with the search as shipped:
+was among the first five with each model as the only one, measured 2026-12-21, before 0.11.0:
 
 | model | 85 English questions | 390 in other languages |
 |---|:---:|:---:|
