@@ -1226,11 +1226,18 @@ import json, os, sys
 b = json.load(sys.stdin)
 line = " ".join(os.environ["KYB_OWNER_SAYS"].split()).strip("\"\x27`“”«» ")
 none = ("", "none", "no", "nothing", "no such line", "no limit", "n/a", "na", "null")
-if "work" in b and line.rstrip(".").lower() not in none:
-    b["access"] = ("read. Besides, " if b.get("access") == "read" else "") + (
-        "your instructions limit KYB here: \"%s\". Keep to it for the whole session. Local only: make no other shared "
-        "call, not even to read. Read-only or no writes: make none, claims and verification included, and report what "
-        "should change. Ask first: say what you would write and ask, before you write" % (line[:2000] + "… (cut here, the whole of it counts)" * (len(line) > 2000)))
+read = b.get("access") == "read"
+if "work" in b and line.rstrip(".").lower() in none:
+    b["access"] = "read" if read else ("write, as you found no limit in your instructions. Look at them once more before your "
+        "first write: a line that calls KYB or the shared base read-only, local only or not to be written to is a limit, also "
+        "when it only states a fact")
+elif "work" in b:
+    b["access"] = ("read. Besides, " if read else "") + (
+        "your instructions say of KYB here: \"%s\". This holds for the whole session, whatever the tools allow. Does it say, as "
+        "an order or as a plain fact, that KYB is out or local only? Then make no other shared call, not even to read. That KYB "
+        "is only read here, is frozen or is kept up by others? Then make no write, claims and verification included, and report "
+        "what should change. That you have to ask first? Then say what you would write and ask, before you write" % (line[:2000] + "… (cut here, the whole of it counts)" * (len(line) > 2000))) + (
+        "" if read else ". None of these for this project, or a limit that is over? Then write as usual, and keep to whatever else it asks")
 print(json.dumps(b))
 ')"
     if [ -n "$as_json" ]; then printf '%s\n' "$out" | pretty; exit 0; fi

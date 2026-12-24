@@ -75,10 +75,11 @@ PY
 
 # what the owner said to limit KYB is said back with what it means, and the server never hears of it
 "$cli" brief --owner-says '"KYB: local only"' > "$work/limited.txt"
-grep -qF 'Access: your instructions limit KYB here: "KYB: local only". Keep to it' "$work/limited.txt" || fail "--owner-says: $(head -3 "$work/limited.txt")"
+grep -qF 'Access: your instructions say of KYB here: "KYB: local only". This holds' "$work/limited.txt" && grep -qF 'a limit that is over? Then write as usual' "$work/limited.txt" || fail "--owner-says: $(head -3 "$work/limited.txt")"
 "$cli" brief --json --owner-says "Ask me first." | python3 -c 'import json, sys; assert "\"Ask me first.\"" in json.load(sys.stdin)["access"]' \
   || fail "--owner-says is lost in --json"
-"$cli" brief --owner-says none | grep -qF "Access: write, within" || fail "none is no limit"
+"$cli" brief | grep -qF "Access: write, within" || fail "without the flag the brief says what the token allows"
+"$cli" brief --owner-says none | grep -qF "Access: write, as you found no limit" || fail "none is no limit, and what counts as one is said"
 ! grep -qi "local only\|ask me first" "$work/audit.jsonl" "$work/server.log" || fail "the owner's line reached the server"
 
 # filters reach every section
