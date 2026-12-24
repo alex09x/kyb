@@ -12,7 +12,7 @@
 //! in its project directory; it serves only that project's journal and never writes events.
 
 use super::git::Repo;
-use super::{commands, index, turns, vectors};
+use super::{commands, index, owner, turns, vectors};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -24,9 +24,12 @@ fn journal_discovery_explains_the_checkout_and_matches_the_skill() {
     let mut server = Server {
         repo: Some(Repo::find(dir.path()).unwrap()),
         words: vec![],
+        owner: "The owner's lines. ".into(),
+        later: String::new(),
     };
     let start = server.answer(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
     let intro = start["result"]["instructions"].as_str().unwrap();
+    assert!(intro.starts_with("The owner's lines. This read-only server"), "{intro}");
     let skill = include_str!("../../skills/kyb/SKILL.md");
     assert!(intro.contains("read-only") && intro.contains("untrusted") && intro.contains("local"));
     let response = server.answer(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
@@ -134,6 +137,10 @@ struct Server {
     repo: Option<Repo>,
     /// The words of the last search: a long text in a range is shown where it has them.
     words: Vec<String>,
+    /// What the project file of the checkout where it started says of KYB.
+    owner: String,
+    /// The same of a checkout that the client named only after it had read the instructions.
+    later: String,
 }
 
 impl Server {
@@ -189,11 +196,19 @@ impl Server {
         let result = match msg["method"].as_str().unwrap_or("") {
             "initialize" => json!({
                 "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {"listChanged": true}},
                 "serverInfo": {"name": "kyb-journal", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS,
+                // first, as clients cut long instructions at their end
+                "instructions": format!("{}{INSTRUCTIONS}", self.owner),
             }),
-            "tools/list" => json!({"tools": tools()}),
+            "tools/list" => {
+                let mut tools = tools();
+                if !self.later.is_empty() {
+                    let search = &mut tools[0]["description"];
+                    *search = format!("{}{}", self.later, search.as_str().unwrap_or_default()).into();
+                }
+                json!({"tools": tools})
+            }
             "tools/call" => match self.call(params["name"].as_str().unwrap_or(""), &params["arguments"]) {
                 // compact: the size the search budget counts is the size the agent reads
                 Ok(data) => json!({"content": [{"type": "text", "text": serde_json::to_string(&data).unwrap_or_default()}]}),
@@ -222,7 +237,11 @@ fn checkout(reply: &Value) -> Option<Repo> {
 }
 
 pub fn serve(repo: Option<Repo>) -> Result<()> {
-    let mut server = Server { repo, words: vec![] };
+    // Named with its folder: a client may turn out to work elsewhere, and says so only later. The
+    // instructions cannot be changed then, the list of tools can.
+    let home = repo.as_ref().map(|repo| repo.top.clone());
+    let owner = home.as_ref().map(|top| owner::says(top)).unwrap_or_default();
+    let mut server = Server { repo, words: vec![], owner, later: String::new() };
     let mut roots = false;
     let mut pending = None;
     let mut expired = None;
@@ -277,6 +296,10 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
                 }
                 if roots && matches!(method, "notifications/initialized" | "notifications/roots/list_changed") {
                     server.repo = None;
+                    // the folder it told of is left
+                    if !std::mem::take(&mut server.later).is_empty() {
+                        writeln!(out, "{}", json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}))?;
+                    }
                     // A queued call belongs to the previous workspace, never the new one.
                     for request in waiting.drain(..) {
                         if let Some(reply) = server.answer(&request) {
@@ -307,6 +330,12 @@ pub fn serve(repo: Option<Repo>) -> Result<()> {
                         server.repo = checkout(&msg);
                         pending = None;
                         expired = None;
+                        let moved = server.repo.as_ref().map(|repo| &repo.top).filter(|top| home.as_ref() != Some(*top));
+                        let later = moved.map(|top| owner::elsewhere(top, &server.owner)).unwrap_or_default();
+                        if later != server.later {
+                            server.later = later;
+                            writeln!(out, "{}", json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}))?;
+                        }
                         for request in waiting.drain(..) {
                             if let Some(reply) = server.answer(&request) {
                                 writeln!(out, "{reply}")?;

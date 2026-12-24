@@ -35,6 +35,7 @@ pub mod link;
 pub mod maintain;
 pub mod mcp;
 mod notes;
+mod owner;
 mod recovery;
 pub mod redact;
 mod revisions;

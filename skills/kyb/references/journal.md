@@ -10,6 +10,15 @@ share a local embedding process over a Unix socket. The hook saves the returned
 vectors in SQLite. If embedding times out, the Git event survives and a background
 worker retries. A successful hook alone does not prove index readiness.
 
+The instructions of `kyb journal mcp` begin with what the project file says of KYB: the paragraphs
+and list items that name it, or stand under a heading or an item that does, in `AGENTS.md`,
+`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md` and `QWEN.md` of the checkout, up
+to 1,000 characters. Code, comments, the installer's section and known forms of secrets are left
+out. The lines are quoted and not judged. They are read when the client starts the server, from
+the folder it starts it in. A client that names its folder only later finds them in the
+description of `journal_search`. When that is another folder than the one the server was started
+in, the description also says that the lines quoted in the instructions do not hold there.
+
 ## Replay a recorded event
 
 Only on explicit request, run `kyb journal hook codex UserPromptSubmit --at 1735689600 < event.json`

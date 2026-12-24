@@ -51,7 +51,7 @@ struct Line<'a> {
 }
 
 /// The run of backticks or tildes a line of code begins or ends with, and what follows it.
-fn fence(text: &str) -> Option<(char, usize, &str)> {
+pub fn fence(text: &str) -> Option<(char, usize, &str)> {
     let text = text.trim_start();
     let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let count = text.chars().take_while(|c| *c == mark).count();
