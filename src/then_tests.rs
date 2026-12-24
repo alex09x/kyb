@@ -51,8 +51,19 @@ fn an_entry_says_nothing_between_its_term_and_the_next_version() {
         lives(&versions).iter().map(|l| (l.from, l.until)).collect::<Vec<_>>()
     };
     assert_eq!(stood(100), [(10, Some(20)), (30, Some(45)), (70, Some(70)), (80, Some(90))]);
-    // the last term is not over yet
-    assert_eq!(stood(90)[3], (80, None));
+    // in the second in which a term ends it is over, and until then it holds
+    assert_eq!((stood(91)[3], stood(90)[3]), ((80, Some(90)), (80, None)));
+
+    // written again, taken out or changed in that very second: the next version tells
+    let next = |said: &[&str]| {
+        let mut versions = vec![Version { term: Some(20), ..version(10, &port) }, version(20, said)];
+        gaps(&mut versions, 100);
+        let life = lives(&versions).remove(0);
+        (life.until, life.taken_out, life.became)
+    };
+    assert_eq!(next(&port), (None, false, None));
+    assert_eq!(next(&[]), (Some(20), true, None));
+    assert_eq!(next(&["Port 7420"]), (Some(20), false, Some("Port 7420".into())));
 }
 
 /// What came in the time asked and is gone since belongs to it. One that took the place of
@@ -225,45 +236,77 @@ async fn the_past_goes_on_in_the_entry_that_was_replaced() {
     assert_eq!((&again["statements"][0]["key"], &again["statements"][0]["said"]), (&row["key"], &row["said"]), "{again}");
 }
 
+/// A time in a reply, as the second it names.
+fn second(time: &Value) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(time.as_str().unwrap_or_default()).unwrap_or_else(|e| panic!("{time}: {e}")).timestamp()
+}
+
+/// The second in which an entry was written last, or taken out.
+async fn written(app: &Router, key: &str) -> i64 {
+    second(&call(app, "GET", &format!("/knowledge/{key}/history"), None).await.1["versions"][0]["committed_at"])
+}
+
+/// Waits until this second is over. Times are whole seconds, so what comes next is later by the
+/// clock of the server too, however long a write takes.
+async fn over(at: i64) {
+    while chrono::Utc::now().timestamp() <= at {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// The entry of a day may be found by itself, and then it ends where it was replaced.
 #[tokio::test]
 async fn an_entry_ends_where_it_was_replaced_or_its_term_ran_out() {
     let (app, _data, _idx) = app_with_tmp();
-    let old = put(&app, "relay-port", "Port of the relay", "The relay listens on port 7410.", json!({})).await;
-    put(&app, "ledger-port", "Port of the ledger", "The ledger listens on port 7500.", json!({"expires": "1s"})).await;
-    let gauge = put(&app, "gauge-port", "Port of the gauge", "The gauge listens on port 7600.", json!({"expires": "1s"})).await;
-    put(&app, "valve-port", "Port of the valve", "The valve listens on port 7700.", json!({"expires": "1s"})).await;
     let beacon = put(&app, "beacon", "The beacon", "It blinks.", json!({})).await;
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
-    let between = chrono::Utc::now().timestamp() - 1;
+    let old = put(&app, "relay-port", "Port of the relay", "The relay listens on port 7410.", json!({})).await;
+    let mut entries = vec![];
+    for (name, port) in [("ledger", 7500), ("gauge", 7600), ("valve", 7700)] {
+        let (key, asked) = (format!("{name}-port"), chrono::Utc::now().timestamp());
+        let sha = put(&app, &key, &format!("Port of the {name}"), &format!("The {name} listens on port {port}."), json!({"expires": "1s"})).await;
+        // a second from the request, rounded up to a whole one
+        let term = second(&call(&app, "GET", &format!("/knowledge/{key}"), None).await.1["expires"]);
+        assert!((asked + 1..=chrono::Utc::now().timestamp() + 2).contains(&term), "{key}: asked {asked}, ends {term}");
+        // a slow write may be done after that
+        let from = written(&app, &key).await;
+        entries.push((name, port, sha, from, term.max(from)));
+    }
+    let ended = entries.iter().map(|(.., until)| *until).max().unwrap();
+    over(ended).await;
+
     put(&app, "beacon", "The beacon", "It blinks. Backups go to oak1.", json!({})).await;
+    let from = written(&app, "relay-port").await;
     let new = json!({"supersedes": [format!("relay-port@{old}")]});
     put(&app, "relay-listens", "Port of the relay", "The relay listens on port 7420.", new).await;
+    let replaced = written(&app, "relay-listens").await;
     // the term of this one had run out before it was replaced
-    let new = json!({"supersedes": [format!("gauge-port@{gauge}")]});
+    let new = json!({"supersedes": [format!("gauge-port@{}", entries[1].2)]});
     put(&app, "gauge-listens", "Port of the gauge", "The gauge listens on port 7610.", new).await;
     // and of this one before it was deleted
-    let deleted = crate::iso_secs(chrono::Utc::now().timestamp());
     assert!(call(&app, "DELETE", "/knowledge/valve-port", None).await.0.is_success());
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    for (q, said, became) in [("relay", "7410", true), ("ledger", "7500", false), ("gauge", "7600", false), ("valve", "7700", false)] {
+    let deleted = written(&app, "valve-port").await;
+    assert!(ended < replaced && replaced <= deleted, "{ended} {replaced} {deleted}");
+    over(deleted).await;
+
+    let ends = entries.iter().map(|(name, port, _, from, until)| (*name, *port, *from, *until, false));
+    for (q, port, from, until, became) in std::iter::once(("relay", 7410, from, replaced, true)).chain(ends) {
         // nothing was written a minute ago: what came first is told, with its own time
         let v = then(&app, &format!("q=which+port+did+the+{q}+listen+on+a+minute+ago")).await;
         assert!(v["statements"][0]["from"].as_str() > v["to"].as_str(), "{v}");
         let v = then(&app, &format!("q=which+port+did+the+{q}+listen+on+today+or+in+{}", chrono::Utc::now().format("%Y"))).await;
         let row = &v["statements"][0];
-        assert!(row["said"].as_str().unwrap_or_default().contains(said) && row["until"].is_string(), "{q}: {v}");
+        assert!(row["said"].as_str().unwrap_or_default().contains(&port.to_string()), "{q}: {v}");
+        assert_eq!((second(&row["from"]), second(&row["until"])), (from, until), "{q}: {v}");
         assert_eq!((row["became"].is_string(), row["taken_out"] == true), (became, !became), "{q}: {v}");
-        assert!(became || row["until"].as_str() < Some(&deleted), "{q}: {v}");
         // by now it is no version to read
         let whole = v["whole"].as_array().cloned().unwrap_or_default();
         assert!(whole.iter().all(|w| w["key"] != row["key"]), "{q}: {v}");
     }
     // written once, but its term has ended since
     let v = then(&app, "q=when+did+the+ledger+have+port+7500&expired=true").await;
-    assert_eq!((&v["statements"][0]["key"], v["statements"][0]["until"].is_string()), (&json!("ledger-port"), true), "{v}");
+    assert_eq!((&v["statements"][0]["key"], second(&v["statements"][0]["until"])), (&json!("ledger-port"), entries[0].4), "{v}");
     // a question that names nothing but the entry is answered with its version
-    let v = then(&app, &format!("q=how+was+the+beacon+at+{}", crate::iso_secs(between).replace("+00:00", "Z"))).await;
+    let v = then(&app, &format!("q=how+was+the+beacon+at+{}", crate::iso_secs(ended).replace("+00:00", "Z"))).await;
     assert_eq!((&v["whole"], &v["statements"]), (&json!([{"key": "beacon", "at": beacon}]), &Value::Null), "{v}");
     assert!(v["note"].as_str().unwrap().contains("whole"), "{v}");
 }
