@@ -28,6 +28,10 @@ mod batches;
 const BATCH: usize = 4;
 const HOOK_BUDGET: Duration = Duration::from_secs(3);
 const SEARCH_BUDGET: Duration = Duration::from_secs(5);
+/// So long a vector waits for another writer of the index where it can be left for later: the
+/// event is stored already, and a worker or the next search brings the vector in. Only
+/// `journal wait` is asked for the vectors themselves and has until its deadline.
+pub(super) const BRIEFLY: Duration = Duration::from_millis(100);
 
 pub(super) fn model_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/kyb/model"));
@@ -160,12 +164,12 @@ fn english_passages(emb: &mut Embedder, texts: &[String]) -> Result<Answer> {
 
 // Preserve the index connection's regular busy timeout. Optional vector writes
 // must not sit behind a rebuild for the full ten seconds allowed to a hook.
-fn bounded<T>(db: &Connection, until: Instant, action: impl FnOnce() -> Result<T>) -> Result<T> {
+fn bounded<T>(db: &Connection, until: Instant, patience: Duration, action: impl FnOnce() -> Result<T>) -> Result<T> {
     let left = until
         .checked_duration_since(Instant::now())
         .ok_or_else(|| anyhow::anyhow!("embedding deadline"))?;
     let old: u64 = db.pragma_query_value(None, "busy_timeout", |r| r.get(0))?;
-    db.busy_timeout(left.min(Duration::from_millis(100)))?;
+    db.busy_timeout(left.min(patience))?;
     let result = action();
     db.busy_timeout(Duration::from_millis(old))?;
     result
@@ -187,7 +191,7 @@ pub(super) fn on_insert(db: &Connection, commit: &str, text: &str) {
         for part in chunks(text).chunks(BATCH) {
             let texts: Vec<String> = part.iter().map(|&(a, b)| text[a..b].to_owned()).collect();
             let (stamp, vectors) = passages(&dir, texts, until)?;
-            bounded(db, until, || {
+            bounded(db, until, BRIEFLY, || {
                 let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
                 activate(&tx, before.as_deref(), &stamp)?;
                 for (&(start, _), v) in part.iter().zip(vectors) {
@@ -243,7 +247,7 @@ pub(super) fn prepare(q: &str) -> Option<QueryVector> {
 pub(super) fn query(db: &Connection, q: QueryVector, filter: &Query) -> Result<(String, Vec<f32>)> {
     let before = current(db)?;
     if before.as_deref() != Some(q.stamp.as_str()) {
-        bounded(db, q.until, || {
+        bounded(db, q.until, BRIEFLY, || {
             let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
             activate(&tx, before.as_deref(), &q.stamp)?;
             tx.commit()?;
@@ -251,7 +255,7 @@ pub(super) fn query(db: &Connection, q: QueryVector, filter: &Query) -> Result<(
         })?;
     }
     let switched = before.as_ref().is_some_and(|previous| previous != &q.stamp);
-    let more = repair(db, &q.dir, Repair::Pinned(Some(&q.stamp)), filter, q.until);
+    let more = repair(db, &q.dir, Repair::Pinned(Some(&q.stamp)), filter, q.until, BRIEFLY);
     if switched || !matches!(more, Ok(false)) {
         super::backfill::schedule(db, &q.dir, &q.stamp);
     }
@@ -265,7 +269,9 @@ pub(super) enum Repair<'a> {
     Pinned(Option<&'a str>),
 }
 
-pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Query, until: Instant) -> Result<bool> {
+/// Stores what vectors are missing, one bounded batch. `patience` is how long each write may wait
+/// for another writer of the index.
+pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Query, until: Instant, patience: Duration) -> Result<bool> {
     // Bulk imports and detached workers may be the first reader after upgrade.
     super::derived::ensure(db)?;
     let before = current(db)?;
@@ -282,7 +288,7 @@ pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Q
                 return Ok(false);
             }
         }
-        bounded(db, until, || {
+        bounded(db, until, patience, || {
             let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
             activate(&tx, active.as_deref(), &got)?;
             for (id, v) in group.ids.into_iter().zip(vectors) {
@@ -300,4 +306,37 @@ pub(super) fn repair(db: &Connection, dir: &Path, policy: Repair<'_>, filter: &Q
         active = Some(got);
     }
     Ok(more || switched)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::journal::{index, tests::setup};
+
+    /// A worker may be storing the same vector, and on a slow disk its lock lasts.
+    #[test]
+    fn a_vector_waits_for_another_writer_as_long_as_its_caller_may() {
+        let t = setup();
+        let (db, other) = (index::connect(&t.repo).unwrap(), index::connect(&t.repo).unwrap());
+        let allowed = || db.pragma_query_value(None, "busy_timeout", |r| r.get::<_, u64>(0)).unwrap();
+        let before = allowed();
+        let store = |patience| {
+            bounded(&db, Instant::now() + Duration::from_secs(30), patience, || {
+                let tx = rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)?;
+                activate(&tx, None, "a-model")?;
+                tx.commit()?;
+                Ok(())
+            })
+        };
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(store(BRIEFLY).unwrap_err().to_string().contains("locked"));
+        assert_eq!((current(&db).unwrap(), allowed()), (None, before));
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(BRIEFLY * 5);
+            other.execute_batch("COMMIT").unwrap();
+        });
+        store(Duration::from_secs(20)).unwrap();
+        assert_eq!((current(&db).unwrap().as_deref(), allowed()), (Some("a-model"), before));
+        writer.join().unwrap();
+    }
 }

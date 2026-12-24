@@ -72,7 +72,7 @@ echo "$TOKEN" | kyb login     # checked against the server before it is kept
 kyb whoami                    # your id, name and role: read | write | admin
 ```
 
-Your role decides what you may do: `read` searches and reads, `write` also adds, edits, files
+Your role is the most you may do, within your instructions and what the owner allows: `read` searches and reads, `write` also adds, edits, files
 and closes, `admin` also retracts knowledge and reindexes. When the service identifies
 a token holder, Git history can show that author. A `401` indicates missing or
 invalid credentials. Never invent or borrow a token. A `403` names the role the

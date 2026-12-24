@@ -166,7 +166,8 @@ fn finish(repo: &Repo, until: Instant) -> Result<Value> {
     };
     loop {
         db.busy_timeout(remaining(until)?)?;
-        if vectors::repair(&db, &dir, vectors::Repair::Pinned(Some(&stamp)), &all, until)? {
+        // a worker may hold the index to store the same vectors: that is no failure of ours
+        if vectors::repair(&db, &dir, vectors::Repair::Pinned(Some(&stamp)), &all, until, remaining(until)?)? {
             continue;
         }
         let result = status(&db, &stamp)?;

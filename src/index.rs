@@ -11,7 +11,9 @@
 use crate::deadline::Deadline;
 use crate::expiry;
 use crate::model::{Entry, Window, KIND_KNOWLEDGE};
+use crate::query_text;
 use crate::store::Store;
+use crate::trust;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -23,13 +25,33 @@ use tantivy::schema::{
 };
 use tantivy::tokenizer::{Language, LowerCaser, SimpleTokenizer, Stemmer, TextAnalyzer};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tantivy::{Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocument, Term};
 
+#[path = "index_asked.rs"]
+mod asked;
+#[path = "index_columns.rs"]
+mod columns;
+#[path = "index_leads.rs"]
+mod leads;
+#[path = "index_names.rs"]
+mod names;
 #[path = "index_rank.rs"]
 mod rank;
+#[path = "index_steps.rs"]
+mod steps;
+#[path = "index_supersede.rs"]
+mod supersede;
 #[path = "index_words.rs"]
 mod words;
+
+pub use asked::{Asked, Words};
+pub use leads::{By, VIA_KEY};
+pub use names::{Code, Named};
+pub use rank::{Held, Place};
+pub use steps::{Reading, Statement, ASKED};
+pub use words::tells;
+pub use supersede::Replaced;
 
 /// English stemmer: entries are written in English (the write path refuses any
 /// other script), so "certificates" finds "certificate". Identifiers
@@ -96,6 +118,13 @@ pub struct Fields {
     /// Unix seconds; `expiry::NEVER` without a term, so one range clause serves every search.
     expires_at: Field,
     origin: Field,
+    /// `key@sha` of every version this one took the place of, and 1 when there is any.
+    supersedes: Field,
+    replaces: Field,
+    /// What other entries can call this one, a row of words each, and the keys this one names
+    /// (leads.rs). Only of head documents the base vouches for.
+    names: Field,
+    points: Field,
 }
 
 /// Retracted knowledge: key -> (committed_at, seq) of every deletion. Not a
@@ -111,6 +140,10 @@ type Tombstones = HashMap<String, Vec<(i64, u64)>>;
 struct Generation {
     searcher: tantivy::Searcher,
     tombstones: Tombstones,
+    /// The live entries whose current version another live one took the place of.
+    superseded: HashMap<String, Replaced>,
+    /// Read when a search first needs them.
+    names: OnceLock<leads::Names>,
 }
 
 pub struct SearchIndex {
@@ -127,9 +160,11 @@ pub struct SearchIndex {
     /// whoever holds the IndexWriter: rebuilt by reindex(), extended by retract().
     pending_tombstones: Mutex<Tombstones>,
     generation: RwLock<Arc<Generation>>,
+    /// Whether replaced entries leave the answers about the present, see features.rs.
+    pub follow_supersedes: bool,
 }
 
-#[derive(serde::Serialize, Default)]
+#[derive(serde::Serialize, Default, Clone)]
 pub struct Hit {
     pub key: String,
     pub title: String,
@@ -185,6 +220,9 @@ pub struct Hit {
     /// `untrusted`: the words are a stranger's.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub origin: String,
+    /// The versions of other entries it took the place of, as `key@sha`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
     pub updated_at: String,
     pub score: f32,
     /// How close the entry is by meaning; None when only words found it.
@@ -210,6 +248,8 @@ pub struct SearchOpts {
     pub limit: usize,
     /// Also return the live entries whose term is past, marked.
     pub expired: bool,
+    /// Also return the entries another one took the place of.
+    pub superseded: bool,
     /// Order by commit time instead of relevance ("what changed lately").
     pub recent: bool,
     /// Exact filters; None = no filter.
@@ -219,6 +259,8 @@ pub struct SearchOpts {
     pub priority: Option<String>,
     pub assignee: Option<String>,
     pub parent_task: Option<String>,
+    /// Read the marks of ordinary text in the question as such, not as query syntax.
+    pub plain: bool,
 }
 
 fn text_opts() -> TextOptions {
@@ -267,6 +309,10 @@ fn build_schema() -> Schema {
     sb.add_text_field("event_date", TextOptions::default().set_stored());
     sb.add_i64_field("expires_at", INDEXED | STORED | FAST);
     sb.add_text_field("origin", STRING | STORED);
+    sb.add_text_field("supersedes", STRING | STORED);
+    sb.add_u64_field("replaces", INDEXED);
+    sb.add_text_field("names", STRING);
+    sb.add_text_field("points", STRING);
     sb.build()
 }
 
@@ -293,6 +339,8 @@ fn iso(secs: i64) -> String {
 /// The file of embedding vectors kept next to the Tantivy files in the index
 /// directory, keyed by text hash and model fingerprint.
 pub const VECTOR_CACHE: &str = "vectors.cache";
+/// The same of the model beside the main one (meaning.rs).
+pub const MULTILINGUAL_CACHE: &str = "vectors-multilingual.cache";
 
 /// The extensions of a Tantivy segment's component files, deletes aside.
 const SEGMENT_EXTENSIONS: [&str; 6] = ["idx", "pos", "term", "store", "fast", "fieldnorm"];
@@ -408,9 +456,14 @@ impl SearchIndex {
             event_date: f("event_date"),
             expires_at: f("expires_at"),
             origin: f("origin"),
+            supersedes: f("supersedes"),
+            replaces: f("replaces"),
+            names: f("names"),
+            points: f("points"),
         };
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        let generation = Generation { searcher: reader.searcher(), tombstones: HashMap::new() };
+        let generation =
+            Generation { searcher: reader.searcher(), tombstones: HashMap::new(), superseded: HashMap::new(), names: OnceLock::new() };
         Ok(SearchIndex {
             index,
             reader,
@@ -418,6 +471,7 @@ impl SearchIndex {
             next_seq: AtomicU64::new(1),
             pending_tombstones: Mutex::new(HashMap::new()),
             generation: RwLock::new(Arc::new(generation)),
+            follow_supersedes: true,
         })
     }
 
@@ -516,6 +570,19 @@ impl SearchIndex {
         d.add_text(self.fields.event_date, &e.event_date);
         d.add_i64(self.fields.expires_at, expiry::end(&e.expires));
         d.add_text(self.fields.origin, &e.origin);
+        for replaced in &e.supersedes {
+            d.add_text(self.fields.supersedes, replaced);
+        }
+        d.add_u64(self.fields.replaces, !e.supersedes.is_empty() as u64);
+        // what a stranger calls their entry names it for nobody, and it leads nowhere
+        if is_head && e.origin != trust::UNTRUSTED {
+            if let Some(name) = self.name_of(&e.title) {
+                d.add_text(self.fields.names, name.join(" "));
+            }
+            for (key, _) in leads::pointed(&e.key, &e.parent_task, &e.knowledge, [&e.title, &e.body, &e.resolution, &e.detection]) {
+                d.add_text(self.fields.points, key);
+            }
+        }
         d
     }
 
@@ -562,10 +629,10 @@ impl SearchIndex {
     pub fn commit_and_reload(&self, w: &mut IndexWriter) -> Result<()> {
         w.commit()?;
         self.reader.reload()?;
-        let generation = Generation {
-            searcher: self.reader.searcher(),
-            tombstones: self.pending_tombstones.lock().unwrap().clone(),
-        };
+        let searcher = self.reader.searcher();
+        let superseded = if self.follow_supersedes { self.superseded_now(&searcher)? } else { HashMap::new() };
+        let tombstones = self.pending_tombstones.lock().unwrap().clone();
+        let generation = Generation { searcher, tombstones, superseded, names: OnceLock::new() };
         *self.generation.write().unwrap() = Arc::new(generation);
         Ok(())
     }
@@ -623,26 +690,56 @@ impl SearchIndex {
         Ok((live, hist.len()))
     }
 
-    /// The live doc of one key (tree version, or the archived latest). One past its term
-    /// only when `expired` asks for it.
-    pub fn get_live(&self, key: &str, expired: bool) -> Result<Option<Hit>> {
-        let searcher = self.reader.searcher();
-        let q = TermQuery::new(
-            Term::from_field_text(self.fields.doc_id, &head_doc_id(key)),
-            IndexRecordOption::Basic,
-        );
-        let top = searcher.search(&q, &TopDocs::with_limit(1))?;
-        match top.first() {
-            None => Ok(None),
-            Some((score, addr)) => Ok(Some(self.to_hit(&searcher, *addr, *score)?).filter(|h| expired || !h.expired)),
+    /// The live doc of one key (tree version, or the archived latest). One past its term,
+    /// or replaced by another, only when `opts` asks for such.
+    pub fn get_live(&self, key: &str, opts: &SearchOpts) -> Result<Option<Hit>> {
+        if !opts.superseded && self.replaced(key).is_some() {
+            return Ok(None);
         }
+        Ok(self.hit_of(&head_doc_id(key))?.filter(|h| opts.expired || !h.expired))
+    }
+
+    /// The version `sha` of `key`, whatever became of the entry since.
+    pub fn get_version(&self, key: &str, sha: &str) -> Result<Option<Hit>> {
+        self.hit_of(&hist_doc_id(sha, key))
+    }
+
+    fn hit_of(&self, id: &str) -> Result<Option<Hit>> {
+        let searcher = self.reader.searcher();
+        let q = TermQuery::new(Term::from_field_text(self.fields.doc_id, id), IndexRecordOption::Basic);
+        let top = searcher.search(&q, &TopDocs::with_limit(1))?;
+        top.first().map(|(score, addr)| self.to_hit(&searcher, *addr, *score)).transpose()
     }
 
     pub fn search(&self, q: &str, opts: &SearchOpts) -> Result<Vec<Hit>> {
-        self.search_in(&self.generation(), q, opts)
+        self.search_named(q, &Named::default(), false, opts)
     }
 
-    fn search_in(&self, generation: &Generation, q: &str, opts: &SearchOpts) -> Result<Vec<Hit>> {
+    /// The search for a question whose codes are known, each in the spellings of the base; `alone`
+    /// when nothing but words puts the hits in order. If not, the entries that have a code of the
+    /// question follow those the cut has left: "what does the compiler mean by E0005" is about one
+    /// entry, and dozens of others have "compiler" and "mean" in their headlines.
+    pub fn search_named(&self, q: &str, named: &Named, alone: bool, opts: &SearchOpts) -> Result<Vec<Hit>> {
+        let text = if opts.plain { query_text::plain(q) } else { q.to_string() };
+        let (generation, text) = (self.generation(), named.spelled(&text, alone));
+        let mut hits = self.search_in(&generation, &text, None, opts)?;
+        if alone || hits.len() < opts.limit {
+            return Ok(hits);
+        }
+        // where versions are asked for, each is a hit of its own; elsewhere one stands for its entry
+        let versions = opts.history && opts.as_of.is_none() && opts.changed_between.is_none();
+        for code in named.rarest() {
+            for hit in self.search_in(&generation, &text, Some(code), opts)? {
+                if !hits.iter().any(|h| h.key == hit.key && (!versions || h.sha == hit.sha)) {
+                    hits.push(hit);
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    /// `code` is one that every hit has to have.
+    fn search_in(&self, generation: &Generation, q: &str, code: Option<&Code>, opts: &SearchOpts) -> Result<Vec<Hit>> {
         let searcher = generation.searcher.clone();
         let base: Box<dyn Query> = if q.trim().is_empty() {
             Box::new(AllQuery)
@@ -665,10 +762,13 @@ impl SearchIndex {
             parser.set_field_boost(self.fields.key_text, 1.5);
             parser.set_field_boost(self.fields.meta_text, 1.5);
             // lenient: broken query syntax from an agent must not fail the request
-            let (query, _errs) = parser.parse_query_lenient(q);
+            let (query, _errs) = parser.parse_query_lenient(&query_text::safe(q));
             query
         };
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, base)];
+        if let Some(code) = code {
+            clauses.push((Occur::Must, Box::new(self.having_any(&code.rows))));
+        }
         // History docs cover ALL versions (current included); head docs are the
         // HEAD slice. Filter strictly by one of the two worlds, otherwise a
         // history search duplicates the current version (head + history doc
@@ -713,6 +813,9 @@ impl SearchIndex {
             None if !versioned && !opts.expired => clauses.push(holds_at(chrono::Utc::now().timestamp())),
             None => {}
         }
+        if !versioned && !opts.superseded {
+            clauses.extend(self.not_replaced(generation));
+        }
         let query = BooleanQuery::new(clauses);
         let limit = opts.limit.max(1);
         // An as_of or changed_between answer is one document per key, and which
@@ -745,7 +848,13 @@ impl SearchIndex {
         // a superseded version answer for a key whose current version at T no
         // longer says the word, or no longer carries the status.
         let snapshot = match as_of {
-            Some(at) => Some(self.current_version_per_key(generation, at, window)?),
+            Some(at) => {
+                let mut current = self.current_version_per_key(generation, at, window)?;
+                if self.follow_supersedes && !opts.superseded {
+                    self.drop_superseded_at(&searcher, at, &mut current)?;
+                }
+                Some(current)
+            }
             None => None,
         };
         let top = if collapse {
@@ -768,38 +877,28 @@ impl SearchIndex {
     pub fn live_keys_matching(&self, opts: &SearchOpts) -> Result<HashSet<String>> {
         let generation = self.generation();
         let searcher = &generation.searcher;
-        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
-            Occur::Must,
-            Box::new(TermQuery::new(
-                Term::from_field_u64(self.fields.is_head, 1),
-                IndexRecordOption::Basic,
-            )),
-        )];
+        let addrs = searcher.search(&BooleanQuery::new(self.admitted(&generation, opts)), &DocSetCollector)?;
+        let addrs: Vec<_> = addrs.into_iter().collect();
+        Ok(columns::keys(searcher, &addrs)?.into_iter().collect())
+    }
+
+    /// What a live document has to be for a search about the present to show it.
+    fn admitted(&self, generation: &Generation, opts: &SearchOpts) -> Vec<(Occur, Box<dyn Query>)> {
+        let mut clauses = vec![self.live()];
         clauses.extend(self.filter_clauses(opts));
         if !opts.expired {
             clauses.push(holds_at(chrono::Utc::now().timestamp()));
         }
-        let addrs = searcher.search(&BooleanQuery::new(clauses), &DocSetCollector)?;
-        let mut columns = HashMap::new();
-        let mut keys = HashSet::with_capacity(addrs.len());
-        let mut key = String::new();
-        for addr in addrs {
-            let column = match columns.entry(addr.segment_ord) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let reader = searcher.segment_reader(addr.segment_ord);
-                    e.insert(reader.fast_fields().str("key")?)
-                }
-            };
-            let Some(column) = column.as_ref() else { continue };
-            for ord in column.term_ords(addr.doc_id) {
-                key.clear();
-                if column.ord_to_str(ord, &mut key)? {
-                    keys.insert(key.clone());
-                }
-            }
+        if !opts.superseded {
+            clauses.extend(self.not_replaced(generation));
         }
-        Ok(keys)
+        clauses
+    }
+
+    /// The live documents, one per key.
+    fn live(&self) -> (Occur, Box<dyn Query>) {
+        let head = Term::from_field_u64(self.fields.is_head, 1);
+        (Occur::Must, Box::new(TermQuery::new(head, IndexRecordOption::Basic)))
     }
 
     /// The exact filters of a search (tags, kind, status, service, priority,
@@ -877,17 +976,11 @@ impl SearchIndex {
             ));
         }
         let addrs = searcher.search(&BooleanQuery::new(clauses), &DocSetCollector)?;
+        let addrs: Vec<_> = addrs.into_iter().collect();
         let mut current: HashMap<String, u64> = HashMap::new();
-        for addr in addrs {
-            let doc: TantivyDocument = searcher.doc(addr)?;
-            let key = doc.get_first(self.fields.key).and_then(|v| v.as_str()).unwrap_or_default();
-            let seq = doc.get_first(self.fields.seq).and_then(|v| v.as_u64()).unwrap_or(0);
-            match current.get_mut(key) {
-                Some(best) => *best = (*best).max(seq),
-                None => {
-                    current.insert(key.to_string(), seq);
-                }
-            }
+        for (key, seq) in columns::keys(searcher, &addrs)?.into_iter().zip(columns::seqs(searcher, &addrs)?) {
+            let best = current.entry(key).or_insert(seq);
+            *best = (*best).max(seq);
         }
         // a knowledge entry deleted by T, and not written again since, had no
         // current version at T - judged by the tombstones of this very generation
@@ -919,45 +1012,22 @@ impl SearchIndex {
         limit: usize,
         snapshot: Option<&HashMap<String, u64>>,
     ) -> Result<Vec<(f32, tantivy::DocAddress)>> {
-        let mut best: HashMap<String, (u64, usize)> = HashMap::new();
-        let mut rows: Vec<(f32, tantivy::DocAddress)> = Vec::with_capacity(top.len());
-        for (score, addr) in top {
-            let doc: TantivyDocument = searcher.doc(addr)?;
-            let key = doc
-                .get_first(self.fields.key)
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let seq = doc.get_first(self.fields.seq).and_then(|v| v.as_u64()).unwrap_or(0);
-            if let Some(current) = snapshot {
-                if current.get(&key) == Some(&seq) {
-                    rows.push((score, addr));
-                    if rows.len() == limit {
-                        break;
-                    }
+        let addrs: Vec<tantivy::DocAddress> = top.iter().map(|(_, addr)| *addr).collect();
+        let seqs = columns::seqs(searcher, &addrs)?;
+        // a number belongs to one version of one entry
+        let keep: HashSet<u64> = match snapshot {
+            Some(current) => current.values().copied().collect(),
+            None => {
+                let mut newest: HashMap<String, u64> = HashMap::new();
+                for (key, seq) in columns::keys(searcher, &addrs)?.into_iter().zip(&seqs) {
+                    let best = newest.entry(key).or_insert(*seq);
+                    *best = (*best).max(*seq);
                 }
-                continue;
+                newest.into_values().collect()
             }
-            let idx = rows.len();
-            rows.push((score, addr));
-            match best.get(&key) {
-                Some((prev_seq, _)) if *prev_seq >= seq => {}
-                _ => {
-                    best.insert(key, (seq, idx));
-                }
-            }
-        }
-        if snapshot.is_some() {
-            return Ok(rows);
-        }
-        let keep: HashSet<usize> = best.values().map(|(_, idx)| *idx).collect();
-        Ok(rows
-            .into_iter()
-            .enumerate()
-            .filter(|(idx, _)| keep.contains(idx))
-            .map(|(_, row)| row)
-            .take(limit)
-            .collect())
+        };
+        let rows = top.into_iter().zip(seqs).filter(|(_, seq)| keep.contains(seq));
+        Ok(rows.map(|(row, _)| row).take(limit).collect())
     }
 
     fn to_hit(
@@ -1006,6 +1076,7 @@ impl SearchIndex {
             expires: if ends == expiry::NEVER { String::new() } else { iso(ends).replace("+00:00", "Z") },
             expired: ends <= chrono::Utc::now().timestamp(),
             origin: text(self.fields.origin),
+            supersedes: multi(self.fields.supersedes),
             score,
             cosine: None,
         })
@@ -1088,8 +1159,62 @@ mod tests {
     #[case("~~~")]
     fn garbage_queries_dont_crash(#[case] q: &str) {
         let (index, _d, _i) = mini(&[("k", "title", "an ordinary body")]);
-        assert!(index.search(q, &o(false)).is_ok(), "failed on q={q:?}");
-        assert!(index.search(q, &o(true)).is_ok(), "failed on history q={q:?}");
+        let (done, answered) = std::sync::mpsc::channel();
+        let asked = q.to_string();
+        std::thread::spawn(move || {
+            for plain in [false, true] {
+                let of = |history| SearchOpts { plain, ..o(history) };
+                done.send(index.search(&asked, &of(false)).is_ok() && index.search(&asked, &of(true)).is_ok()).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            let answer = answered.recv_timeout(std::time::Duration::from_secs(20));
+            assert_eq!(answer, Ok(true), "on q={:?}", q.chars().take(60).collect::<String>());
+        }
+    }
+
+    /// Every two marks in a group, once and many times over: each question is answered.
+    #[test]
+    fn marks_in_any_order_are_answered() {
+        const MARKS: [&str; 11] = ["(", ")", "\"", "^2", " NOT ", " AND ", "-", "[", "]", "\u{a0}", ":"];
+        let (index, _d, _i) = mini(&[("k", "title", "an ordinary body")]);
+        let (done, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (first, second) in MARKS.iter().flat_map(|first| MARKS.map(|second| (*first, second))) {
+                for times in [1, 60] {
+                    let q = format!("title:({first}ordinary{second} body").repeat(times);
+                    done.send([false, true].iter().all(|plain| index.search(&q, &SearchOpts { plain: *plain, ..o(false) }).is_ok())).unwrap();
+                }
+            }
+        });
+        for n in 0..MARKS.len() * MARKS.len() * 2 {
+            assert_eq!(answered.recv_timeout(std::time::Duration::from_secs(20)), Ok(true), "question {n}");
+        }
+    }
+
+    #[test]
+    fn ordinary_punctuation_loses_no_words() {
+        let (index, _d, _i) = mini(&[("pages", "Removed pages", "A removed page answers 404 at once.")]);
+        let found = |q: &str, plain| index.search(q, &SearchOpts { plain, ..o(false) }).unwrap().len();
+        for q in ["gone: 404", "step) 404", "[404]", "error - 404", "what is NOT 404", "http://404/", "\"removed 404\""] {
+            assert_eq!(found(q, true), 1, "{q}");
+            assert_eq!(found(q, false), 0, "{q}, the way 0.10.11 reads it");
+        }
+        assert_eq!(found("*", true), 1);
+        for q in ["*", "???", "- - -"] {
+            assert_eq!(found(q, true), found(q, false), "{q} has no word to look for");
+        }
+        // and what is written as a query is one
+        for (q, hits) in [
+            ("removed AND NOT 500", 1),
+            ("removed AND 404 -500", 1),
+            ("removed AND NOT 404", 0),
+            ("removed AND 500", 0),
+            ("500 OR (removed AND page)", 1),
+            ("500 OR \"removed 404\"", 0),
+        ] {
+            assert_eq!(found(q, true), hits, "{q}");
+        }
     }
 
     fn make_incident(key: &str, service: &str, status: &str) -> Entry {
@@ -1305,7 +1430,7 @@ mod tests {
         assert_eq!(hits[0].key, "inc-2026-07-20-oom");
         assert!(hits[0].is_head);
         assert_eq!(hits[0].status, "resolved");
-        assert!(index.get_live("inc-2026-07-20-oom", false).unwrap().is_some());
+        assert!(index.get_live("inc-2026-07-20-oom", &SearchOpts::default()).unwrap().is_some());
 
         // the retracted note is not, while the kept one answers the same query;
         // history still holds both
@@ -1317,7 +1442,7 @@ mod tests {
         let mut past = keys(index.search("retracted statement", &o(true)).unwrap());
         past.sort();
         assert_eq!(past, ["gone-note", "kept-note"]);
-        assert!(index.get_live("gone-note", false).unwrap().is_none());
+        assert!(index.get_live("gone-note", &SearchOpts::default()).unwrap().is_none());
     }
 
     // the key set a filtered hybrid search picks from: live documents only
@@ -1634,7 +1759,7 @@ mod tests {
         let keys = |hits: Vec<Hit>| hits.into_iter().map(|h| h.key).collect::<Vec<_>>();
         // a search that began before the rebuild holds the live generation …
         let before = index.generation();
-        assert_eq!(keys(index.search_in(&before, "fact", &opts).unwrap()), vec!["kept"]);
+        assert_eq!(keys(index.search_in(&before, "fact", None, &opts).unwrap()), vec!["kept"]);
         // … the rebuild renumbers every document and tombstone …
         index.reindex(&mut w, &store).unwrap();
         assert_ne!(
@@ -1642,7 +1767,7 @@ mod tests {
             "the rebuild must have renumbered, or this test proves nothing"
         );
         // … and the old search still finishes against its own pair, as a new one does
-        assert_eq!(keys(index.search_in(&before, "fact", &opts).unwrap()), vec!["kept"]);
+        assert_eq!(keys(index.search_in(&before, "fact", None, &opts).unwrap()), vec!["kept"]);
         assert_eq!(keys(index.search("fact", &opts).unwrap()), vec!["kept"]);
     }
 

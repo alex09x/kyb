@@ -98,10 +98,9 @@ pub fn status(rec: Option<&Receipt>, sha: &str) -> Value {
     }
 }
 
-/// The status of the entry as it is now, for a head read.
-pub fn current(st: &AppState, key: &str) -> Value {
-    let sha = head_sha(st, key).ok().flatten().unwrap_or_default();
-    let mut v = status(receipt(st, key).as_ref(), &sha);
+/// The status of the version `sha` of `key`, for whoever reads it.
+pub fn of(st: &AppState, key: &str, sha: &str) -> Value {
+    let mut v = status(receipt(st, key).as_ref(), sha);
     // the version a check of it would name
     v["sha"] = json!(sha);
     v
@@ -116,7 +115,7 @@ pub async fn get_one(State(st): St, Path(key): Path<String>) -> Reply {
         Err(e) => crate::err500(e),
         Ok(None) => refuse(StatusCode::NOT_FOUND, format!("no entry '{key}'")),
         Ok(Some(_)) => {
-            let mut v = current(&st, &key);
+            let mut v = of(&st, &key, &head_sha(&st, &key).ok().flatten().unwrap_or_default());
             v["key"] = json!(key);
             (StatusCode::OK, Json(v))
         }

@@ -12,7 +12,7 @@
 //! amend, a killed writer, rebuild during search, and the search budget.
 
 use super::git::Repo;
-use super::tests::{git, out, setup};
+use super::tests::{git, out, setup, T};
 use super::{capture, commands, index, link, merge, search, turns};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -142,6 +142,52 @@ fn an_event_whose_writer_died_before_indexing_is_found_without_a_mark() {
     capture::import(&t.repo, &json!({"session": "k", "type": "reply", "data": {"reply": "third"}})).unwrap();
     let db = index::open(&t.repo).unwrap();
     assert_eq!(search::search(&db, "heron", 5, None).unwrap().len(), 1);
+}
+
+/// A turn of work: the request, tool calls with long output, what the agent said meanwhile and
+/// at the end.
+fn work(t: &T) {
+    let event = |kind: &str, data: Value| capture::import(&t.repo, &json!({"session": "w", "type": kind, "data": data})).unwrap();
+    event("prompt", json!({"prompt": "the quokka pump leaks"}));
+    for i in 0..6 {
+        event("tool", json!({"tool": "shell", "input": format!("cat log-{i}"), "output": format!("start {} end of log {i}", "noise ".repeat(800))}));
+    }
+    event("edit", json!({"tool": "patch", "input": "quokka valve turned round", "files": ["pump.rs"]}));
+    event("reply", json!({"reply": "Looked through the logs first."}));
+    event("tool", json!({"tool": "shell", "input": "make test", "output": "passed"}));
+    event("reply", json!({"reply": "It holds now: one part was the wrong way round."}));
+}
+
+#[test]
+fn a_turn_tells_what_was_said_and_not_every_tool_call() {
+    let t = setup();
+    work(&t);
+    let db = index::open(&t.repo).unwrap();
+    let found = turns::search_turns(&db, "quokka valve", 5, None).unwrap();
+    let kinds: Vec<(i64, &str)> = found[0]["events"].as_array().unwrap().iter().map(|e| (e["seq"].as_i64().unwrap(), e["type"].as_str().unwrap())).collect();
+    assert_eq!(kinds, [(8, "edit"), (9, "reply"), (11, "reply")], "the match, and the replies of its turn");
+    assert_eq!((&found[0]["events_left_out"], &found[0]["turn_events"]), (&json!(7), &json!([1, 11])));
+    for empty in ["commits", "files_left_out"] {
+        assert_eq!(found[0].get(empty), None, "nothing is said of what is not there");
+    }
+}
+
+#[test]
+fn a_range_is_told_as_a_whole_and_one_event_in_full() {
+    let t = setup();
+    work(&t);
+    let show = |start, end, full| commands::show(&t.repo, "w", (start, end), None, full, &[]);
+    let size = |events: &[Value]| Value::from(events.to_vec()).to_string().chars().count();
+    let range = show(1, None, false);
+    assert_eq!(range.iter().map(|e| e["seq"].as_i64().unwrap()).collect::<Vec<_>>(), (1..=11).collect::<Vec<_>>(), "all of it, the last word too");
+    assert!(size(&range) < 8000 && range[1]["clipped"] == true, "{}", size(&range));
+    assert_eq!(range[10]["data"]["reply"], "It holds now: one part was the wrong way round.");
+    assert!(range[1]["data"]["output"].as_str().unwrap().ends_with("end of log 0"));
+    // alone, or when asked for so, an event is whole
+    let whole = format!("start {} end of log 0", "noise ".repeat(800));
+    assert_eq!(show(2, Some(2), false)[0]["data"]["output"], whole);
+    let full = show(1, None, true);
+    assert_eq!((&full[1]["data"]["output"], full.len()), (&json!(whole), 11));
 }
 
 #[test]

@@ -30,6 +30,7 @@ fn cfg(data: &std::path::Path, idx: &std::path::Path) -> config::Config {
         index_dir: idx.to_path_buf(),
         audit_path: idx.join("audit.jsonl"),
         model_dir: idx.join("no-model"),
+        multilingual_dir: None,
         addr: String::new(),
     }
 }

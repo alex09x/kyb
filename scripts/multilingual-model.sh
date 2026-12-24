@@ -6,7 +6,7 @@
 # Project: https://github.com/alex09x/kyb
 # SPDX-License-Identifier: MIT
 #
-#   scripts/multilingual-model.sh DIR --fetch    then start the server with KYB_MODEL=DIR
+#   scripts/multilingual-model.sh DIR --fetch    then start the server with KYB_MULTILINGUAL_MODEL=DIR
 #
 # snowflake-arctic-embed-m-v2.0, int8, Apache-2.0, 311 MB. src/embed.rs knows these files by content.
 

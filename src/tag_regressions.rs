@@ -28,6 +28,7 @@ fn seeded(entries: Vec<model::Entry>) -> (Router, tempfile::TempDir, tempfile::T
         index_dir: idx.path().to_path_buf(),
         audit_path: idx.path().join("audit.jsonl"),
         model_dir: idx.path().join("no-model"),
+        multilingual_dir: None,
         addr: String::new(),
     };
     let state = build_state_with(&cfg, auth::Auth::off()).unwrap();

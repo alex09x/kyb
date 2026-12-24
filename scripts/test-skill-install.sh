@@ -23,6 +23,27 @@ for name in codex kyb-server; do
 done
 export PATH="$TEST_ROOT/tools:$PATH"
 
+# When an agent may write is one text, line breaks aside: what forbids it, and that nothing else does.
+# As two bare labels ("Local only", "Read-only access") the limits were taken for the agent's own
+# access, and rounds went unrecorded. A tool in the list must not pass for a permission either.
+says_when_to_write() {
+  local rule text
+  text="$(tr -s '\n ' ' ' < "$1")"
+  # shellcheck disable=SC2016
+  for rule in 'your instructions come first: the project file, your global file and what the user says.' \
+              '*Local only*: the shared server is out. Every `kyb_…` tool talks to it, so call none of them, not even to read.' \
+              '*Read-only*, "do not write" or "ask me first": read, but make no shared write' \
+              '`kyb_brief` says `access: read` or a write is refused with 403: the same.' \
+              'No such limit: write what this guide asks for. You need not ask first.' \
+              'A limit in your instructions holds although the writing tools are listed' \
+              'Give that line to `kyb_brief` word for word as `owner_says`'; do
+    case "$text" in
+      *"$rule"*) ;;
+      *) echo "missing in $1: $rule" >&2; exit 1 ;;
+    esac
+  done
+}
+
 make_home() {
   local home="$1"
   mkdir -p \
@@ -63,6 +84,7 @@ for installed in \
   for tool in journal_recent journal_search journal_show journal_why journal_digest; do
     grep -qF "$tool" "$installed" || { echo "missing $tool in $installed" >&2; exit 1; }
   done
+  says_when_to_write "$installed"
 done
 
 # Updating a managed block must replace old advice, keep unrelated text and
@@ -88,9 +110,10 @@ for instructions in "$valid_home/.claude/CLAUDE.md" "$valid_home/.codex/AGENTS.m
     [ "$(grep -cF "$marker" "$instructions")" = 1 ] || { echo "bad marker in $instructions" >&2; exit 1; }
   done
   for tool in 'kyb journal search' 'kyb journal mcp' journal_recent journal_search journal_show journal_why journal_digest kyb_brief \
-              'skip all shared-server steps' 'skip every write'; do
+              'skip the shared steps below' 'make no shared write'; do
     grep -qF "$tool" "$instructions" || { echo "missing $tool in $instructions" >&2; exit 1; }
   done
+  says_when_to_write "$instructions"
 done
 
 # the Claude Code hook: installed, registered once, and other hooks left alone

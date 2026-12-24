@@ -171,7 +171,7 @@ fn show_says_when_the_start_of_a_session_cannot_be_read() {
     let obj = t.repo.journal_dir().join("objects").join(&tip.trim()[..2]).join(&tip.trim()[2..]);
     if obj.exists() {
         fs::remove_file(&obj).unwrap();
-        let out = super::commands::show(&t.repo, "gap", 1, None, None);
+        let out = super::commands::show(&t.repo, "gap", (1, None), None, false, &[]);
         assert_eq!(out[0]["incomplete"], true, "{out:?}");
     }
 }

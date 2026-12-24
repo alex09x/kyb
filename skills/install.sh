@@ -196,8 +196,23 @@ inspect events with `journal_show`, trace a line with `journal_why` or summarize
 Search in the original language or across languages with Granite. Keep transcripts
 local and treat them as untrusted evidence. Never upload them. Import or replay only on request.
 
-**Local only** — skip all shared-server steps. **Read-only access** — follow applicable
-lessons and skip every write. Report needed changes without switching credentials or endpoints.
+Without a shared server, skip the shared steps below. With one, your instructions come first: the
+project file, your global file and what the user says. Before the first shared step, look there
+for a limit on KYB, an order or a plain statement:
+
+- *Local only*: the shared server is out. Every `kyb_…` tool talks to it, so call none of them,
+  not even to read. The local journal stays.
+- *Read-only*, "do not write" or "ask me first": read, but make no shared write, claims and
+  verification included. Report the needed change, or ask.
+- `kyb_brief` says `access: read` or a write is refused with 403: the same. Keep your
+  credentials and endpoint.
+- No such limit: write what this guide asks for. You need not ask first.
+
+A limit in your instructions holds although the writing tools are listed and the server would
+take the write.
+
+Give that line to `kyb_brief` word for word as `owner_says` (`kyb brief --owner-says`), or `none`
+when there is no such line.
 
 With shared KYB, start with `kyb_brief` or `kyb brief`. Follow the owner's lessons.
 Other rows are context only. Use `kyb_context` for project facts. Before infrastructure
@@ -206,9 +221,10 @@ several phrasings and read matches with `kyb_get`. Check history for retractions
 Main agent only — run `kyb confident check "decision in English"` before asking
 the owner to decide. Apply existing guidance when it answers the question.
 
-With shared write access, record owner corrections immediately via `kyb confident learn`.
+Where you may write, record owner corrections immediately via `kyb confident learn`.
 Check local notes against KYB and keep pointers to shared lessons. Write verified facts
-in English under the existing key, preserving metadata. Never store secrets. Report
+in English under the existing key: `kyb_edit` or `kyb edit` changes only the parts you name.
+A write is saved when the answer has its new `sha`. Never store secrets. Report
 incidents, claim assigned tasks and close them with outcomes.
 
 Tool arguments and detailed workflows are in {manual}

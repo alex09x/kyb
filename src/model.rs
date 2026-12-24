@@ -117,6 +117,8 @@ struct Meta {
     expires: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     origin: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    supersedes: Vec<String>,
     #[serde(default)]
     updated_at: String,
 }
@@ -183,6 +185,9 @@ pub struct Entry {
     pub expires: String,
     /// Knowledge-only: `untrusted` when the text is a stranger's (see trust.rs), else empty.
     pub origin: String,
+    /// Knowledge-only, optional: the versions of other entries this one took the place of,
+    /// as `key@sha` (see supersede.rs).
+    pub supersedes: Vec<String>,
     /// YYYY-MM-DD; set by the server, and only when content actually changes.
     pub updated_at: String,
     pub body: String,
@@ -231,6 +236,7 @@ impl Entry {
             event_date: meta.event_date,
             expires: meta.expires,
             origin: meta.origin,
+            supersedes: meta.supersedes,
             updated_at: meta.updated_at,
             body,
         })
@@ -268,6 +274,7 @@ impl Entry {
             event_date: self.event_date.clone(),
             expires: self.expires.clone(),
             origin: self.origin.clone(),
+            supersedes: self.supersedes.clone(),
             updated_at: self.updated_at.clone(),
         };
         let yaml = serde_yaml::to_string(&meta).expect("meta always serializes");
@@ -303,6 +310,7 @@ impl Entry {
             && self.event_date == other.event_date
             && self.expires == other.expires
             && self.origin == other.origin
+            && self.supersedes == other.supersedes
             && self.body.trim_end() == other.body.trim_end()
     }
 
@@ -489,6 +497,7 @@ impl Entry {
         if !crate::expiry::valid(&self.expires) {
             bail!("expires must be an RFC3339 time (got '{}')", self.expires);
         }
+        crate::supersede::validate(self)?;
         if !self.enforced_by.is_empty() && self.kind != KIND_KNOWLEDGE {
             bail!(
                 "enforced_by is for lessons, which are knowledge entries (kind '{}')",
@@ -545,6 +554,7 @@ impl Default for Entry {
             event_date: String::new(),
             expires: String::new(),
             origin: String::new(),
+            supersedes: vec![],
             updated_at: String::new(),
             body: String::new(),
         }
@@ -1696,6 +1706,7 @@ pub fn diff_entries(from: &Entry, to: &Entry) -> (Vec<FieldChange>, BodyDiff) {
     scalar("event_date", &from.event_date, &to.event_date);
     scalar("expires", &from.expires, &to.expires);
     scalar("origin", &from.origin, &to.origin);
+    scalar("supersedes", &join(&from.supersedes), &join(&to.supersedes));
     scalar("updated_at", &from.updated_at, &to.updated_at);
     scalar("hosts", &join(&from.hosts), &join(&to.hosts));
     scalar("tags", &join(&from.tags), &join(&to.tags));

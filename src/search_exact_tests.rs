@@ -103,3 +103,22 @@ async fn the_entry_a_query_names_comes_first() {
     // words that only share a title's start are a search, not a lookup
     assert_eq!(keys(&app, "q=bus").await.len(), 2);
 }
+
+#[tokio::test]
+async fn a_code_in_another_spelling_finds_its_entry() {
+    let (app, _data, _idx) = app_with_tmp();
+    add(&app, "pump-parts", "Spare parts of the pump", "It takes AX-3343-C.", &[]).await;
+    for n in 0..6 {
+        add(&app, &format!("pump-{n}"), &format!("Pump room {n}"), "Which part goes where is on the wall.", &[]).await;
+    }
+    let ask = "q=which+pump+takes+part+ax3343c";
+    let (_, v) = call(&app, "GET", &format!("/search?{ask}"), None).await;
+    assert_eq!((&v["hits"][0]["key"], &v["codes"]), (&json!("pump-parts"), &json!(["ax3343c"])), "{v}");
+    // on a switch of its own, and a search by words alone is asked as it stands
+    for plain in ["features=strength,unknown", "semantic=false"] {
+        let (_, v) = call(&app, "GET", &format!("/search?{ask}&{plain}"), None).await;
+        assert_eq!(v["codes"], Value::Null, "{plain}: {v}");
+    }
+    let (_, v) = call(&app, "GET", "/search?q=which+pump+takes+part+ax3399c&weak=false", None).await;
+    assert_eq!((&v["codes"], &v["verdict"], &v["unknown"]), (&Value::Null, &json!("near"), &json!(["ax3399c"])), "{v}");
+}

@@ -11,6 +11,7 @@
 //! Read commands shared by the CLI and the MCP server; every one returns plain JSON.
 
 use super::capture::clip;
+use super::fit;
 use super::git::Repo;
 use super::index::files_of;
 pub use super::why::{why, why_in};
@@ -67,8 +68,6 @@ pub fn recent(db: &Connection, limit: usize) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// Events of one session in order, optionally a range of event numbers. The answer stops
-/// before SHOW_CHARS and says where, so a long session is read in ranges.
 /// The event numbers of `session` this checkout sees.
 pub fn seen(db: &Connection, session: &str) -> Result<HashSet<i64>> {
     let mut st = db.prepare("SELECT seq FROM visible_events WHERE session = ?1")?;
@@ -76,8 +75,18 @@ pub fn seen(db: &Connection, session: &str) -> Result<HashSet<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// `seen` holds the event numbers this checkout sees (None: every event, `--all`).
-pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>, seen: Option<&HashSet<i64>>) -> Vec<Value> {
+/// Events of one session in order, optionally a range of event numbers. Of several events
+/// what tools were given and gave back is cut (fit.rs), unless `full`. The answer stops before
+/// SHOW_CHARS and says where, so a long session is read in ranges. `seen` holds the event
+/// numbers this checkout sees (None: every event, `--all`), `words` what was last searched for.
+pub fn show(
+    repo: &Repo,
+    session: &str,
+    (start, end): (i64, Option<i64>),
+    seen: Option<&HashSet<i64>>,
+    full: bool,
+    words: &[String],
+) -> Vec<Value> {
     let mut out = vec![];
     let mut used = 0;
     let events = repo.events(&Repo::ref_for(session));
@@ -86,13 +95,19 @@ pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>, seen: Opti
     if let Some(first) = events.first().and_then(|(_, ev)| ev["seq"].as_i64()).filter(|n| *n > 1 && *n > start) {
         out.push(json!({"incomplete": true, "error": format!("events before #{first} of this session cannot be read")}));
     }
-    for (sha, ev) in events {
+    let mut items = vec![];
+    for (sha, mut ev) in events {
         let seq = ev["seq"].as_i64().unwrap_or(0);
         if seq < start || end.is_some_and(|e| seq > e) || seen.is_some_and(|s| !s.contains(&seq)) {
             continue;
         }
-        let mut item = json!({"seq": seq, "type": ev["type"], "agent": ev["agent"], "at": when(ev["at"].as_i64().unwrap_or(0)),
-                          "event": &sha[..12.min(sha.len())], "data": ev["data"]});
+        items.push(json!({"seq": seq, "type": ev["type"], "agent": ev["agent"], "at": when(ev["at"].as_i64().unwrap_or(0)),
+                          "event": &sha[..12.min(sha.len())], "data": ev["data"].take()}));
+    }
+    if !full && items.len() > 1 {
+        fit::fit(&mut items, fit::RANGE_CHARS, words);
+    }
+    for mut item in items {
         if item.to_string().len() > SHOW_CHARS {
             // one event alone over the limit (a huge pasted prompt): its long strings are cut
             if let Some(m) = item["data"].as_object_mut() {
@@ -109,7 +124,7 @@ pub fn show(repo: &Repo, session: &str, start: i64, end: Option<i64>, seen: Opti
         }
         let size = item.to_string().len();
         if used + size > SHOW_CHARS && !out.is_empty() {
-            out.push(json!({"truncated": true, "next_start": seq}));
+            out.push(json!({"truncated": true, "next_start": item["seq"]}));
             break;
         }
         used += size;
@@ -169,7 +184,7 @@ pub fn digest(db: &Connection, session: &str, all: bool) -> Result<Value> {
         "requests": prompts, "final_reply": reply.first().map(|r| clip(&Value::from(r.as_str()), 2000)).unwrap_or_default(),
         "commits": commits, "files_edited": edited(db, t, session)?, "errors_seen": errors,
         "keep": "Facts worth keeping beyond this checkout go to KYB once verified: `kyb add` for what \
-                 holds about a system (value now, old value as a dated history line), `kyb confident learn` \
+                 holds about a system (the value now, and why it changed), `kyb confident learn` \
                  for what the owner taught, `kyb incident` for what broke. Never copy secrets."
     }))
 }

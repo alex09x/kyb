@@ -14,9 +14,9 @@
 //!
 //! Prints, for lexical search, vector search and the fused search the server
 //! ships, by kind of question: top-1 (an expected key comes first) and
-//! recall@5 (an expected key is among the first five). Then it sweeps the
-//! fusion's rank constant and weight on the same candidates, which is how they
-//! were chosen.
+//! recall@5 (an expected key is among the first five). Then it sweeps what the
+//! words count against the meaning, on the same candidates. The constants of fusion.rs
+//! were chosen on other questions; this base only holds them to its floors.
 //!
 //! Needs the embedding model and skips without it, like the golden vector; the
 //! CI job that has the model runs it, and the floors at the end turn a drop in
@@ -27,12 +27,12 @@
 //! grown by base-more.jsonl, with the model in KYB_MULTILINGUAL_MODEL
 //! (scripts/multilingual-model.sh). A question whose expected key is `-` has no answer in
 //! the base: it is left out of the scores, and only the similarity of its nearest entry is
-//! printed, next to that of the answerable ones.
+//! printed, next to that of the answerable ones. With KYB_MODEL set as well, the same model is
+//! then put beside the main one (search_eval_beside.rs).
 
 use crate::api_tests::call;
 use crate::{
-    auth, begin_vector_rebuild, build_app, build_state_with, config, embed, exact_match,
-    finish_vector_rebuild, index, model, store, AppState,
+    auth, build_app, build_state_with, config, exact_match, fusion, index, model, store, vectors, AppState,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -42,9 +42,8 @@ use std::sync::Arc;
 const TOP: usize = 5;
 /// As many candidates per side as the server fuses.
 const CANDIDATES: usize = 24;
-/// What the shipped search must keep over all questions: (top-1, recall@5).
-/// Measured 61 and 81 of 85 with the pinned bge-base-en-v1.5 int8 model; the
-/// margin absorbs int8 arithmetic differing slightly between CPUs.
+/// What the shipped search must keep over all questions: (top-1, recall@5). The margin absorbs int8
+/// arithmetic differing slightly between CPUs.
 const FLOOR: (usize, usize) = (59, 78);
 /// What each language must keep of its thirty questions in recall@5: two
 /// or more below what the pinned Arctic model found, since int8 arithmetic differs
@@ -202,6 +201,15 @@ async fn serve(
     model: &str,
     entries: Vec<model::Entry>,
 ) -> (Arc<AppState>, [tempfile::TempDir; 2]) {
+    serve_with(model, None, entries).await
+}
+
+/// The same with another model beside the main one.
+async fn serve_with(
+    model: &str,
+    beside: Option<&str>,
+    entries: Vec<model::Entry>,
+) -> (Arc<AppState>, [tempfile::TempDir; 2]) {
     let data = tempfile::tempdir().unwrap();
     let idx = tempfile::tempdir().unwrap();
     let cfg = config::Config {
@@ -209,6 +217,7 @@ async fn serve(
         index_dir: idx.path().to_path_buf(),
         audit_path: idx.path().join("audit.jsonl"),
         model_dir: model.into(),
+        multilingual_dir: beside.map(PathBuf::from),
         addr: String::new(),
     };
     let store = store::Store::open(data.path()).unwrap();
@@ -217,8 +226,10 @@ async fn serve(
         store.upsert(entry, "2026-12-21").unwrap();
     }
     let st = build_state_with(&cfg, auth::Auth::off()).unwrap();
-    let job = begin_vector_rebuild(&st).await.expect("the model must load");
-    finish_vector_rebuild(&st, job).await;
+    let jobs = vectors::begin_rebuild(&st).await;
+    let two = beside.is_some() && !st.semantic.as_ref().unwrap().multilingual;
+    assert_eq!(jobs.len(), 1 + usize::from(two), "every model must load");
+    vectors::finish_rebuild(&st, jobs).await;
     assert_eq!(st.semantic.as_ref().unwrap().pending(), 0);
     (st, [data, idx])
 }
@@ -248,12 +259,10 @@ async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
 
     let (mut lexical, mut vector, mut shipped) =
         (Tally::default(), Tally::default(), Tally::default());
-    let mut no_exact_rule = Tally::default();
-    // (k, weight) -> tally, over the same candidates the server fuses
-    let ks = [1.0, 5.0, 10.0, 20.0, 60.0];
-    let weights = [0.4, 0.5, 0.6, 0.7, 0.8];
-    let cell_key = |k: f64, w: f64| ((k * 10.0) as u32, (w * 100.0) as u32);
-    let mut sweep: BTreeMap<(u32, u32), Tally> = BTreeMap::new();
+    let (mut by_place, mut no_exact_rule) = (Tally::default(), Tally::default());
+    let weights = [0.5, 0.6, 0.7, 0.8, 0.9];
+    // by weight of the words, over the same candidates the server orders
+    let mut sweep: Vec<Tally> = weights.iter().map(|_| Tally::default()).collect();
     let mut misses: Vec<String> = vec![];
     for q in &qs {
         let asked = std::time::Instant::now();
@@ -284,40 +293,40 @@ async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
                 got.join(" ")
             ));
         }
+        let (_, v) = call(&app, "GET", &format!("/search?q={}&limit={TOP}&features=none", enc(&q.text)), None).await;
+        by_place.add(&q.kind, &keys_of(&v), &q.want);
         let near_keys: Vec<String> = near.iter().map(|(k, _)| k.clone()).collect();
         vector.add(&q.kind, &near_keys, &q.want);
 
         let opts = index::SearchOpts {
             limit: CANDIDATES,
+            plain: true,
             ..Default::default()
         };
-        let lex: Vec<String> = st
-            .index
-            .search(&q.text, &opts)
-            .unwrap()
-            .into_iter()
-            .map(|h| h.key)
-            .collect();
+        let mut candidates = st.index.search(&q.text, &opts).unwrap();
+        let lex: Vec<String> = candidates.iter().map(|h| h.key.clone()).collect();
+        for key in near_keys.iter().filter(|k| !lex.contains(k)) {
+            candidates.extend(st.index.get_live(key, &opts).unwrap());
+        }
+        let words = st.index.together(&st.index.asked(&q.text), candidates.iter(), fusion::TOGETHER).unwrap();
+        let share = |key: &str| words.get(key).map_or(&[][..], |held| &held.shares);
+        let order = |weight| -> Vec<String> {
+            fusion::scored(&lex, &near, weight, share).into_iter().map(|(key, _)| key).collect()
+        };
         let named = exact_match(
             &q.text,
             titles.iter().map(|(k, t)| (k.as_str(), t.as_str())),
         );
-        let plain = embed::fuse_lists(&lex, &near, embed::SEMANTIC_WEIGHT, embed::RRF_K);
-        no_exact_rule.add(&q.kind, &plain, &q.want);
-        for &k in &ks {
-            for &w in &weights {
-                let mut fused = embed::fuse_lists(&lex, &near, w, k);
-                // the server puts an exact key or title first; so does the sweep
-                if let Some(i) = named {
-                    let key = titles[i].0.clone();
-                    fused.retain(|f| *f != key);
-                    fused.insert(0, key);
-                }
-                sweep
-                    .entry(cell_key(k, w))
-                    .or_default()
-                    .add(&q.kind, &fused, &q.want);
+        no_exact_rule.add(&q.kind, &order(fusion::WORDS), &q.want);
+        for (weight, tally) in weights.iter().zip(&mut sweep) {
+            let mut fused = order(*weight);
+            // the server puts an exact key or title first; so does the sweep
+            if let Some(i) = named {
+                let key = titles[i].0.clone();
+                fused.retain(|f| *f != key);
+                fused.insert(0, key);
             }
+            tally.add(&q.kind, &fused, &q.want);
         }
     }
 
@@ -336,31 +345,17 @@ async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
     let rows = [
         ("lexical (BM25)", &lexical),
         ("vector", &vector),
-        ("fused, no exact rule", &no_exact_rule),
-        ("fused, as shipped", &shipped),
+        ("by place (0.10.11)", &by_place),
+        ("no exact rule", &no_exact_rule),
+        ("as shipped", &shipped),
     ];
     for (name, t) in rows {
         line(name, kinds.iter().map(|k| t.cell(k)).collect());
     }
-    println!(
-        "shipped: k={} weight={} (+ exact key or title first)",
-        embed::RRF_K,
-        embed::SEMANTIC_WEIGHT
-    );
-    println!(
-        "\nfusion sweep over all questions, top-1 / recall@{TOP} (rows k, columns vector weight):"
-    );
-    print!("{:>6}", "k \\ w");
-    for w in weights {
-        print!("{w:>14}");
-    }
-    println!();
-    for k in ks {
-        print!("{k:>6}");
-        for w in weights {
-            print!("{:>14}", sweep[&cell_key(k, w)].cell("all"));
-        }
-        println!();
+    println!("shipped: the words count {}, the meaning the rest (+ exact key or title first)", fusion::WORDS);
+    println!("\nwhat the words count, top-1 / recall@{TOP} over all questions:");
+    for (weight, tally) in weights.iter().zip(&sweep) {
+        println!("{weight:>6}{:>14}", tally.cell("all"));
     }
     if !misses.is_empty() {
         println!("\nnot first in the shipped search:");
@@ -389,5 +384,7 @@ async fn evaluate(model: &str, bases: &[&str], file: &str) -> Tally {
     shipped
 }
 
+#[path = "search_eval_beside.rs"]
+mod beside;
 #[path = "search_eval_long.rs"]
 mod long;

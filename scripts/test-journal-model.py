@@ -203,6 +203,42 @@ def check(archive, tmp):
     end = time.monotonic() + 8
     while sock.exists() and time.monotonic() < end:
         time.sleep(.1)
+    # A worker stores the vectors that a hook left to it, and on a slow disk its lock on the index
+    # lasts. Stand in for the daemon: the lock is taken before wait has an answer to store.
+    writer = sqlite3.connect(repo / ".git/kyb/index.sqlite", isolation_level=None, timeout=10)
+    kept = writer.execute("SELECT chunk,vec FROM vectors").fetchall()
+    stamp = writer.execute("SELECT value FROM meta WHERE key='embedding'").fetchone()[0]
+    writer.execute("DELETE FROM vectors")
+    held = False
+    with socket.socket(socket.AF_UNIX) as daemon, ThreadPoolExecutor(max_workers=1) as pool:
+        daemon.bind(str(sock))
+        daemon.listen()
+        daemon.settimeout(.2)
+        job = pool.submit(run, cli, "journal", "wait", "--timeout", "10")
+        while not job.done():
+            try:
+                client, _ = daemon.accept()
+            except socket.timeout:
+                continue
+            with client, client.makefile("rwb") as message:
+                _, asked = json.loads(message.read(struct.unpack(">I", message.read(4))[0]))
+                answer = asked
+                if asked != "Profile":
+                    answer = {"Passages": [[1] * 384 for _ in asked["Passages"]]}
+                    if not held:
+                        writer.execute("BEGIN IMMEDIATE")
+                        held = True
+                reply = json.dumps(dict(stamp=stamp, answer=answer)).encode()
+                message.write(struct.pack(">I", len(reply)) + reply)
+            if writer.in_transaction:
+                time.sleep(1)
+                writer.execute("COMMIT")
+        assert held and json.loads(job.result())["ready"]
+    sock.unlink()
+    writer.execute("DELETE FROM vectors")
+    writer.executemany("INSERT INTO vectors VALUES (?,?)", kept)
+    writer.close()
+    assert counts() == (12, 14, 14), counts()
     # Both search clients ask for the query vector before creating an index.
     # A failing daemon still leaves literal search available.
     probe = tmp / "empty"

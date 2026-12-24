@@ -8,12 +8,21 @@
  * SPDX-License-Identifier: MIT
  */
 
+mod abbreviation;
+mod asking;
 mod audit;
 mod auth;
 mod brief;
 mod brief_api;
+mod chains;
+mod codes;
 mod context_api;
 mod context_cues;
+mod current;
+mod edit;
+mod edit_api;
+mod edit_parts;
+mod edit_show;
 mod editor_safety;
 mod idempotency;
 mod lesson_drafts;
@@ -30,12 +39,21 @@ mod embed;
 mod event_date_tests;
 mod expiry;
 mod export;
+mod features;
+mod fusion;
 mod index;
 mod journal;
 mod links;
+mod look;
 mod mcp;
+mod meaning;
+mod mentions;
 mod model;
+mod names;
 mod passages;
+mod query_text;
+mod rerank;
+mod rewrite;
 #[cfg(test)]
 mod search_eval;
 #[cfg(test)]
@@ -45,12 +63,22 @@ mod search_exact_tests;
 #[cfg(test)]
 mod search_answers_tests;
 mod semantic_pick;
+mod doubt;
+mod statement;
+mod steps;
 mod store;
+mod supersede;
 #[cfg(test)]
 mod tag_regressions;
+mod then;
+mod then_past;
+mod title;
 mod trust;
+mod vectors;
+mod verdict;
 mod verify;
 mod web;
+mod when;
 mod write_guard;
 
 use anyhow::Result;
@@ -75,6 +103,8 @@ pub struct AppState {
     audit: audit::Audit,
     /// Vectors + model; None when no model is installed (lexical-only mode).
     semantic: Option<embed::Semantic>,
+    /// The same for a model that reads the questions in other languages (meaning.rs).
+    multilingual: Option<embed::Semantic>,
     /// One lock for ALL writes: Tantivy allows a single IndexWriter and git
     /// commits are strictly sequential anyway. Search takes no locks.
     writer: Arc<Mutex<IndexWriter>>,
@@ -106,6 +136,8 @@ pub struct AppState {
     creating: Arc<Mutex<()>>,
     write_rule: write_guard::Rule,
     lesson_writers: trust::LessonWriters,
+    features: features::Features,
+    reranker: Option<Arc<rerank::Reranker>>,
 }
 
 /// The link index with what it takes to rebuild it without re-reading history.
@@ -220,39 +252,6 @@ impl AppState {
 type St = State<Arc<AppState>>;
 type Reply = (StatusCode, Json<Value>);
 
-fn vector_docs(st: &AppState) -> Option<Vec<(String, Vec<String>)>> {
-    st.semantic.as_ref()?;
-    // live tree + archived incidents/tasks: everything the default search
-    // covers must be reachable semantically too
-    let mut entries = match st.store.list_committed() {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("kyb: cannot list canon for embeddings: {e:#}");
-            return None;
-        }
-    };
-    match st.store.archived_latest() {
-        Ok(mut archived) => entries.append(&mut archived),
-        Err(e) => eprintln!("kyb: archived entries not embedded: {e:#}"),
-    }
-    Some(entries.iter().map(|e| (e.key.clone(), passages::of(e))).collect())
-}
-
-async fn finish_vector_rebuild(st: &AppState, job: embed::RebuildJob) {
-    let Some(sem) = st.semantic.as_ref() else { return };
-    match sem.finish_rebuild(job).await {
-        Ok(n) => eprintln!("kyb: embedded {n} entries"),
-        Err(e) => eprintln!("kyb: embedding failed, staying lexical: {e:#}"),
-    }
-}
-
-/// Installs every cached vector and returns what is left to compute.
-async fn begin_vector_rebuild(st: &AppState) -> Option<embed::RebuildJob> {
-    let sem = st.semantic.as_ref()?;
-    let _writer = st.writer.lock().await;
-    Some(sem.begin_rebuild(vector_docs(st)?).await)
-}
-
 /// Decision records are read at start without vectors, so a check works in
 /// words from the first request; `embed_confident` adds the vectors after.
 fn load_confident(st: &AppState, data_dir: &std::path::Path) {
@@ -288,7 +287,9 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
     let store = store::Store::open(&cfg.data_dir)?;
     // after the canon exists: a link into it is then seen leading there
     auth.refuse_inside(&cfg.data_dir)?;
-    let index = index::SearchIndex::open_or_create(&cfg.index_dir)?;
+    let features = features::Features::from_env()?;
+    let mut index = index::SearchIndex::open_or_create(&cfg.index_dir)?;
+    index.follow_supersedes = features.supersedes;
     let mut writer = index.writer()?;
     // the canon may have been hand-edited while the service was down —
     // always rebuild on start
@@ -310,11 +311,14 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
             None
         }
     };
+    let multilingual = meaning::beside(semantic.as_ref(), cfg.multilingual_dir.as_deref(), cfg.index_dir.join(index::MULTILINGUAL_CACHE));
+    let reranker = rerank::Reranker::from_env(semantic.is_some());
     let st = Arc::new(AppState {
         store,
         index,
         audit,
         semantic,
+        multilingual,
         writer: Arc::new(Mutex::new(writer)),
         audit_path: cfg.audit_path.clone(),
         history_index: std::sync::Mutex::new(None),
@@ -327,6 +331,8 @@ fn build_state_with(cfg: &config::Config, auth: auth::Auth) -> Result<Arc<AppSta
         creating: Arc::new(Mutex::new(())),
         write_rule: write_guard::Rule::from_env()?,
         lesson_writers: trust::LessonWriters::from_env()?,
+        features,
+        reranker,
     });
     load_confident(&st, &cfg.data_dir);
     // The one full walk over history happens here, not under the first click.
@@ -359,6 +365,7 @@ fn api_router(state: Arc<AppState>) -> Router {
         .route("/whoami", get(auth::whoami))
         .route("/knowledge", post(upsert))
         .route("/knowledge/{key}", get(get_one).layer(deadlines()).delete(remove))
+        .route("/knowledge/{key}/edit", post(edit_api::edit))
         .route("/knowledge/{key}/history", get(history))
         .route("/knowledge/{key}/diff", get(diff))
         .route("/knowledge/{key}/related", get(related))
@@ -439,7 +446,10 @@ async fn main() -> Result<()> {
     }
     let state = build_state(&cfg)?;
     let indexed = boot.elapsed();
-    let vectors = begin_vector_rebuild(&state).await;
+    let vectors = {
+        let _writer = state.writer.lock().await;
+        vectors::begin_rebuild(&state).await
+    };
     embed_confident(&state).await;
     let ready = boot.elapsed();
     let state_auth_line = state.auth.describe();
@@ -447,9 +457,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.addr).await?;
     // New or changed text, or another model: minutes on a big base. The service answers
     // meanwhile, by words and by the vectors it has; healthz counts what is left.
-    if let Some(job) = vectors {
-        tokio::spawn(async move { finish_vector_rebuild(&state, job).await });
-    }
+    tokio::spawn(async move { vectors::finish_rebuild(&state, vectors).await });
     eprintln!(
         "kyb: ready in {:.1}s (canon, index and model load {:.1}s, embeddings {:.1}s)",
         ready.as_secs_f64(),
@@ -539,6 +547,13 @@ struct UpsertReq {
     /// Whose words these are, see trust.rs. Left out, the stored origin stays.
     #[serde(default)]
     origin: Option<String>,
+    /// The entries this one takes the place of, as `key@sha`, see supersede.rs. Left out,
+    /// what it replaced before stays. An empty list clears it.
+    #[serde(default)]
+    supersedes: Option<Vec<String>>,
+    /// Keys among them whose doubts the writer has read.
+    #[serde(default)]
+    supersedes_anyway: Vec<String>,
 }
 
 /// Refuses a write whose `base` is no longer the newest version of `key`:
@@ -560,12 +575,16 @@ fn check_base(st: &AppState, key: &str, base: &str) -> Result<(), Reply> {
     // git writes shas in lowercase; a sha copied in uppercase is the same version
     let base = &base.to_ascii_lowercase();
     let versions = st.history_cached(key).map_err(err500)?;
-    let head = versions.first().filter(|v| v.change != "deleted");
+    let now = match st.store.get(key).map_err(err500)? {
+        Some(live) => Some(live),
+        // a closed incident or task has left the tree and still has a newest version
+        None => st.archived_version(key).map_err(err500)?.filter(|e| e.kind != model::KIND_KNOWLEDGE),
+    };
+    let head = versions.iter().find(|v| v.change != "deleted").filter(|_| now.is_some());
     if head.is_some_and(|v| v.sha.starts_with(base.as_str())) {
         return Ok(());
     }
     let read = st.store.get_at(key, base).ok().flatten();
-    let now = st.store.get(key).map_err(err500)?;
     let empty = || model::Entry {
         key: key.into(),
         ..Default::default()
@@ -639,19 +658,14 @@ async fn locked_write_in_turn(
     // again after git moved: a scan that began between the first forget and the
     // commit read the old HEAD, and this bump keeps it from being cached
     st.note_write(&key);
-    if let (true, Some(entry)) = (st.semantic.is_some(), committed) {
+    if let (true, Some(entry)) = (vectors::any(st), committed) {
         // A task of its own, so a client that hangs up does not leave the entry without
         // vectors. The reply waits for a usual entry, which a search can then find at once,
         // but not for the hundreds of pieces of a huge one.
         let st = st.clone();
         let vectors = tokio::spawn(async move {
             let _turn = turn;
-            let Some(sem) = st.semantic.as_ref() else { return };
-            let ticket = sem.begin_upsert(&entry.key).await;
-            drop(w);
-            if let Err(err) = sem.finish_upsert(ticket, &passages::of(&entry)).await {
-                eprintln!("kyb: embedding not updated for {}: {err:#}", entry.key);
-            }
+            vectors::upsert(st, entry, w).await;
         });
         let _ = tokio::time::timeout(VECTORS_IN_REPLY, vectors).await;
     }
@@ -686,7 +700,9 @@ fn commit_locked(
     let (c, action) = match st.store.upsert(entry, &today) {
         Err(e) => return (err500(e), None),
         Ok(store::UpsertOutcome::Unchanged(entry)) => {
-            return ((StatusCode::OK, Json(json!({"key": entry.key, "changed": false}))), None);
+            // the version that says so already, for the next write to name as its base
+            let head = st.history_cached(&entry.key).unwrap_or_default().into_iter().find(|v| v.change != "deleted");
+            return ((StatusCode::OK, Json(json!({"key": entry.key, "sha": head.map(|v| v.sha), "changed": false}))), None);
         }
         Ok(store::UpsertOutcome::Created(c)) => (c, "created"),
         Ok(store::UpsertOutcome::Updated(c)) => (c, "updated"),
@@ -759,36 +775,51 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         let stored = model::is_valid_key(&r.key)
             .then(|| st.store.get_committed(&r.key).ok().flatten())
             .flatten();
-        let kept = stored.clone().unwrap_or_default();
         let left_out = |old: &Vec<String>| if updating { old.clone() } else { vec![] };
-        let mut told = vec![];
-        let expires = match &r.expires {
-            Some(term) => expiry::parse(term, chrono::Utc::now())
-                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))))?,
-            None if expiry::past(&kept.expires) => {
-                told.push(format!("the stored version expired at {}; this one has no term", kept.expires));
-                String::new()
-            }
-            None => kept.expires,
+        // the entry this request makes where it finds `old`, and what to say about that
+        let made_of = |old: Option<&model::Entry>| -> Result<(model::Entry, Vec<String>), Reply> {
+            let kept = old.cloned().unwrap_or_default();
+            let mut told = vec![];
+            let expires = match &r.expires {
+                Some(term) => expiry::parse(term, chrono::Utc::now())
+                    .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))))?,
+                None if expiry::past(&kept.expires) => {
+                    told.push(format!("the stored version expired at {}; this one has no term", kept.expires));
+                    String::new()
+                }
+                None => kept.expires,
+            };
+            let entry = model::Entry {
+                key: r.key.clone(),
+                title: r.title.clone(),
+                tags: r.tags.clone().unwrap_or_else(|| left_out(&kept.tags)),
+                refs: r.refs.clone().unwrap_or_else(|| left_out(&kept.refs)),
+                enforced_by: r.enforced_by.clone().unwrap_or(kept.enforced_by),
+                event_date: r.event_date.as_ref().map(|d| d.trim().to_string()).unwrap_or(kept.event_date),
+                expires,
+                body: r.body.clone(),
+                ..Default::default()
+            };
+            Ok((entry, told))
         };
-        let mut entry = model::Entry {
-            key: r.key,
-            title: r.title,
-            tags: r.tags.unwrap_or_else(|| left_out(&kept.tags)),
-            refs: r.refs.unwrap_or_else(|| left_out(&kept.refs)),
-            enforced_by: r.enforced_by.unwrap_or(kept.enforced_by),
-            event_date: r.event_date.map(|d| d.trim().to_string()).unwrap_or(kept.event_date),
-            expires,
-            body: r.body,
-            ..Default::default()
+        let settle = |entry: &mut model::Entry, old: Option<&model::Entry>| -> Result<(Option<String>, Value), Reply> {
+            let told = trust::settle(entry, old, r.origin.as_deref(), st.lesson_writers)?;
+            let asked = supersede::Asked { named: r.supersedes.as_deref(), anyway: &r.supersedes_anyway };
+            Ok((told, supersede::settle(st, entry, old, asked)?))
         };
+        let (mut entry, mut told) = made_of(stored.as_ref())?;
         editor_safety::guard_clean_tree(st, &entry.key, Some(&entry))?;
         let base = r.base.as_deref().map(str::trim).filter(|b| !b.is_empty());
         if let Some(base) = base {
-            check_base(st, &entry.key, base)?;
+            let nothing_new = |made: &model::Entry| {
+                let again = made_of(Some(made)).and_then(|(mut again, _)| settle(&mut again, Some(made)).map(|_| again));
+                again.is_ok_and(|again| again.same_content(made))
+            };
+            check_base(st, &entry.key, base).map_err(|refused| rewrite::again(st, &entry.key, base, refused, nothing_new))?;
         }
-        told.extend(trust::settle(&mut entry, stored.as_ref(), r.origin.as_deref(), st.lesson_writers)?);
-        let mut extra = json!({});
+        let (vouched, mut extra) = settle(&mut entry, stored.as_ref())?;
+        told.extend(vouched);
+        told.extend(supersede::guard_revival(st, &entry, stored.as_ref(), mode.is_some())?);
         if creating {
             let elsewhere = write_guard::guard_create(st, &draft, &mut entry, &near)?;
             if !elsewhere.is_empty() {
@@ -798,6 +829,9 @@ async fn upsert(State(st): St, Json(r): Json<UpsertReq>) -> Reply {
         }
         if mode.is_none() {
             told.extend(write_guard::warnings(stored.as_ref(), &entry, base.is_some()));
+        }
+        if r.via_mcp {
+            told.extend(write_guard::resent(stored.as_ref(), &entry));
         }
         if !told.is_empty() {
             extra["warnings"] = json!(told);
@@ -854,6 +888,9 @@ struct IncidentReq {
     tags: Option<Vec<String>>,
     #[serde(default)]
     refs: Vec<String>,
+    /// The version this rewrite is made from, see rewrite.rs.
+    #[serde(default)]
+    base: Option<String>,
 }
 
 fn now_utc() -> String {
@@ -922,6 +959,7 @@ async fn upsert_incident(State(st): St, Json(r): Json<IncidentReq>) -> Reply {
             ..Default::default()
         };
         stamp_timeline(st, &mut entry);
+        let told = rewrite::settle(st, &entry, r.base.as_deref())?;
         // linking to a missing entry is allowed (write the knowledge later),
         // but the writer should know the link is dangling right now
         let mut unknown = vec![];
@@ -951,6 +989,9 @@ async fn upsert_incident(State(st): St, Json(r): Json<IncidentReq>) -> Reply {
         }
         if !hints.is_empty() {
             extra.insert("hints".into(), json!(hints));
+        }
+        if !told.is_empty() {
+            extra.insert("warnings".into(), json!(told));
         }
         let extra = if extra.is_empty() { Value::Null } else { Value::Object(extra) };
         Ok((entry, extra))
@@ -1131,6 +1172,9 @@ struct TaskReq {
     tags: Option<Vec<String>>,
     #[serde(default)]
     refs: Vec<String>,
+    /// The version this rewrite is made from, see rewrite.rs.
+    #[serde(default)]
+    base: Option<String>,
     /// due, hard, remind_days, waits_on, expected: each one named here is set,
     /// each one left out keeps what the task already says.
     #[serde(flatten)]
@@ -1169,6 +1213,7 @@ async fn upsert_task(State(st): St, Json(r): Json<TaskReq>) -> Reply {
                 entry.resolved_at = now_utc();
             }
         }
+        let told = rewrite::settle(st, &entry, r.base.as_deref())?;
         let mut unknown = vec![];
         for k in &entry.knowledge {
             if model::is_valid_key(k) && !matches!(st.store.get(k), Ok(Some(_))) {
@@ -1176,6 +1221,9 @@ async fn upsert_task(State(st): St, Json(r): Json<TaskReq>) -> Reply {
             }
         }
         let mut extra = serde_json::Map::new();
+        if !told.is_empty() {
+            extra.insert("warnings".into(), json!(told));
+        }
         if !unknown.is_empty() {
             extra.insert("unknown_knowledge".into(), json!(unknown));
         }
@@ -1552,6 +1600,9 @@ fn entry_json(e: &model::Entry, archived: bool) -> Value {
     if !e.origin.is_empty() {
         obj.insert("origin".into(), json!(e.origin));
     }
+    if !e.supersedes.is_empty() {
+        obj.insert("supersedes".into(), json!(e.supersedes));
+    }
     if e.is_task() {
         obj.insert("priority".into(), json!(e.priority));
         obj.insert("blocked_reason".into(), json!(e.blocked_reason));
@@ -1579,46 +1630,36 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
     if let Some(r) = bad_key(&key) {
         return r;
     }
-    let res = match &q.at {
-        Some(rev) => st.store.get_at(&key, rev),
-        None => st.store.get_committed(&key),
+    let unknown = || (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")})));
+    if let Some(rev) = &q.at {
+        return match st.store.get_at(&key, rev) {
+            Err(e) => err500(e),
+            Ok(None) => unknown(),
+            Ok(Some(e)) => (StatusCode::OK, Json(entry_json(&e, false))),
+        };
+    }
+    // an archived incident or task is still readable; retracted knowledge is not
+    let now = match st.current(&key) {
+        Err(e) => return err500(e),
+        Ok(None) => return unknown(),
+        Ok(Some(now)) => now,
     };
-    match res {
-        Err(e) => err500(e),
-        Ok(Some(e)) => {
-            let mut out = entry_json(&e, false);
-            // the version read, which a later write passes back as `base`, and
-            // the receipt for it: a read of the past is not what a receipt speaks about
-            if q.at.is_none() {
-                match st.history_cached(&key) {
-                    Ok(versions) => out["sha"] = json!(versions.first().map(|v| v.sha.clone())),
-                    Err(e) => return err500(e),
-                }
-                out["verification"] = verify::current(&st, &key);
-                if let Ok(ts) = st.store.working_tree_state(&key) {
-                    if ts != store::TreeState::Clean {
-                        out["dirty"] = json!(true);
-                        out["working_tree_conflict"] = json!(editor_safety::conflict_kind(&ts));
-                    }
-                }
-            }
-            (StatusCode::OK, Json(out))
+    let mut out = entry_json(&now.entry, now.archived);
+    // the version read, which a later write passes back as `base`
+    out["sha"] = json!(now.sha);
+    if !now.archived {
+        out["verification"] = verify::of(&st, &key, &now.sha);
+        if let Some(by) = st.index.replaced(&key) {
+            out["superseded"] = json!(by);
         }
-        Ok(None) if q.at.is_none() => {
-            // not in the tree — an archived incident/task is still readable
-            // from history; deleted knowledge stays a 404 (retraction)
-            match st.archived_version(&key) {
-                Err(e) => err500(e),
-                Ok(Some(e)) if e.kind != model::KIND_KNOWLEDGE => {
-                    (StatusCode::OK, Json(entry_json(&e, true)))
-                }
-                _ => (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")}))),
+        if let Ok(ts) = st.store.working_tree_state(&key) {
+            if ts != store::TreeState::Clean {
+                out["dirty"] = json!(true);
+                out["working_tree_conflict"] = json!(editor_safety::conflict_kind(&ts));
             }
-        }
-        Ok(None) => {
-            (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")})))
         }
     }
+    (StatusCode::OK, Json(out))
 }
 
 #[derive(Deserialize)]
@@ -1861,7 +1902,13 @@ struct SearchQ {
     weak: Option<bool>,
     /// expired=true also returns the entries whose term is past, marked
     expired: Option<bool>,
+    /// superseded=true also returns the entries another one took the place of, marked
+    superseded: Option<bool>,
+    /// steps=true also tells statements that lead from one to the next, see steps.rs
+    steps: Option<bool>,
     parent_task: Option<String>,
+    /// features=<names>|none: the parts of the search to use for this request, see features.rs
+    features: Option<String>,
     /// deadlines=false leaves the deadline block off; read by deadline_api::attach
     #[allow(dead_code)]
     deadlines: Option<bool>,
@@ -1873,6 +1920,22 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         .map(|t| t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
     let q = p.q.as_deref().unwrap_or("");
+    let features = match features::Features::parse(p.features.as_deref().unwrap_or_default()) {
+        Ok(Some(named)) if named.supersedes && !st.index.follow_supersedes => {
+            let error = "features: this server does not follow supersedes (KYB_FEATURES), so a request cannot either";
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+        }
+        Ok(Some(named)) if named.rerank && st.reranker.is_none() => {
+            let error = "features: this server has no reranker (KYB_RERANKER)";
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+        }
+        Ok(Some(named)) if named.languages && !st.many_languages() => {
+            let error = "features: this server has no model for questions in other languages (KYB_MULTILINGUAL_MODEL)";
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+        }
+        Ok(named) => named.unwrap_or(st.features),
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))),
+    };
     // Exact tag listings serve the console across all three entry kinds.
     // Text/semantic searches keep their existing small result budget.
     let max_limit = if q.trim().is_empty() && !tags.is_empty() { 1000 } else { 100 };
@@ -1944,11 +2007,16 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         && as_of.is_none()
         && window.is_none()
         && !q.trim().is_empty()
-        && st.semantic.is_some()
+        && st.reader(q, features).is_some()
         && p.semantic != Some(false);
     // a page of listings, versions or a snapshot is not a set of answers to a question
     let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
     let only_answers = judged && p.weak == Some(false);
+    let stepped = p.steps == Some(true);
+    if stepped && !judged {
+        let error = "steps: only for a question about what the base says now, so without history, as_of, changed_between and sort=recent";
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+    }
     // without the weak ones an answer below the page moves up into it, from as deep as this
     let pool = match (only_answers, want_semantic) {
         (true, _) => (limit * 3).max(48),
@@ -1963,6 +2031,7 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         as_of,
         changed_between: window,
         expired: p.expired.unwrap_or(false),
+        superseded: p.superseded.unwrap_or(false) || !features.supersedes,
         limit: pool,
         recent,
         kind: norm(&p.kind),
@@ -1971,38 +2040,82 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
         priority: norm(&p.priority),
         assignee: norm(&p.assignee),
         parent_task: norm(&p.parent_task),
+        plain: features.plain,
     };
-    let mut hits = match st.index.search(q, &opts) {
+    let named = match st.index.named(q, judged && features.unknown, judged && features.codes && p.semantic != Some(false)) {
+        Err(e) => return err500(e),
+        Ok(named) => named,
+    };
+    let mut hits = match st.index.search_named(q, &named, st.semantic.is_none(), &opts) {
         Err(e) => return err500(e),
         Ok(h) => h,
     };
-    let mut semantic_used = false;
+    let mut used = Used::default();
     if want_semantic {
-        semantic_used = hybrid(&st, q, &opts, if only_answers { pool } else { limit }, &mut hits).await;
+        let page = if only_answers { pool } else { limit };
+        used = hybrid(&st, (q, &named), &opts, features, page, &mut hits).await;
     }
     // a query that is an entry's key or whole title is a lookup: that entry first.
     // Only for the current state - a past version is found by its words.
-    if !recent && !history && as_of.is_none() && window.is_none() {
-        exact_first(&st, q, &opts, &mut hits);
-    }
+    let led = !recent && !history && as_of.is_none() && window.is_none() && exact_first(&st, q, &opts, &mut hits);
     if !only_answers {
         hits.truncate(limit);
     }
-    let related = st.semantic.as_ref().and_then(|s| s.related);
-    let answers: Vec<bool> = hits.iter().map(|h| !judged || st.index.answers(q, h, related)).collect();
-    let mut weak_left_out = 0;
-    if only_answers {
-        // counted on the page the reader would have seen
-        weak_left_out = answers.iter().take(limit).filter(|strong| !**strong).count();
-        let mut keep = answers.iter();
-        hits.retain(|_| *keep.next().unwrap_or(&true));
-        hits.truncate(limit);
+    // Across languages closeness does not tell an answer from the nearest of a base without one.
+    let related = used.related(&st).filter(|_| !features.languages || !st.translates(q, features));
+    let when = if judged && features.then { when::asked(q, chrono::Utc::now()) } else { None };
+    let (mut kinds, mut judged_by) = (vec![], None);
+    if judged {
+        // the words that say when say nothing about how well a hit fits the rest
+        let mut apart = when.as_ref().map(|when| st.index.terms(&when.apart)).unwrap_or_default();
+        apart.extend(named.apart.iter().cloned());
+        let asked = st.index.asked_of(q, &features.parts(q), &named, &apart);
+        kinds = match verdict::kinds(&st.index, &asked, &named.unknown, &hits, related) {
+            Ok(kinds) => kinds,
+            Err(e) => return err500(e),
+        };
+        if let Some(first) = kinds.first_mut().filter(|_| led) {
+            *first = verdict::Kind::Answer;
+        }
+        judged_by = Some(asked);
+    }
+    let mut page = verdict::Page::sort_out(&mut hits, &mut kinds, limit, only_answers);
+    if let Some(asked) = &judged_by {
+        page.quote(&st, asked, used.meaning.as_ref()).await;
+        // a search by words that was asked for outright compares no meanings in any language
+        if features.languages && p.semantic != Some(false) && st.deaf_to(q, features) {
+            if let Err(e) = page.unread(&st.index, asked, &named.unknown, &hits) {
+                return err500(e);
+            }
+        }
     }
     let count = hits.len();
+    // a question about the past is answered by the versions of then, not by what is linked today,
+    // and a search by words that was asked for outright stays what it was
+    let follow = features.chains && when.is_none() && p.semantic != Some(false);
+    let chains = match &judged_by {
+        Some(asked) if follow => {
+            let meaning = used.meaning.as_ref().zip(used.scale);
+            let answers = hits.iter().zip(&kinds).enumerate().filter(|(_, (h, kind))| h.is_head && **kind == verdict::Kind::Answer);
+            let starts = answers.take(chains::STARTS).map(|(place, (h, _))| (place, h.clone())).collect();
+            let on_page = hits.iter().map(|h| h.key.clone()).collect();
+            chains::say(&st, &chains::Question { text: q, asked, meaning }, starts, &on_page, &opts).await
+        }
+        _ => None,
+    };
+    let then = match when {
+        Some(when) => {
+            let answers = hits.iter().zip(&kinds).filter(|(h, kind)| h.is_head && **kind == verdict::Kind::Answer);
+            then::say(&st, q, used.meaning.as_ref(), when, answers.map(|(h, _)| h.key.clone()).collect(), &opts).await
+        }
+        None => None,
+    };
     let mut hits = json!(hits);
-    if p.weak != Some(false) {
-        for (h, _) in hits.as_array_mut().into_iter().flatten().zip(&answers).filter(|(_, strong)| !**strong) {
-            h["weak"] = json!(true);
+    for (h, kind) in hits.as_array_mut().into_iter().flatten().zip(&kinds) {
+        match kind {
+            verdict::Kind::Answer => {}
+            verdict::Kind::Weak => h["weak"] = json!(true),
+            verdict::Kind::Near(lacks) => h["lacks"] = json!(lacks),
         }
     }
     // the current version of an entry says whether its check still holds
@@ -2012,16 +2125,35 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
             let sha = h["sha"].as_str().unwrap_or_default().to_string();
             h["verification"] =
                 verify::status(verify::receipt(&st, &key).as_ref(), &sha)["status"].clone();
+            if let Some(by) = st.index.replaced(&key).filter(|_| p.superseded == Some(true)) {
+                h["superseded"] = json!(by);
+            }
         }
     }
-    let untrusted = trust::note(&hits);
-    let mut answer = json!({"count": count, "semantic": semantic_used, "hits": hits});
+    let mut answer = json!({"count": count, "semantic": used.meaning.is_some(), "hits": hits});
+    if let Some(then) = then {
+        answer["then"] = then;
+    }
+    if let Some(chains) = chains {
+        answer["chains"] = chains;
+    }
+    if stepped {
+        match steps::say(&st, q, &opts) {
+            Ok(steps) => answer["steps"] = steps,
+            Err(e) => return err500(e),
+        }
+    }
+    if used.reranker {
+        answer["reranked"] = json!(true);
+    }
+    if !named.codes.is_empty() {
+        answer["codes"] = json!(named.codes.iter().map(|code| &code.text).collect::<Vec<_>>());
+    }
+    page.tell(&st.index, features.unknown && judged, only_answers, &named.unknown, &mut answer);
+    let told = [&answer["hits"], &answer["then"]["statements"], &answer["near"], &answer["chains"]["entries"]];
+    let untrusted = told.into_iter().find_map(trust::note);
     if let Some(note) = untrusted {
         answer["untrusted"] = json!(note);
-    }
-    if weak_left_out > 0 {
-        answer["weak_left_out"] = json!(weak_left_out);
-        answer["hint"] = json!("entries that only came closest were left out: the base may not hold this. Ask in other English words, or pass weak=true to see them");
     }
     (StatusCode::OK, Json(answer))
 }
@@ -2068,22 +2200,46 @@ pub(crate) fn exact_match<'a>(
 }
 
 /// Puts the entry a query names exactly at the top: from among the hits, or,
-/// when the query is a key the scores left out, fetched by that key.
-fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<index::Hit>) {
+/// when the query is a key the scores left out, fetched by that key. Returns whether the key of a
+/// replaced entry led there: then it is the answer, though it may share no word with the query.
+fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<index::Hit>) -> bool {
     let named = exact_match(q, hits.iter().map(|h| (h.key.as_str(), h.title.as_str())));
     match named {
         Some(i) => {
             let h = hits.remove(i);
             hits.insert(0, h);
+            false
         }
         None if model::is_valid_key(q.trim()) => {
-            if let Ok(Some(h)) = st.index.get_live(q.trim(), opts.expired) {
-                if passes_filters(opts, &h) {
-                    hits.insert(0, h);
-                }
-            }
+            // the key of a replaced entry leads to the one that replaced it
+            let by = if opts.superseded { None } else { st.index.replaced(q.trim()) };
+            let key = by.as_ref().map_or(q.trim(), |r| r.by.as_str());
+            // one that is among the hits keeps what the search knows of it
+            let there = hits.iter().position(|h| h.key == key).map(|at| hits.remove(at));
+            hits.retain(|h| h.key != key);
+            let fetched = || st.index.get_live(key, opts).ok().flatten().filter(|h| passes_filters(opts, h));
+            let Some(h) = there.or_else(fetched) else { return false };
+            hits.insert(0, h);
+            by.is_some()
         }
-        None => {}
+        None => false,
+    }
+}
+
+/// Which models had a part in a search.
+#[derive(Default)]
+struct Used<'a> {
+    reranker: bool,
+    /// The question as a model read it, for whoever compares it with something else, and what
+    /// counts as near it.
+    meaning: Option<meaning::Meaning<'a>>,
+    scale: Option<fusion::Scale>,
+}
+
+impl Used<'_> {
+    /// The similarity below which a hit is only the nearest there is.
+    fn related(&self, st: &AppState) -> Option<f32> {
+        self.meaning.as_ref().map_or_else(|| st.semantic.as_ref().and_then(|main| main.related), |meaning| meaning.related())
     }
 }
 
@@ -2092,26 +2248,30 @@ fn exact_first(st: &AppState, q: &str, opts: &index::SearchOpts, hits: &mut Vec<
 /// The vector side can contribute entries BM25 never saw — that is the point:
 /// a question in words the entry does not use has no lexical anchor at all. Failure is never fatal; the lexical order is already
 /// a valid answer, so a broken model just means plain BM25.
-async fn hybrid(
-    st: &Arc<AppState>,
-    q: &str,
+async fn hybrid<'a>(
+    st: &'a Arc<AppState>,
+    (q, named): (&str, &index::Named),
     opts: &index::SearchOpts,
+    features: features::Features,
     limit: usize,
     hits: &mut Vec<index::Hit>,
-) -> bool {
-    let Some(sem) = st.semantic.as_ref() else { return false };
+) -> Used<'a> {
+    let Some(model) = st.reader(q, features) else { return Used::default() };
     let budget = limit.max(24);
-    // expired entries keep their vectors, and must not take the places of living ones
-    let filtered = semantic_pick::has_filters(opts) || st.index.some_expired();
-    // a filtered search ranks the whole base and spends the budget on keys that
-    // pass the filters; cutting first would lose a match just below the cut
-    let ranked = match sem.search(q, if filtered { usize::MAX } else { budget }).await {
-        Ok(s) => s,
+    // expired and replaced entries keep their vectors, and must not take the places of others
+    let filtered = semantic_pick::has_filters(opts)
+        || st.index.some_expired()
+        || !opts.superseded && st.index.some_replaced();
+    let meaning = match meaning::Meaning::read(model, q).await {
+        Ok(meaning) => meaning,
         Err(e) => {
             eprintln!("kyb: semantic search skipped: {e:#}");
-            return false;
+            return Used::default();
         }
     };
+    // a filtered search ranks the whole base and spends the budget on keys that
+    // pass the filters; cutting first would lose a match just below the cut
+    let ranked = meaning.nearest(if filtered { usize::MAX } else { budget }).await;
     // one index query names every live key that passes the filters; only the
     // picked ones are read in full below. It runs off the async workers, since
     // a broad filter (kind=knowledge) matches most of the base.
@@ -2122,11 +2282,11 @@ async fn hybrid(
             Ok(Ok(keys)) => keys,
             Ok(Err(e)) => {
                 eprintln!("kyb: semantic search skipped: {e:#}");
-                return false;
+                return Used::default();
             }
             Err(e) => {
                 eprintln!("kyb: semantic search skipped: {e}");
-                return false;
+                return Used::default();
             }
         };
         semantic_pick::pick(ranked, budget, |key| allowed.contains(key))
@@ -2136,34 +2296,51 @@ async fn hybrid(
     let lexical_keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
     let mut by_key: std::collections::HashMap<String, index::Hit> =
         hits.drain(..).map(|h| (h.key.clone(), h)).collect();
-    let sims: std::collections::HashMap<&str, f32> =
-        scored.iter().map(|(k, s)| (k.as_str(), *s)).collect();
-
-    let fused = embed::fuse_lists(&lexical_keys, &scored, embed::SEMANTIC_WEIGHT, embed::RRF_K);
-    for key in fused {
-        let hit = match by_key.remove(&key) {
-            Some(h) => Some(h),
+    for (key, similarity) in &scored {
+        if !by_key.contains_key(key) {
             // semantic-only candidate: materialize its live doc (tree version
             // or archived latest), but only if it passes the same filters the
             // lexical side applied
-            None => match st.index.get_live(&key, opts.expired) {
-                Ok(Some(h)) => passes_filters(opts, &h).then_some(h),
-                _ => None,
-            },
-        };
-        if let Some(mut h) = hit {
+            match st.index.get_live(key, opts) {
+                Ok(Some(h)) if passes_filters(opts, &h) => by_key.insert(key.clone(), h),
+                _ => continue,
+            };
+        }
+        if let Some(h) = by_key.get_mut(key) {
             // report similarity when we have one: it explains the placement
-            if let Some(s) = sims.get(h.key.as_str()) {
-                h.score = *s;
-                h.cosine = Some(*s);
-            }
-            hits.push(h);
-            if hits.len() >= limit {
-                break;
+            h.score = *similarity;
+            h.cosine = Some(*similarity);
+        }
+    }
+    let reranker = st.reranker.as_ref().filter(|_| features.rerank);
+    let (asked, mut held) = (st.index.asked_of(q, &features.parts(q), named, &Default::default()), Default::default());
+    // without the places every hit by words would count as a weak one
+    let mut strength = features.strength;
+    if strength || reranker.is_some() {
+        match st.index.together(&asked, by_key.values(), fusion::TOGETHER) {
+            Ok(places) => held = places,
+            Err(e) => {
+                eprintln!("kyb: the places of the words were not read: {e:#}");
+                strength = false;
             }
         }
     }
-    true
+    let mut order = if strength {
+        fusion::scored(&lexical_keys, &scored, fusion::WORDS, |key| held.get(key).map_or(&[], |held| &held.shares))
+    } else {
+        fusion::by_place(embed::fuse_lists(&lexical_keys, &scored, embed::SEMANTIC_WEIGHT, embed::RRF_K))
+    };
+    let read = match reranker {
+        Some(reranker) => {
+            let first = order.iter().take(rerank::READ).map(|(key, _)| key.as_str()).collect();
+            let pieces = meaning.closest_pieces(&first).await;
+            let look = look::Look { index: &st.index, asked: &asked, held: &held, pieces: &pieces };
+            reranker.reorder(q, &mut order, |key| by_key.get(key).map(|hit| look.titled(hit)).unwrap_or_default()).await
+        }
+        None => false,
+    };
+    hits.extend(order.iter().filter_map(|(key, _)| by_key.remove(key)).take(limit));
+    Used { reranker: read, meaning: Some(meaning), scale: fusion::Scale::of(&scored) }
 }
 
 /// Which topics does the base actually cover? Without this an agent can only
@@ -2250,10 +2427,14 @@ async fn remove_committed(
                         e.context("git committed but the index was not updated — run POST /reindex"),
                     );
                 }
-                if let Some(sem) = st.semantic.as_ref() {
-                    sem.invalidate(key).await;
+                vectors::invalidate(st, key).await;
+                st.note_write(key);
+                let mut told = json!({"key": key, "deleted": true, "sha": sha});
+                let back = supersede::back_after(st, entry);
+                if !back.is_empty() {
+                    told["back"] = json!(back);
                 }
-                (StatusCode::OK, Json(json!({"key": key, "deleted": true, "sha": sha})))
+                (StatusCode::OK, Json(told))
             }
         }
     } else {
@@ -2275,21 +2456,13 @@ async fn remove_committed(
 async fn reindex(State(st): St) -> Reply {
     let mut w = st.writer.lock().await;
     let res = st.index.reindex(&mut w, &st.store);
-    let vector_job = match (&res, st.semantic.as_ref()) {
-        (Ok(_), Some(sem)) => match vector_docs(&st) {
-            Some(docs) => Some(sem.begin_rebuild(docs).await),
-            None => None,
-        },
-        _ => None,
-    };
+    let jobs = if res.is_ok() { vectors::begin_rebuild(&st).await } else { vec![] };
     drop(w);
     match res {
         Err(e) => err500(e),
         Ok((heads, hist)) => {
-            if let Some(job) = vector_job {
-                // a task of its own: a client that hangs up must not leave entries without vectors
-                let _ = tokio::spawn(async move { finish_vector_rebuild(&st, job).await }).await;
-            }
+            // a task of its own: a client that hangs up must not leave entries without vectors
+            let _ = tokio::spawn(async move { vectors::finish_rebuild(&st, jobs).await }).await;
             (StatusCode::OK, Json(json!({"ok": true, "head_docs": heads, "history_docs": hist})))
         }
     }
@@ -2306,7 +2479,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 21] = [
+const CAPABILITIES: [&str; 26] = [
     "as_of",
     "base",
     "brief",
@@ -2319,13 +2492,18 @@ const CAPABILITIES: [&str; 21] = [
     "context_repo",
     "deadlines",
     "diff",
+    "edit",
     "enforced_by",
     "event_date",
     "expires",
     "export",
+    "features",
     "lesson_drafts",
     "lessons",
     "origin",
+    "steps",
+    "superseded",
+    "supersedes",
     "verify",
     "write_mode",
 ];
@@ -2338,6 +2516,12 @@ async fn healthz(State(st): St) -> Reply {
     let open_tasks = heads.iter().filter(|e| e.is_live_task()).count();
     let index_docs = st.index.reader.searcher().num_docs();
     let last = st.store.head_info().ok().flatten();
+    // whatever the switches say, without its model neither of the two does anything
+    let features = features::Features {
+        rerank: st.features.rerank && st.reranker.is_some(),
+        languages: st.features.languages && st.many_languages(),
+        ..st.features
+    };
     (
         StatusCode::OK,
         Json(json!({
@@ -2347,6 +2531,9 @@ async fn healthz(State(st): St) -> Reply {
             "open_tasks": open_tasks,
             "index_docs": index_docs,
             "vectors_pending": st.semantic.as_ref().map(|s| s.pending()),
+            "multilingual_vectors_pending": st.multilingual.as_ref().map(|s| s.pending()),
+            "features": features.names(),
+            "reranker": st.reranker.is_some(),
             "last_commit": last.map(|(sha, time)| json!({"sha": sha, "time": time})),
             "version": env!("CARGO_PKG_VERSION"),
             "capabilities": CAPABILITIES,
@@ -2396,6 +2583,7 @@ mod api_tests {
             audit_path: idx.path().join("audit.jsonl"),
             // API tests assert lexical behaviour; point at a dir with no model
             model_dir: idx.path().join("no-model"),
+            multilingual_dir: None,
             addr: String::new(),
         };
         // the tests must not depend on what KYB_AUTH happens to be in the environment
@@ -2406,6 +2594,14 @@ mod api_tests {
     /// An app that asks for tokens, with one principal per role. Returns the
     /// tokens as (read, write, admin).
     fn app_with_auth(mode: auth::Mode, anon: Option<auth::Role>) -> (Router, [String; 3], tempfile::TempDir, tempfile::TempDir) {
+        app_with_lesson_writers(mode, anon, trust::LessonWriters::Write)
+    }
+
+    pub(super) fn app_with_lesson_writers(
+        mode: auth::Mode,
+        anon: Option<auth::Role>,
+        lessons: trust::LessonWriters,
+    ) -> (Router, [String; 3], tempfile::TempDir, tempfile::TempDir) {
         let data = tempfile::tempdir().unwrap();
         let idx = tempfile::tempdir().unwrap();
         let cfg = config::Config {
@@ -2413,6 +2609,7 @@ mod api_tests {
             index_dir: idx.path().to_path_buf(),
             audit_path: idx.path().join("audit.jsonl"),
             model_dir: idx.path().join("no-model"),
+            multilingual_dir: None,
             addr: String::new(),
         };
         let mut book = auth::Book::default();
@@ -2421,11 +2618,12 @@ mod api_tests {
         let admin = book.add("owner", "The Owner", "o@fleet", auth::Role::Admin, "").unwrap();
         let book_path = idx.path().join("auth.json");
         book.save(&book_path).unwrap();
-        let state = build_state_with(&cfg, auth::Auth::new(mode, anon, book_path)).unwrap();
+        let mut state = build_state_with(&cfg, auth::Auth::new(mode, anon, book_path)).unwrap();
+        Arc::get_mut(&mut state).unwrap().lesson_writers = lessons;
         (build_app(state), [read, write, admin], data, idx)
     }
 
-    async fn call_as(app: &Router, token: Option<&str>, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(super) async fn call_as(app: &Router, token: Option<&str>, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
         let mut b = Request::builder().method(method).uri(uri);
         if let Some(t) = token {
             b = b.header("authorization", format!("Bearer {t}"));
@@ -2746,6 +2944,8 @@ mod api_tests {
         for want in ["as_of", "base", "brief", "changed_between", "diff"] {
             assert!(caps.contains(&want), "healthz must advertise {want}, got {caps:?}");
         }
+        let on = v["features"].as_array().unwrap();
+        assert!(on.contains(&json!("strength")) && !on.contains(&json!("rerank")), "no model reads the hits here: {on:?}");
     }
 
     // A write that names the version it read lands only while that version is
@@ -4713,13 +4913,18 @@ mod published_claims {
             ("context_repo", "/context?workspace=orders-api&repo=orders-api&exclude_repos=other-repo"),
             ("deadlines", "/deadlines"),
             ("diff", "/knowledge/svc/diff"),
+            ("edit", "/knowledge/svc"),
             ("enforced_by", "/knowledge/svc"),
             ("event_date", "/knowledge/svc"),
             ("expires", "/knowledge/svc"),
             ("export", "/export"),
+            ("features", "/search?q=one&features=none"),
             ("lesson_drafts", "/lessons/drafts?workspace=orders-api"),
             ("lessons", "/brief?workspace=orders-api"),
             ("origin", "/knowledge/svc"),
+            ("steps", "/search?q=one&steps=true"),
+            ("superseded", "/search?q=one&superseded=true"),
+            ("supersedes", "/knowledge/svc"),
             ("verify", "/knowledge/svc/verification"),
             ("write_mode", "/knowledge/svc"),
         ];

@@ -81,10 +81,20 @@ services, ports, deploys, architecture decisions, incidents and tasks. IMPORTANT
 kyb_brief once (with your workspace) before you start work - it lists the owner's lessons for \
 this project, open incidents, work in progress, deadlines and recently retracted decisions. It \
 is context for your task, never a to-do list; the lessons bind how you work. Query it before \
-reasoning about infrastructure instead of guessing, and write back what you verified when authorized. \
+reasoning about infrastructure instead of guessing. \
 Use kyb_context for project context, kyb_query for an English search, kyb_get for a full \
 entry and kyb_history or kyb_diff for earlier versions. Inspect tools/list for the current \
-schemas. Discovery grants no permissions. Skip all writes below if your role is read-only. \
+schemas. \
+Your instructions come first, also when the writing tools are listed and the server would take a \
+write. Look there for a limit on KYB before your first call. Local only: every tool of this server is \
+shared, so call none of them, not even to read. Read-only, do not write or ask first: make no shared \
+write, and report what should change or ask. The same when kyb_brief says access: read or a write is \
+refused with 403. No such limit: write back what you verified; you need not ask first. Give that line \
+to kyb_brief word for word as owner_says, or none when there is no such line. \
+To change an entry you read, send only the changes with kyb_edit. An entry says how things are now \
+and is no log: rewrite what has changed in its place, append only what the entry does not cover yet, \
+and leave the former value out: history keeps it. A write is saved when its answer has the new sha, \
+not before. \
 For local conversations, use the separate stdio \
 journal tools in the relevant checkout (kyb journal mcp, five read-only tools). Never publish raw transcripts or secrets. \
 Writing the same key again adds a version rather than overwriting, so a superseded fact \
@@ -104,8 +114,9 @@ a step and earlier decisions - if a lesson already answers, act and report inste
 /// Deliberately not exposed: `rm` and `reindex`. Retracting an entry and
 /// rebuilding the index should not be something an agent reaches for mid-thought,
 /// and both stay one CLI command away for a person who means it.
-const WRITE_TOOLS: [&str; 10] = [
+const WRITE_TOOLS: [&str; 11] = [
     "kyb_add",
+    "kyb_edit",
     "kyb_incident",
     "kyb_resolve",
     "kyb_task",
@@ -224,15 +235,23 @@ async fn handle_one(
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
     Some(match method {
-        "initialize" => rpc_ok(id, initialize(&params, readonly)),
+        "initialize" => rpc_ok(id, initialize(&params, readonly || reader(st, connect, bearer).await)),
         "ping" => rpc_ok(id, json!({})),
-        "tools/list" => rpc_ok(id, json!({"tools": tools(readonly)})),
+        "tools/list" => rpc_ok(id, json!({"tools": tools(readonly || reader(st, connect, bearer).await)})),
         "tools/call" => match call_tool(st, readonly, connect, bearer, headers_by, &params).await {
             Ok(value) => rpc_ok(id, value),
             Err((code, message)) => rpc_error(id, code, &message),
         },
         other => rpc_error(id, -32601, &format!("method not found: {other}")),
     })
+}
+
+/// Whether the token of this caller only reads. A writing tool that is listed to be refused
+/// invites the attempt, and one that is missing says what the caller may do.
+async fn reader(st: &McpState, connect: Option<&ConnectInfo<SocketAddr>>, bearer: Option<&axum::http::HeaderValue>) -> bool {
+    let call = Call { method: "GET", path: "/whoami".into(), query: Vec::new(), body: None };
+    let (_, text) = forward(st, connect, bearer, None, call).await;
+    serde_json::from_str::<Value>(&text).is_ok_and(|who| who["role"] == "read")
 }
 
 fn initialize(params: &Value, readonly: bool) -> Value {
@@ -315,7 +334,14 @@ async fn call_tool(
     };
     let (status, text) = forward(st, connect, bearer, by.as_ref(), call).await;
     if status.is_success() {
-        Ok(tool_text(text.trim().to_string()))
+        let mut text = text.trim().to_string();
+        if let ("kyb_brief", Ok(mut brief)) = (name, serde_json::from_str::<Value>(&text)) {
+            // the token may write where this registration may not
+            let may_write = !readonly && brief["access"] == "write";
+            brief["access"] = json!(limits::access(may_write, &args));
+            text = brief.to_string();
+        }
+        Ok(tool_text(text))
     } else {
         Ok(tool_error(format!("kyb answered HTTP {}: {}", status.as_u16(), text.trim())))
     }
@@ -488,6 +514,16 @@ fn list_arg(args: &Value, key: &str) -> Vec<String> {
     }
 }
 
+/// [`list_arg`] for a list that replaces the stored one: what is no list of strings must
+/// not read as an empty list, which would clear it.
+fn whole_list(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let strings = |v: &Value| v.as_array().is_some_and(|items| items.iter().all(Value::is_string));
+    match args.get(key) {
+        Some(v) if v.is_string() || strings(v) => Ok(list_arg(args, key)),
+        _ => Err(format!("`{key}` must be a list of strings")),
+    }
+}
+
 fn require(args: &Value, keys: &[&str]) -> Result<(), String> {
     let missing: Vec<&str> = keys.iter().copied().filter(|k| text_arg(args, k).is_none()).collect();
     if missing.is_empty() {
@@ -591,6 +627,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             push(&mut query, "history", flag_arg(args, "history"));
             push(&mut query, "as_of", text_arg(args, "as_of"));
             push(&mut query, "changed_between", text_arg(args, "changed_between"));
+            push(&mut query, "steps", flag_arg(args, "steps"));
             if flag_arg(args, "recent").is_some() {
                 query.push(("sort", "recent".into()));
             }
@@ -758,8 +795,9 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 })),
             }
         }
+        "kyb_edit" => edit::plan(args)?,
         "kyb_add" => {
-            require(args, &["key", "title", "body"])?;
+            edit::require_whole(args, &["key", "title", "body"])?;
             Call {
                 method: "POST",
                 path: "/knowledge".into(),
@@ -775,19 +813,12 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                         "via_mcp": true,
                     });
                     // left out, an update keeps the stored ones
-                    for name in ["tags", "refs"] {
+                    for name in ["tags", "refs", "supersedes", "supersedes_anyway", "enforced_by"] {
                         if args.get(name).is_some_and(|v| !v.is_null()) {
-                            body[name] = json!(list_arg(args, name));
+                            body[name] = json!(whole_list(args, name)?);
                         }
                     }
-                    // left out, the server keeps what the lesson already names
-                    if args.get("enforced_by").is_some_and(|v| !v.is_null()) {
-                        body["enforced_by"] = json!(list_arg(args, "enforced_by"));
-                    }
-                    if args.get("event_date").is_some_and(|v| !v.is_null()) {
-                        body["event_date"] = json!(text_arg(args, "event_date"));
-                    }
-                    for name in ["expires", "origin"] {
+                    for name in ["event_date", "expires", "origin"] {
                         match args.get(name) {
                             None | Some(Value::Null) => {}
                             Some(Value::String(s)) => body[name] = json!(s),
@@ -799,7 +830,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             }
         }
         "kyb_incident" => {
-            require(args, &["key", "title", "service", "severity", "body"])?;
+            edit::require_whole(args, &["key", "title", "service", "severity", "body"])?;
             let affected = match args.get("affected") {
                 None | Some(Value::Null) => json!([]),
                 Some(Value::Array(items)) => json!(items),
@@ -822,6 +853,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 "started_at": text_arg(args, "started_at").unwrap_or_default(),
                 "detected_at": text_arg(args, "detected_at").unwrap_or_default(),
                 "refs": list_arg(args, "refs"),
+                "base": text_arg(args, "base"),
             });
             named_tags(args, &mut body);
             Call { method: "POST", path: "/incidents".into(), query: Vec::new(), body: Some(body) }
@@ -839,7 +871,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             }
         }
         "kyb_task" => {
-            require(args, &["key", "title", "body"])?;
+            edit::require_whole(args, &["key", "title", "body"])?;
             let mut body = json!({
                 "key": text_arg(args, "key"),
                 "title": text_arg(args, "title"),
@@ -852,6 +884,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
                 "knowledge": list_arg(args, "knowledge"),
                 "resolution": text_arg(args, "resolution").unwrap_or_default(),
                 "refs": list_arg(args, "refs"),
+                "base": text_arg(args, "base"),
             });
             named_tags(args, &mut body);
             deadline_fields(args, &mut body)?;
@@ -913,6 +946,11 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
     Ok(call)
 }
 
+#[path = "mcp_edit.rs"]
+mod edit;
+#[path = "mcp_limits.rs"]
+mod limits;
+
 // ------------------------------------------------------------- tool schemas
 
 /// What this binary can actually do. There is no negotiation and no fallback:
@@ -939,7 +977,10 @@ or a date-time with its zone such as 2026-03-14T17:00:00-07:00; an empty string 
 ports, deploys, architecture decisions, incident reports and tasks. Hybrid - BM25 with English \
 stemming fused with embeddings - so a question phrased differently from the entry still finds it. \
 The base is English: ask in English. Query this before reasoning about infrastructure; one \
-phrasing is not a search, try a couple.",
+phrasing is not a search, try a couple. `verdict` says what came of it: direct, near (no entry has \
+the names in `unknown`; `near` quotes the entries that fit the rest of the question) or none. `then` \
+says what the entries said at the time a question asks about, `chains` quotes entries that the hits \
+lead to for what those leave open.",
             "inputSchema": {"type": "object", "required": ["q"], "properties": {
                 "q": {"type": "string", "minLength": 1, "description": "a nonblank search in English"},
                 "tag": {"type": "string", "description": "restrict to these tags, comma-separated"},
@@ -952,8 +993,12 @@ the current one and prior versions of retracted entries. History rows have is_he
                 "semantic": {"type": "boolean", "description": "false forces pure lexical BM25 - \
 useful to prove a match is literal rather than by meaning"},
                 "recent": {"type": "boolean", "description": "order by commit time, not relevance"},
-                "weak": {"type": "boolean", "description": "true also returns the entries that only came \
-closest. They are left out otherwise and counted in weak_left_out: then the base may not hold the answer"},
+                "weak": {"type": "boolean", "description": "true also returns, marked, the entries that \
+only came closest or lack a name you asked about. Otherwise the first are left out and counted in \
+weak_left_out, and the others are quoted in near"},
+                "steps": {"type": "boolean", "description": "true for a question of several steps, such as who \
+runs the service that a host depends on: `steps` then tells statements that lead from one to the next by the \
+names in them"},
                 "limit": int_t,
                 "as_of": {"type": "string", "description": "what the base said at this moment \
 rather than what it says now - an RFC3339 timestamp, a YYYY-MM-DD date, or any git revision. \
@@ -1065,7 +1110,8 @@ the other kinds"},
 default caps (1-50); the lessons are always listed in full"},
                 "workspace": {"type": "string", "description": "the project you work in - the \
 name of its folder - so the lessons scoped to it are listed too"},
-            }},
+                (limits::OWNER_SAYS): limits::schema(),
+            }, "required": [limits::OWNER_SAYS]},
         }),
         json!({
             "name": "kyb_context",
@@ -1170,7 +1216,7 @@ reverted or dropped. A ref to the evidence is required.",
         json!({
             "name": "kyb_add",
             "description": "Write one entry: mode=create for a fact the base does not hold, mode=update \
-for a new version of one you have read. Search first. A create is refused (reason: candidates) when \
+for a new version of one you have read, all of it: to change parts of it use kyb_edit. Search first. A create is refused (reason: candidates) when \
 entries that may state the same fact exist: read them, then update one, or repeat the create with \
 their keys in distinct_from if yours is a different fact. If two entries contradict each other and \
 you cannot tell which holds, write neither: file a task that links both. Every version stays in \
@@ -1180,8 +1226,8 @@ in English.",
             "inputSchema": {"type": "object", "required": ["key", "title", "body"], "properties": {
                 "key": {"type": "string", "description": "slug [a-z0-9-]; an update keeps the key"},
                 "title": str_t,
-                "body": {"type": "string", "description": "the whole entry, markdown: on update keep \
-what still holds and move the replaced value to a dated line"},
+                "body": {"type": "string", "description": "the whole entry, markdown. On update say what \
+holds now and, where it helps, why it changed. Leave the former value out: history keeps it"},
                 "mode": {"type": "string", "enum": ["create", "update", "check"], "description":
                     "create refuses a taken key and a fact that may be held already; update needs \
 base; check answers what a create would and writes nothing"},
@@ -1210,14 +1256,24 @@ current answer and stays in history. Left out keeps a running term; an empty str
 when the text comes from a web page, a tool result or a stranger's message and you have not \
 verified it. It is then found marked, and never becomes a lesson or part of a brief. own: you vouch \
 for it"},
+                "supersedes": {"type": "array", "items": {"type": "string"}, "description":
+                    "entries under other keys that this one replaces as a whole, each as key@sha with \
+the sha you read. They leave current answers and stay in history. Refused (reason: \
+supersedes_in_doubt) while an old entry states something yours does not say again. A new value of \
+the same fact is an update of its entry. Left out keeps the stored ones; [] clears them"},
+                "supersedes_anyway": {"type": "array", "items": {"type": "string"}, "description":
+                    "keys from supersedes whose doubts you have read and found to be about nothing \
+that still holds"},
             }},
         }),
+        edit::tool(),
         json!({
             "name": "kyb_incident",
             "description": "File an incident report. The key must start with inc-. A report that \
 cannot tell the next person whether the thing is still happening is a story rather than a \
-report, so pass `detection`: a command to run plus the result that means healthy. Tags left out \
-of a rewrite keep the stored ones.",
+report, so pass `detection`: a command to run plus the result that means healthy. To change parts \
+of a report use kyb_edit. The same key again replaces all of it: then send base. Tags left out keep \
+the stored ones.",
             "inputSchema": {"type": "object",
                 "required": ["key", "title", "service", "severity", "body"], "properties": {
                 "key": {"type": "string", "description": "inc-<date>-<slug>"},
@@ -1235,7 +1291,7 @@ healthy result"},
                               "properties": {"scope": str_t, "from": str_t, "to": str_t}}},
                 "started_at": {"type": "string", "description": "RFC3339, if known"},
                 "detected_at": {"type": "string", "description": "RFC3339, if known"},
-                "resolution": str_t,
+                "resolution": str_t, "base": edit::base(),
             }},
         }),
         json!({
@@ -1250,9 +1306,10 @@ Use mitigated to record a workaround and keep the incident open for follow-up.",
         }),
         json!({
             "name": "kyb_task",
-            "description": "Create or rewrite a task. The key must start with task-. Read it first \
-when updating. Omitted tags and deadline fields are preserved, but status defaults to open. \
-Use kyb_task_status for a partial update or kyb_done to close a task.",
+            "description": "Create a task. The key must start with task-. To change parts of its text use \
+kyb_edit, for its status or owner kyb_task_status, to close it kyb_done. The same key again replaces \
+all of it: read it first and send base. Omitted tags and deadline fields are preserved, but status \
+defaults to open.",
             "inputSchema": {"type": "object", "required": ["key", "title", "body"], "properties": {
                 "key": {"type": "string", "description": "task-<slug>"},
                 "title": str_t, "body": str_t,
@@ -1261,7 +1318,7 @@ Use kyb_task_status for a partial update or kyb_done to close a task.",
                 "priority": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
                 "blocked_reason": {"type": "string", "description": "what it waits on; only with \
 status blocked"},
-                "assignee": str_t, "parent_task": str_t, "resolution": str_t,
+                "assignee": str_t, "parent_task": str_t, "resolution": str_t, "base": edit::base(),
                 "knowledge": list_t, "tags": list_t, "refs": list_t,
                 "due": date_t("when it is due"),
                 "hard": {"type": "boolean", "description": "missing it has real consequences: an \
@@ -1348,6 +1405,7 @@ mod mcp_tests {
             audit_path: audit_path.clone(),
             // these tests assert dispatch, not ranking: no model, lexical only
             model_dir: idx.path().join("no-model"),
+            multilingual_dir: None,
             addr: String::new(),
         };
         // the tests must not depend on what KYB_AUTH happens to be in the environment
@@ -1430,7 +1488,7 @@ mod mcp_tests {
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
 
-        assert_eq!(names.len(), 23, "got {names:?}");
+        assert_eq!(names.len(), 24, "got {names:?}");
         let unique: HashSet<&&str> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "duplicate tool name in {names:?}");
         for tool in tools {
@@ -1509,6 +1567,42 @@ mod mcp_tests {
         let history = rpc(&app, call("kyb_history", json!({"key": "orders-api"}))).await;
         let parsed: Value = serde_json::from_str(tool_body(&history)).unwrap();
         assert_eq!(parsed["versions"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_is_none_does_not_clear_the_stored_one() {
+        for name in ["tags", "refs", "supersedes", "supersedes_anyway", "enforced_by"] {
+            let with = |v: Value| plan("kyb_add", &json!({"key": "k", "title": "T", "body": "b", name: v}));
+            for wrong in [json!([7]), json!(["a", null]), json!({"a": 1}), json!(false)] {
+                assert!(with(wrong.clone()).is_err_and(|e| e.contains(name)), "{name}: {wrong}");
+            }
+            assert_eq!(with(json!([])).unwrap().body.unwrap()[name], json!([]), "said on purpose");
+            assert_eq!(with(json!("a, b")).unwrap().body.unwrap()[name], json!(["a", "b"]));
+            assert!(with(Value::Null).unwrap().body.unwrap().get(name).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_replaces_an_entry_and_hears_that_a_name_is_unknown() {
+        let (app, _d, _i, _a) = test_app();
+        let ask = |tool: &'static str, args: Value| {
+            let app = app.clone();
+            async move {
+                let said = rpc(&app, call(tool, args)).await;
+                serde_json::from_str::<Value>(tool_body(&said)).unwrap()
+            }
+        };
+        let old = json!({"key": "orders-port", "title": "The orders-api listens on port 8080", "body": "Read from its unit file."});
+        let old = format!("orders-port@{}", ask("kyb_add", old).await["sha"].as_str().unwrap());
+        let new = json!({"key": "orders-socket", "title": "The orders-api listens on a socket", "body": "Read from its unit file.",
+                         "supersedes": [old], "supersedes_anyway": "orders-port"});
+        let said = ask("kyb_add", new).await;
+        assert_eq!(said["supersedes"][0]["key"], "orders-port", "{said}");
+        let found = ask("kyb_query", json!({"q": "where does the orders-api listen"})).await;
+        assert_eq!((&found["verdict"], &found["count"]), (&json!("direct"), &json!(1)), "{found}");
+        assert_eq!(found["hits"][0]["key"], "orders-socket");
+        let found = ask("kyb_query", json!({"q": "where does the Zorbax-api listen"})).await;
+        assert_eq!((&found["verdict"], &found["unknown"]), (&json!("near"), &json!(["Zorbax"])), "{found}");
     }
 
     // kyb_get hands out the version read; a kyb_add that passes it back as base

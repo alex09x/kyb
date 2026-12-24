@@ -122,9 +122,13 @@ jobs:
         run: mitts test --locked golden_vector --nocapture
       # eval/search: fails when top-1 or recall@5 of the shipped search drops
       # below the floors in src/search_eval.rs, over all or, with the multilingual
-      # model, in any one language
+      # model, in any one language. scripts/eval-search.sh prints the tables. Without
+      # a model the test skips itself, so both have to be there
       - name: Search quality on the committed evaluation
-        run: mitts test --locked search_eval --nocapture
+        run: |
+          test -s model/model.onnx
+          test -s multilingual-model/model.onnx
+          mitts test --locked search_eval
       # Runners differ: some have VNNI, where 8-bit weights never saturate. The same test
       # binary also runs here as on a CPU of 2013 (X64_PRECISION in src/embed.rs).
       - name: Granite tells texts apart, also on an x86 CPU without VNNI
@@ -251,6 +255,8 @@ jobs:
           python3 scripts/test-journal-model.py "$ARCHIVE"
           python3 scripts/test-journal-agents.py "$ARCHIVE"
           python3 scripts/test-journal-recovery.py "$ARCHIVE"
+      - name: Exercise the CLI against a server that asks for tokens
+        run: KYB_SERVER_BIN=target/linux-client/bin/kyb-server bash scripts/test-cli-auth.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux-client-${{ matrix.machine }}

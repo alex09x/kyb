@@ -57,7 +57,7 @@ lines=$(wc -l < "$work/brief.txt")
 [ "$lines" -le 40 ] || fail "the brief is $lines lines: $(cat "$work/brief.txt")"
 for want in "DEADLINES: 8 overdue" "OPEN INCIDENTS (12)" "ACTIVE WORK (20)" "RECENTLY RETRACTED (8)" \
             "RECENTLY CHANGED (30)" "+7 more: kyb incidents" "+13 more: kyb tasks" "+3 more: kyb deadlines" \
-            "+25 more: kyb brief --limit N" "  Rejected approach "; do
+            "+25 more: kyb brief --limit N" "  Rejected approach " "Access: write, within"; do
   grep -qF -- "$want" "$work/brief.txt" || fail "no '$want' in: $(cat "$work/brief.txt")"
 done
 grep -q "what happened\|a wrong turn\|doing it" "$work/brief.txt" && fail "a body leaked into the brief"
@@ -68,10 +68,19 @@ curl -sf -H "x-kyb-today: 2026-03-10" "$KYB_URL/brief" > "$work/http.json"
 python3 - "$work/cli.json" "$work/http.json" <<'PY' || fail "--json differs from GET /brief"
 import json, sys
 a, b = (json.load(open(p)) for p in sys.argv[1:])
-assert sorted(a) == sorted(b) == ["changed", "deadlines", "incidents", "lessons", "retracted", "since", "today", "work"], (a, b)
+assert sorted(a) == sorted(b) == ["access", "changed", "deadlines", "incidents", "lessons", "retracted", "since", "today", "work"], (a, b)
 for s in ("deadlines", "incidents", "work", "retracted", "changed", "lessons"):
     assert a[s]["count"] == b[s]["count"] and [i["key"] for i in a[s]["items"]] == [i["key"] for i in b[s]["items"]], s
 PY
+
+# what the owner said to limit KYB is said back with what it means, and the server never hears of it
+"$cli" brief --owner-says '"KYB: local only"' > "$work/limited.txt"
+grep -qF 'Access: your instructions say of KYB here: "KYB: local only". This holds' "$work/limited.txt" && grep -qF 'a limit that is over? Then write as usual' "$work/limited.txt" || fail "--owner-says: $(head -3 "$work/limited.txt")"
+"$cli" brief --json --owner-says "Ask me first." | python3 -c 'import json, sys; assert "\"Ask me first.\"" in json.load(sys.stdin)["access"]' \
+  || fail "--owner-says is lost in --json"
+"$cli" brief | grep -qF "Access: write, within" || fail "without the flag the brief says what the token allows"
+"$cli" brief --owner-says none | grep -qF "Access: write, as you found no limit" || fail "none is no limit, and what counts as one is said"
+! grep -qi "local only\|ask me first" "$work/audit.jsonl" "$work/server.log" || fail "the owner's line reached the server"
 
 # filters reach every section
 "$cli" brief --tag edge --limit 2 > "$work/edge.txt"

@@ -24,6 +24,7 @@ mod daemon;
 mod derived;
 mod editor_hooks;
 mod fast;
+mod fit;
 pub mod git;
 mod global;
 mod history;
@@ -34,6 +35,7 @@ pub mod link;
 pub mod maintain;
 pub mod mcp;
 mod notes;
+mod owner;
 mod recovery;
 pub mod redact;
 mod revisions;
@@ -306,12 +308,13 @@ pub fn cli(args: &[String]) -> Result<i32> {
             print(&Value::from(commands::recent(&index::open(&repo)?, n)?));
         }
         "show" => {
-            let all = rest.iter().any(|a| a == "--all");
-            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--all").collect();
-            let session = rest.first().ok_or_else(|| anyhow!("usage: journal show [--all] SESSION [START [END]]"))?;
+            let [all, full] = ["--all", "--full"].map(|flag| rest.iter().any(|a| a == flag));
+            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--all" && *a != "--full").collect();
+            let session = rest.first().ok_or_else(|| anyhow!("usage: journal show [--all] [--full] SESSION [START [END]]"))?;
             let start = rest.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
             let seen = if all { None } else { Some(commands::seen(&index::open(&repo)?, session)?) };
-            print(&Value::from(commands::show(&repo, session, start, rest.get(2).and_then(|n| n.parse().ok()), seen.as_ref())));
+            let end = rest.get(2).and_then(|n| n.parse().ok());
+            print(&Value::from(commands::show(&repo, session, (start, end), seen.as_ref(), full, &[])));
         }
         "why" => {
             let arg = rest.first().map(String::as_str).unwrap_or("");

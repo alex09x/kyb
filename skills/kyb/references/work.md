@@ -51,8 +51,10 @@ anchor) · **Impact** · **Root cause** with confidence `verified|suspected|unkn
 **Actions log** (action + its verification) · **Follow-ups** as `- [ ]` checkboxes (the server
 counts open ones). Same rules as knowledge: canonical language, verified facts, no secrets.
 
-**Updating** = the same `kyb incident` with the same key (wholesale replace; server-stamped
-timeline fields are inherited). The whole timeline stays in `kyb history <key>`.
+**Updating** a part, such as the root cause or a line of the actions log, is
+[`kyb edit`](entries.md#write-and-update). The same `kyb incident` with the same key replaces all
+of it (server-stamped timeline fields are inherited): give the version you read with `--base`, or
+a change made since is lost. The whole timeline stays in `kyb history <key>`.
 
 ### Lifecycle: open → mitigated → resolved
 
@@ -71,8 +73,8 @@ kyb resolve inc-2026-07-22-orders-api-oom --status mitigated --resolution "Hourl
 or reassign them. Amend a closed report with another `kyb resolve`; re-filing the same key or
 parking it with `--status mitigated` reopens it.
 
-**After resolving, fold the durable lesson back into knowledge** (`kyb get` → extend →
-`kyb add`): knowledge is *what is true now*, an incident is *what happened*.
+**After resolving, fold the durable lesson back into knowledge** (`kyb get` →
+`kyb edit`): knowledge is *what is true now*, an incident is *what happened*.
 
 Incidents show up in plain `kyb query` (hits carry `kind`/`status`/`resolution`); narrow with
 `--kind incident [--status open] [--service X]`. **Resolutions are searchable** — "how did we
@@ -122,7 +124,7 @@ task from this base:
 `kyb task-status` is a **partial** update: it sends the status and nothing else. Title, body,
 tags, priority, `--knowledge` links and refs stay exactly as stored — you never have to fetch,
 re-paraphrase or resend the task you are claiming (which is how bodies get silently truncated).
-Rewriting the task itself is still `kyb task` with the same key.
+To change its text, tick off a step for example, use [`kyb edit`](entries.md#write-and-update).
 
 **The assignee label**: short, stable and reused across sessions (`agent-a`, `codex-cli`,
 `ops-rotation`, or your organization's ordinary responsible-person/team label). It must answer
@@ -148,9 +150,10 @@ still counted by `kyb health` (`open_tasks` = all three live statuses).
 | `--assignee` | optional: who holds it now — a short public label (≤80 chars, single line, no secrets). Empty = unclaimed, and it stays unclaimed; nothing infers an owner. Exact filter: `kyb tasks --assignee agent-a` (`?assignee=` on `/tasks` and `/search`). |
 | `--parent` | optional: the `task-` key this one hangs under; empty = top-level. Must be a valid `task-` key and cannot create a parent cycle (400). A parent that does not exist **yet** is allowed — a child may be filed first — and comes back as `unknown_parent` in the reply. Exact filter: `kyb tasks --parent <key>`. |
 
-Updating is the same `kyb task` with the same key (wholesale replace — resend `--priority`
-and `--tags` or they are wiped; the deadline fields below are the exception and are kept when
-left out); moving a task between live statuses is `kyb task-status` (partial, resends nothing).
+The same `kyb task` with the same key replaces all of the task: give the version you read with
+`--base`, and resend `--priority`, `--assignee`, `--knowledge` and `--refs`, or they are wiped.
+Tags and the deadline fields below are kept when left out. The answer names what a rewrite dropped.
+Moving a task between live statuses is `kyb task-status`, which resends nothing.
 Follow-ups from a resolved incident that deserve their own life → file them as tasks linked
 via `--knowledge`.
 

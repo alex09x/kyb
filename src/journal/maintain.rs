@@ -14,7 +14,7 @@
 //! the background at most once a week; `kyb-server journal gc` runs it by hand.
 
 use super::git::Repo;
-use super::index;
+use super::{index, install};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -76,8 +76,7 @@ pub fn maybe_gc(repo: &Repo) -> Result<()> {
     if !claim(&db, chrono::Utc::now().timestamp())? {
         return Ok(());
     }
-    let exe = std::env::current_exe()?;
-    Command::new(exe)
+    Command::new(install::own_exe()?)
         .args(["journal", "gc"])
         .current_dir(&repo.top)
         .stdin(Stdio::null())

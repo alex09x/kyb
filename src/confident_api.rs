@@ -90,7 +90,7 @@ async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
                     if found.len() >= LESSONS_IN_CHECK {
                         break;
                     }
-                    if let Ok(Some(h)) = st.index.get_live(&key, false) {
+                    if let Ok(Some(h)) = st.index.get_live(&key, &Default::default()) {
                         if is_lesson(&h) {
                             found.push(h);
                         }
@@ -104,6 +104,7 @@ async fn related_lessons(st: &AppState, gist: &str) -> Vec<Value> {
         tags: vec![crate::brief::LESSON_TAG.into()],
         kind: Some(crate::model::KIND_KNOWLEDGE.into()),
         limit: LESSONS_IN_CHECK,
+        plain: st.features.plain,
         ..Default::default()
     };
     for h in st.index.search(gist, &opts).unwrap_or_default().into_iter().filter(|h| h.is_head && is_lesson(h)) {

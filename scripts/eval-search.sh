@@ -5,7 +5,7 @@
 #       The committed evaluation: eval/search/base.jsonl (70 notes of an invented
 #       company) and eval/search/questions.tsv (85 questions with the keys that
 #       answer them). Prints top-1 and recall@5 for lexical, vector and fused
-#       search, then the fusion sweep the shipped constants were chosen from.
+#       search, then what changes when the words count more or less.
 #       Needs the embedding model: KYB_MODEL=<dir with model.onnx and
 #       tokenizer.json>, ./model by default.
 #

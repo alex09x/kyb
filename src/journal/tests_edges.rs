@@ -13,7 +13,7 @@
 
 use super::git::{Repo, NOTES_REF};
 use super::tests::{git, out, setup};
-use super::{capture, index, link, maintain, search};
+use super::{capture, index, install, link, maintain, search};
 use serde_json::json;
 
 #[test]
@@ -122,6 +122,12 @@ fn gc_is_claimed_once_and_not_on_the_first_reply() {
     assert!(maintain::claim(&db, later + 86400).unwrap());
     maintain::gc(&t.repo).unwrap();
     assert!(!maintain::claim(&db, chrono::Utc::now().timestamp() + 2 * 86400).unwrap());
+}
+
+#[test]
+fn a_test_never_starts_its_own_binary_in_the_background() {
+    // "journal embed-pending" names tests to a test binary, not a command
+    assert!(install::own_exe().is_err());
 }
 
 #[test]

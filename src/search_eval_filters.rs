@@ -45,6 +45,7 @@ async fn search_eval_a_filtered_match_below_the_vector_cut_is_found() {
         index_dir: idx.path().to_path_buf(),
         audit_path: idx.path().join("audit.jsonl"),
         model_dir: model.clone().into(),
+        multilingual_dir: None,
         addr: String::new(),
     };
     let st = build_state_with(&cfg, auth::Auth::off()).unwrap();

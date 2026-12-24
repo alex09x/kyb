@@ -15,7 +15,7 @@
 //! Reranking a lexical top-K with vectors is a common pattern;
 //! here the vectors also *retrieve*, because a question with no lexical anchor at all
 //! gives BM25 nothing to rank — an empty result set cannot be reordered into a
-//! good one. Both lists are then fused by reciprocal rank.
+//! good one. fusion.rs joins the two lists into one order.
 //!
 //! Entirely optional: with no model on disk the service runs lexical-only.
 
@@ -128,6 +128,20 @@ pub struct Embedder {
     needs_token_types: bool,
 }
 
+/// An ONNX model with `threads` threads per run.
+pub(crate) fn session(model: &Path, threads: usize) -> Result<ort::session::Session> {
+    ort::session::Session::builder()
+        .map_err(|e| anyhow!("ort builder: {e}"))?
+        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
+        .map_err(|e| anyhow!("ort opt level: {e}"))?
+        .with_intra_threads(threads)
+        .map_err(|e| anyhow!("ort threads: {e}"))?
+        .with_config_entry(X64_PRECISION.0, X64_PRECISION.1)
+        .map_err(|e| anyhow!("ort precision: {e}"))?
+        .commit_from_file(model)
+        .map_err(|e| anyhow!("load {}: {e}", model.display()))
+}
+
 impl Embedder {
     /// With `threads` ONNX Runtime threads per run.
     fn load_with(dir: &Path, threads: usize) -> Result<Embedder> {
@@ -136,16 +150,7 @@ impl Embedder {
         if !model.exists() || !tok.exists() {
             return Err(anyhow!("no model.onnx/tokenizer.json in {}", dir.display()));
         }
-        let session = ort::session::Session::builder()
-            .map_err(|e| anyhow!("ort builder: {e}"))?
-            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
-            .map_err(|e| anyhow!("ort opt level: {e}"))?
-            .with_intra_threads(threads)
-            .map_err(|e| anyhow!("ort threads: {e}"))?
-            .with_config_entry(X64_PRECISION.0, X64_PRECISION.1)
-            .map_err(|e| anyhow!("ort precision: {e}"))?
-            .commit_from_file(&model)
-            .map_err(|e| anyhow!("load {}: {e}", model.display()))?;
+        let session = session(&model, threads)?;
         let mut tokenizer = tokenizers::Tokenizer::from_file(&tok)
             .map_err(|e| anyhow!("load {}: {e}", tok.display()))?;
         let truncation = tokenizers::TruncationParams {
@@ -511,6 +516,8 @@ pub struct Semantic {
     /// Below it an entry is near the question only because something has to be nearest.
     /// None: not measured for this model, so nothing is called weak.
     pub related: Option<f32>,
+    /// Whether it knows other languages than English.
+    pub multilingual: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -571,6 +578,7 @@ impl Semantic {
         Ok(Semantic {
             same_topic: embedder.recipe.map_or(SAME_TOPIC, |r| r.same_topic),
             related: embedder.recipe.map_or(Some(RELATED), |r| r.related),
+            multilingual: embedder.recipe.is_some(),
             pending: AtomicUsize::new(0),
             embedder: tokio::sync::Mutex::new(embedder),
             vectors: tokio::sync::RwLock::new(VectorState::default()),
@@ -688,33 +696,61 @@ impl Semantic {
     }
 
     /// Keys most similar to the query, best first. An entry is as similar as its closest piece.
+    #[cfg(test)]
     pub async fn search(&self, query: &str, top: usize) -> Result<Vec<(String, f32)>> {
-        self.nearest(query, top, usize::MAX).await
+        Ok(self.nearest(&self.embed_query(query).await?, top, usize::MAX).await)
     }
 
     /// The same by the head of each entry alone: is the entry as a whole about this?
     /// `same_topic` is a bar for this similarity; some paragraph of a long entry
     /// clears it far more easily.
     pub async fn search_heads(&self, query: &str, top: usize) -> Result<Vec<(String, f32)>> {
-        self.nearest(query, top, 1).await
+        Ok(self.nearest(&self.embed_query(query).await?, top, 1).await)
     }
 
-    async fn nearest(&self, query: &str, top: usize, pieces: usize) -> Result<Vec<(String, f32)>> {
-        let qv = self.embedder.lock().await.embed_query(query)?;
+    /// How similar each of `keys` is to the question. None for one without a vector.
+    pub async fn similarity(&self, question: &[f32], keys: &[&str]) -> Vec<Option<f32>> {
+        let wanted: HashSet<&str> = keys.iter().copied().collect();
         let state = self.vectors.read().await;
-        let closest = |v: &[Vec<f32>]| v.iter().take(pieces).map(|p| cosine(&qv, p)).fold(f32::MIN, f32::max);
+        let found = state.vectors.iter().filter(|(key, _)| wanted.contains(key.as_str()));
+        let near: HashMap<&str, f32> = found.map(|(key, pieces)| (key.as_str(), closest(question, pieces))).collect();
+        keys.iter().map(|key| near.get(key).copied()).collect()
+    }
+
+    /// Which piece of each of `keys` is the closest to the question, by its number.
+    pub async fn closest_pieces(&self, question: &[f32], keys: &HashSet<&str>) -> HashMap<String, usize> {
+        let state = self.vectors.read().await;
+        let closest = |v: &[Vec<f32>]| {
+            let by_similarity = v.iter().map(|p| cosine(question, p)).enumerate();
+            by_similarity.reduce(|best, next| if next.1 > best.1 { next } else { best }).map(|(place, _)| place)
+        };
+        let wanted = state.vectors.iter().filter(|(key, _)| keys.contains(key.as_str()));
+        wanted.filter_map(|(key, v)| Some((key.clone(), closest(v)?))).collect()
+    }
+
+    /// Keys most similar to the question, best first, by the first `pieces` of each entry.
+    pub async fn nearest(&self, question: &[f32], top: usize, pieces: usize) -> Vec<(String, f32)> {
+        let state = self.vectors.read().await;
+        let similarity = |v: &[Vec<f32>]| closest(question, &v[..v.len().min(pieces)]);
         let mut scored: Vec<(String, f32)> =
-            state.vectors.iter().map(|(k, v)| (k.clone(), closest(v))).collect();
+            state.vectors.iter().map(|(k, v)| (k.clone(), similarity(v))).collect();
         // the map has no order of its own: equal entries must not trade places between calls
         scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         scored.truncate(top);
-        Ok(scored)
+        scored
     }
 
-    /// One query vector, for a caller that keeps its own small set of vectors
+    /// The vector of a question, also for a caller that keeps its own small set of vectors
     /// (the decision records of confident.rs).
     pub async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
         self.embedder.lock().await.embed_query(text)
+    }
+
+    /// How close each of `texts` is to the question. They are read in one go, which costs an
+    /// int8 model a little precision: enough to put them in order, not to be kept.
+    pub async fn closeness(&self, question: &[f32], texts: &[String]) -> Result<Vec<f32>> {
+        let vectors = self.embedder.lock().await.embed_passages(texts)?;
+        Ok(vectors.iter().map(|v| cosine(question, v)).collect())
     }
 
     /// One passage vector: what a stored text is embedded as.
@@ -724,10 +760,14 @@ impl Semantic {
     }
 }
 
-/// The rank constant of reciprocal rank fusion. Chosen on the committed
-/// evaluation in eval/search (scripts/eval-search.sh): with bge-base-en-v1.5,
-/// k=5 and w=0.8 score 61/85 top-1 and 81/85 recall@5 while keeping an
-/// agreed-on hit ahead of a single-list hit.
+/// The similarity of an entry is that of its closest piece.
+fn closest(question: &[f32], pieces: &[Vec<f32>]) -> f32 {
+    pieces.iter().map(|piece| cosine(question, piece)).fold(f32::MIN, f32::max)
+}
+
+/// The rank constant of reciprocal rank fusion. Chosen on the committed evaluation in eval/search
+/// (scripts/eval-search.sh): with bge-base-en-v1.5, k=5 and w=0.8 score 61/85 top-1 and 81/85
+/// recall@5 while keeping an agreed-on hit ahead of a single-list hit.
 pub const RRF_K: f64 = 5.0;
 /// How much the vector list counts against the lexical one in the fusion. On
 /// the same evaluation 0.8 beat 0.4 to 0.7 at every k from 10 up.
@@ -736,7 +776,9 @@ pub const SEMANTIC_WEIGHT: f64 = 0.8;
 /// Reciprocal rank fusion across two candidate lists that need not agree on
 /// membership: a key present in only one list still scores from that list.
 /// This is what lets a semantic-only hit enter results that lexical search
-/// missed entirely, while an exact lexical match keeps its footing.
+/// missed entirely. With the constants above a hit found by words alone scores less
+/// than the first eighteen by meaning, so a page of ten cannot show it: that is why
+/// fusion.rs replaces this. It stays as the way back, see features.rs.
 pub fn fuse_lists(
     lexical: &[String],
     semantic: &[(String, f32)],

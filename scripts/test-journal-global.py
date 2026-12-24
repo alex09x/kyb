@@ -232,7 +232,31 @@ def check(tmp):
     wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
     errors = run(env, home, transport["command"], *transport["args"], data=wire).stdout.splitlines()[2:]
     assert len(errors) == 32 and all("error" in json.loads(r) and json.loads(r)["id"] != 11 for r in errors)
-    print("global setup: repeat install, profiles, new events, MCP, scope and duplicate checks passed")
+    # what the project file says of KYB stands at the head of the instructions, and nothing else of it
+    (root / "AGENTS.md").write_text("# Rules\n\n- Test every fix.\n- KYB entries are edited by people only.\n")
+    start = json.dumps({"jsonrpc": "2.0", **messages[0]}) + "\n"
+    said = [json.loads(run(env, place, transport["command"], *transport["args"], data=start).stdout.splitlines()[0])["result"]["instructions"]
+            for place in (root, home)]
+    assert said[0].startswith(f'In the checkout {root.name}, AGENTS.md says of KYB: "KYB entries are edited by people only."'), said[0]
+    assert "Test every" not in said[0] and said[1].startswith("This read-only server"), said
+    # started outside the checkout, it tells them once the client has named the folder
+    wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in [
+        *messages[:2], {"id": "kyb-roots-1", "result": {"roots": [{"uri": root.as_uri()}]}}, {"id": 5, "method": "tools/list"},
+        {"method": "notifications/roots/list_changed"}, {"id": 6, "method": "tools/list"}])
+    replies = [json.loads(line) for line in run(env, home, transport["command"], *transport["args"], data=wire).stdout.splitlines()]
+    assert replies[2]["method"] == "notifications/tools/list_changed", replies[2]
+    assert replies[3]["result"]["tools"][0]["description"].startswith(f"In the checkout {root.name}, AGENTS.md says of KYB:"), replies[3]
+    assert replies[4]["method"] == "notifications/tools/list_changed" and replies[6]["result"]["tools"][0]["description"].startswith("Find turns"), replies[4:]
+    # started in one checkout by a client that works in another: a limit of the first is none there
+    free = root.parent / "a project without limits"
+    run(env, root.parent, "git", "init", "-q", str(free))
+    wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in [
+        *messages[:2], {"id": "kyb-roots-1", "result": {"roots": [{"uri": free.as_uri()}]}}, {"id": 5, "method": "tools/list"}])
+    replies = [json.loads(line) for line in run(env, root, transport["command"], *transport["args"], data=wire).stdout.splitlines()]
+    assert replies[0]["result"]["instructions"].startswith(f"In the checkout {root.name}, AGENTS.md says of KYB:"), replies[0]
+    said = replies[3]["result"]["tools"][0]["description"]
+    assert said.startswith(f"The client works in the checkout {free.name} now.") and "do not hold here" in said, said
+    print("global setup: repeat install, profiles, new events, MCP, owner's lines, scope and duplicate checks passed")
 
 
 with tempfile.TemporaryDirectory() as tmp:

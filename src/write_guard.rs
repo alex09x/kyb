@@ -20,7 +20,7 @@
 //! never merges them. Without a mode a write lands as it always did, and the reply
 //! says what it wiped or doubled. `KYB_WRITE_MODE` makes a mode mandatory.
 
-use crate::{expiry, index, model, trust, AppState, Reply, UpsertReq};
+use crate::{expiry, index, model, supersede, trust, AppState, Reply, UpsertReq};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Serialize;
@@ -164,7 +164,14 @@ impl Draft {
             tags: r.tags.clone().unwrap_or_default(),
             refs: r.refs.clone().unwrap_or_default(),
             term_from_now: r.expires.as_deref().is_some_and(expiry::from_now),
-            distinct_from: r.distinct_from.iter().map(|k| k.trim().to_string()).collect(),
+            // an entry it replaces was read too, and is not in the way of a create
+            distinct_from: r
+                .distinct_from
+                .iter()
+                .map(|k| k.trim())
+                .chain(r.supersedes.iter().flatten().filter_map(|s| supersede::named(s)).map(|(key, _)| key))
+                .map(String::from)
+                .collect(),
         }
     }
 
@@ -214,7 +221,7 @@ pub fn candidates(st: &AppState, d: &Draft, near: &[(String, f32)]) -> anyhow::R
     let mut hits = if query.is_empty() { vec![] } else { st.index.search(&query.join(" "), &opts)? };
     for (key, _) in near {
         if !hits.iter().any(|h| h.key == *key) {
-            hits.extend(st.index.get_live(key, false)?);
+            hits.extend(st.index.get_live(key, &Default::default())?);
         }
     }
     let weight = |words: &mut dyn Iterator<Item = &String>| words.map(|w| st.index.rarity(w)).sum::<f64>();
@@ -326,6 +333,15 @@ pub async fn check(st: &AppState, d: &Draft, r: &UpsertReq) -> Reply {
         Ok(told) => told,
         Err(refused) => return refused,
     };
+    let asked = supersede::Asked { named: r.supersedes.as_deref(), anyway: &r.supersedes_anyway };
+    let replaced = match supersede::settle(st, &mut entry, stored.as_ref(), asked) {
+        Ok(told) => told,
+        Err(refused) => return refused,
+    };
+    // with what it takes the place of, now that it is settled
+    if let Err(e) = entry.validate() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()})));
+    }
     let near = by_meaning(st, d).await;
     let gathered = (|| -> anyhow::Result<_> {
         let head = match st.store.get_committed(&d.key)? {
@@ -345,6 +361,9 @@ pub async fn check(st: &AppState, d: &Draft, r: &UpsertReq) -> Reply {
             let mut answer = json!({"key": d.key, "verdict": verdict, "head": head, "candidates": close});
             if let Some(told) = told {
                 answer["warnings"] = json!([told]);
+            }
+            if let (Some(a), Some(more)) = (answer.as_object_mut(), replaced.as_object()) {
+                a.extend(more.clone());
             }
             (StatusCode::OK, Json(answer))
         }
@@ -386,6 +405,18 @@ pub fn warnings(before: Option<&model::Entry>, after: &model::Entry, had_base: b
         }
     }
     out
+}
+
+/// Said to an agent that sent a long entry again to change a little of it.
+pub fn resent(before: Option<&model::Entry>, after: &model::Entry) -> Option<String> {
+    const LONG: usize = 3000;
+    let old: HashSet<&str> = before?.body.lines().collect();
+    let (all, same) = after.body.lines().fold((0, 0), |(all, same), line| {
+        let chars = line.chars().count();
+        (all + chars, same + if old.contains(line) { chars } else { 0 })
+    });
+    (all >= LONG && same * 4 >= all * 3)
+        .then(|| format!("{same} of {all} characters were sent again unchanged. kyb_edit takes only the changes"))
 }
 
 /// The earlier version whose title and body this write brings back, if any: quoting an

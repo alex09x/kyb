@@ -121,7 +121,43 @@ def main(server, tmp):
         held = json.loads(kyb('get', 'sale-limit'))
         assert held['origin'] == 'untrusted' and held['expires'] and not held['expired'], held
         assert 'past' in kyb('add', '--key', 'old', '--title', 'Old', '--expires', '2001-01-01', body='x', ok=False)
-        print('PASS: create refuses a held fact, check writes nothing, update needs its base and keeps tags and refs')
+        # a decision under a new key takes the place of the old one, and nothing the old one says is lost unread
+        old = json.loads(kyb('get', 'gateway-deadline'))
+        new = ['add', '--create', '--key', 'gateway-streaming', '--title', 'The gateway streams and has no request timeout', '--distinct-from',
+               'orders-api-timeout,gateway-deadline', '--supersedes', 'gateway-deadline@' + old['sha']]
+        assert 'supersedes_in_doubt' in kyb(*new, body='Since the move to streams.', ok=False)
+        kyb(*new, '--supersedes-anyway', 'gateway-deadline', body='Since the move to streams.')
+        assert json.loads(kyb('get', 'gateway-deadline'))['superseded']['by'] == 'gateway-streaming'
+        # a part of an entry: only the change travels, and the answer has the version that holds it
+        kyb('add', '--create', '--key', 'night-relay', '--title', 'The night relay', '--tags', 'relay',
+            body='It listens on port 7001.\n\nHosts:\n- oak-a\n\n## Restart\n\nBy hand.')
+        read = lambda: json.loads(kyb('get', 'night-relay'))
+        first = read()['sha']
+        done = json.loads(kyb('edit', 'night-relay', '--base', first, '--old', 'port 7001', '--new', 'port 7002'))
+        assert done['changed'] and done['sha'] == read()['sha'] != first and done['now'][0]['text'] == 'It listens on port 7002.', done
+        again = json.loads(kyb('edit', 'night-relay', '--base', first, '--old', 'port 7001', '--new', 'port 7002'))
+        assert again['already'] and again['sha'] == done['sha'], again
+        for args, body in ((['--append', '- oak-b', '--section', 'Hosts'], ''), (['--append'], '## Size\n\n2 GB.\n'), (['--section', 'Restart'], 'It restarts itself.\n'),
+                           (['--edits', '-', '--title', 'The relay'], '[{"old": "oak-a", "new": "oak-c"}, {"section": "Size", "new": ""}]')):
+            kyb('edit', 'night-relay', '--base', read()['sha'], *args, body=body)
+        now = read()
+        assert now['body'] == 'It listens on port 7002.\n\nHosts:\n- oak-c\n- oak-b\n\n## Restart\n\nIt restarts itself.', now
+        assert (now['title'], now['tags']) == ('The relay', ['relay'])
+        for args, says in ((['--base', first, '--old', 'oak-c', '--new', 'oak-d'], now['sha']), (['--old', 'a', '--new', 'b'], '--base is required'),
+                           (['--base', now['sha'], '--old', 'oa', '--new', 'x'], 'inside a longer word'), (['--base', now['sha'], '--edits', '-'], 'not valid JSON')):
+            assert says in kyb('edit', 'night-relay', *args, body='{', ok=False), args
+        assert read()['sha'] == now['sha']
+        # a task written again as a whole for an older version is refused, and so is an incident
+        for kind, more in (('task', []), ('incident', ['--service', 'relay', '--severity', 'low'])):
+            entry = [kind, '--key', {'task': 'task-move', 'incident': 'inc-move'}[kind], '--title', 'Move the relay', *more]
+            read = json.loads(kyb(*entry, body='- [ ] copy'))['sha']
+            kyb(*entry, '--base', read, body='- [x] copy')
+            assert 'changed after version' in kyb(*entry, '--base', read, body='- [ ] copy both', ok=False)
+            assert 'replaced as a whole' in kyb(*entry, body='- [ ] switch')
+        assert 'Access: write' in kyb('brief')
+        asked = json.loads(kyb('query', 'request timeout of the Zorbax gateway'))
+        assert asked['verdict'] == 'near' and asked['unknown'] == ['Zorbax'], asked
+        print('PASS: create refuses a held fact, check writes nothing, update and edit need their base and keep the rest')
     finally:
         process.terminate()
         process.wait(timeout=20)

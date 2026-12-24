@@ -7,7 +7,9 @@ Follow the [shared access rules](../SKILL.md#shared-mcp-tools). Skip writes with
 `kyb brief` is what is live in the base right now, as pointers: the owner's lessons for this
 project, deadlines, open incidents, active work, and the knowledge retracted or changed
 recently. Each row is a key, a title and one
-fact, never a body; `kyb get <key>` reads the rest. Every news section is capped and says
+fact, never a body; `kyb get <key>` reads the rest. The line `Access:` (`access` over MCP) says
+whether your token may write, or what a limit in your instructions means here when you give its line
+in `--owner-says` (`owner_says` over MCP). The line stays out of the log. Every news section is capped and says
 `+N more`, so the news stay under about 40 lines. The lessons are never capped or shortened:
 every lesson for this project comes first, then every lesson for all projects, newest first
 within each.
@@ -16,10 +18,12 @@ within each.
 kyb brief                                  # the default: changes of the last 7 days
 kyb brief --tag edge | --service orders-api | --since 24h | --limit 3 | --json
 kyb brief --workspace orders-api           # lessons of another project (default: this git repo)
+kyb brief --owner-says "KYB: local only"   # the line that limits KYB here, or none
 ```
 
 ```
 KYB brief, today 2026-03-16, changes since 2026-03-09. Pointers only: kyb get <key> for details.
+Access: write, within what your instructions and the owner allow.
 LESSONS FROM THE OWNER (2): how to work here - follow them
   lesson-orders-api-migrations  Run orders-api migrations only from the release job (orders-api)
   lesson-no-prod-deploy-unasked  Never deploy to production without the owner's OK (all)

@@ -38,7 +38,7 @@ pub(super) fn retry(db: &Connection, dir: &Path, before: Option<&str>) {
 pub(super) fn import(db: &Connection) {
     let Some(dir) = vectors::model_dir() else { return };
     let until = Instant::now() + Duration::from_secs(3);
-    if !matches!(vectors::repair(db, &dir, Repair::Import, &all(), until), Ok(false)) {
+    if !matches!(vectors::repair(db, &dir, Repair::Import, &all(), until, vectors::BRIEFLY), Ok(false)) {
         // An empty stamp does not authorize a later switch of the model.
         let stamp = vectors::current(db).ok().flatten().unwrap_or_default();
         schedule(db, &dir, &stamp);
@@ -51,7 +51,7 @@ pub(super) fn schedule(db: &Connection, dir: &Path, stamp: &str) {
 
 fn launch(db: &Connection, dir: &Path, stamp: &str, retry: bool) {
     let Some(path) = db.path() else { return };
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = super::install::own_exe() else { return };
     let mut cmd = Command::new(exe);
     cmd.args(["journal", "embed-pending"])
         .current_dir("/")
@@ -138,7 +138,7 @@ pub(super) fn run() -> Result<()> {
                 active = Some(profile);
                 discover = false;
             }
-            vectors::repair(&db, &dir, Repair::Pinned(active.as_deref()), &all(), until)
+            vectors::repair(&db, &dir, Repair::Pinned(active.as_deref()), &all(), until, vectors::BRIEFLY)
         };
         match step() {
             Ok(true) => failures = 0,

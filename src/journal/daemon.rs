@@ -100,7 +100,7 @@ async fn read(stream: &mut UnixStream) -> Result<Vec<u8>> {
 fn launch(dir: &Path) -> Result<std::process::Child> {
     // Keep credentials, Git variables and the hook's file descriptors out of
     // the long-lived process. It does not depend on the initiating checkout.
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = Command::new(super::install::own_exe()?);
     cmd.args(["journal", "embed-daemon"])
         .current_dir("/")
         .process_group(0)

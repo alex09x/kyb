@@ -26,7 +26,7 @@
 #                                      model (Apple Silicon, Linux amd64 and arm64). Starts no
 #                                      service; KYB_SERVER is only for a server elsewhere
 #   KYB_SERVER=your-server             where the CLI points (client mode; default this machine)
-#   KYB_VERSION=v0.10.11                release to install (default: the latest release)
+#   KYB_VERSION=v0.11.0                 release to install (default: the latest release)
 #   KYB_DIR=~/kyb                      Docker and native: where the data (and compose files) live
 #   KYB_PORT=9310                      Docker and native: port on 127.0.0.1
 #   KYB_DRY_RUN=1                      print the plan and change nothing
@@ -272,10 +272,11 @@ check_journal() {
   out="$(cd "$probe" && git init -q . \
     && printf '{"session_id":"check","cwd":"%s","prompt":"KYB installation check"}' "$probe" \
       | KYB_JOURNAL_IDLE_SECS=1 "$exe" journal hook claude UserPromptSubmit \
-    && KYB_JOURNAL_IDLE_SECS=1 "$exe" journal wait --timeout 60 2>&1 | tr -d ' \n')" || true
-  case "$out" in
+    && KYB_JOURNAL_IDLE_SECS=1 "$exe" journal wait --timeout 60 2>&1)" || true
+  case "$(printf '%s' "$out" | tr -d ' \n')" in
     *'"ready":true'*'"vectors":1'*) ok "the local journal records and searches by meaning on this machine" ;;
-    *) die "the journal is installed, but its search model does not work here: ${out:-no answer}.
+    # the answer names the reason, and the model is only one of them
+    *) die "the journal is installed, but the check of its search by meaning failed: ${out:-no answer}
 Search by words works. Details: ~/.cache/kyb-journal.log" ;;
   esac
 }
