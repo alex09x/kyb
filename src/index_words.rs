@@ -25,6 +25,11 @@ const COMMON: [&str; 89] = [
     "would", "you", "your",
 ];
 
+/// Whether a word, stemmed, says something about the subject.
+pub fn tells(word: &str) -> bool {
+    !COMMON.contains(&word)
+}
+
 impl SearchIndex {
     /// The distinct stemmed words of `text`, common ones left out.
     pub fn terms(&self, text: &str) -> BTreeSet<String> {
@@ -33,7 +38,7 @@ impl SearchIndex {
         let mut stream = analyzer.token_stream(text);
         while stream.advance() {
             let word = &stream.token().text;
-            if !COMMON.contains(&word.as_str()) {
+            if tells(word) {
                 out.insert(word.clone());
             }
         }

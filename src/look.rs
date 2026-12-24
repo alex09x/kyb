@@ -115,7 +115,7 @@ fn excerpt(text: &str, from: usize, width: usize) -> String {
 }
 
 /// Where the words of a text begin and end, numbered the way the index numbers them.
-fn words(text: &str) -> Vec<(usize, usize)> {
+pub fn words(text: &str) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = vec![];
     let mut inside = false;
     for (at, c) in text.char_indices() {

@@ -23,6 +23,10 @@ fn a_text_is_read_as_sentences_and_list_lines() {
 fn a_full_stop_that_belongs_to_a_word_ends_nothing() {
     let read = statements("The office of Vexel Inc. is in Lisbon. It belongs to Vexel Inc. Backups run daily.");
     assert_eq!(read, ["The office of Vexel Inc. is in Lisbon", "It belongs to Vexel Inc", "Backups run daily"]);
+    assert_eq!(statements("We run version 1.2.3.4. next comes 2.0"), ["We run version 1.2.3.4", "next comes 2.0"]);
+    assert_eq!(statements("Call the A.B.C.D.E! then sleep; wait for plan B; go"), ["Call the A.B.C.D.E", "then sleep", "wait for plan B", "go"]);
+    let read = statements("1. The A.B.C.D.E. is in Lisbon. 2. Mara left the A.B.C.D.E. 3. Backups run daily.");
+    assert_eq!(read, ["1", "The A.B.C.D.E. is in Lisbon", "2", "Mara left the A.B.C.D.E", "3", "Backups run daily"]);
 }
 
 #[test]

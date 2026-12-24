@@ -38,6 +38,8 @@ mod leads;
 mod names;
 #[path = "index_rank.rs"]
 mod rank;
+#[path = "index_steps.rs"]
+mod steps;
 #[path = "index_supersede.rs"]
 mod supersede;
 #[path = "index_words.rs"]
@@ -47,6 +49,8 @@ pub use asked::{Asked, Words};
 pub use leads::{By, VIA_KEY};
 pub use names::{Code, Named};
 pub use rank::{Held, Place};
+pub use steps::{Reading, Statement, ASKED};
+pub use words::tells;
 pub use supersede::Replaced;
 
 /// English stemmer: entries are written in English (the write path refuses any

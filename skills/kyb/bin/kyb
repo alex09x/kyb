@@ -451,6 +451,7 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb query "text" [--tag a,b] [--history] [--as-of DATE|SHA] [--changed-between A,B] [--recent] [--limit N]
             [--kind knowledge|incident|task] [--status S] [--service X]
             [--priority P] [--assignee A] [--parent task-<slug>]
+            [--steps]                               (for a question of several steps: statements that lead from one to the next)
             [--superseded]                          (also the entries another one took the place of, marked)
             [--features none|NAME,...]              (only these parts of the search, to compare; /healthz lists those that are on)
   kyb tags                                          (which topics the base covers)
@@ -601,12 +602,13 @@ case "$cmd" in
   query|q)
     text="${1:-}"; [ $# -gt 0 ] && shift || true
     tag=""; history="false"; as_of=""; changed=""; limit="10"; sort=""; kind=""; status=""; service=""
-    priority=""; assignee=""; parent=""; superseded=""; features=""
+    priority=""; assignee=""; parent=""; superseded=""; features=""; steps=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --tag|--tags) tag="$2"; shift 2 ;;
         --history) history="true"; shift ;;
         --superseded) superseded=1; shift ;;
+        --steps) steps=1; shift ;;
         --features) features="${2:-}"; shift 2 ;;
         --as-of) as_of="${2:-}"; shift 2 ;;
         --changed-between) changed="${2:-}"; shift 2 ;;
@@ -624,9 +626,10 @@ case "$cmd" in
     [ -z "$as_of" ]  || require_capability as_of "--as-of" "An older server ignores a parameter it does not know and answers as if it were absent, so you would get CURRENT data as the answer to a question about the past."
     [ -z "$changed" ] || require_capability changed_between "--changed-between" "An older server ignores a parameter it does not know and answers as if it were absent, so you would get CURRENT data as the answer to a question about the past."
     [ -z "$superseded" ] || require_capability superseded "--superseded" "An older server refuses a parameter it does not know. It follows no replacements either: its answers hold every entry anyway."
+    [ -z "$steps" ] || require_capability steps "--steps" "An older server refuses a parameter it does not know. Ask one step at a time."
     [ -z "$features" ] || require_capability features "--features" "An older server refuses a parameter it does not know, and has no parts of the search to switch."
     deadlines_param
-    kyb_curl "$BASE/search?q=$(urlenc "$text")&tag=$(urlenc "$tag")&history=$history&as_of=$(urlenc "$as_of")&changed_between=$(urlenc "$changed")&limit=$limit&sort=$sort&kind=$(urlenc "$kind")&status=$(urlenc "$status")&service=$(urlenc "$service")&priority=$(urlenc "$priority")&assignee=$(urlenc "$assignee")&parent_task=$(urlenc "$parent")${superseded:+&superseded=true}${features:+&features=$(urlenc "$features")}$DL" | show
+    kyb_curl "$BASE/search?q=$(urlenc "$text")&tag=$(urlenc "$tag")&history=$history&as_of=$(urlenc "$as_of")&changed_between=$(urlenc "$changed")&limit=$limit&sort=$sort&kind=$(urlenc "$kind")&status=$(urlenc "$status")&service=$(urlenc "$service")&priority=$(urlenc "$priority")&assignee=$(urlenc "$assignee")&parent_task=$(urlenc "$parent")${superseded:+&superseded=true}${steps:+&steps=true}${features:+&features=$(urlenc "$features")}$DL" | show
     ;;
   tags)
     kyb_curl "$BASE/tags" | pretty

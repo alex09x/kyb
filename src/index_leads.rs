@@ -251,7 +251,7 @@ impl SearchIndex {
     }
 
     /// Only what the base vouches for: a stranger's entries could crowd out the others.
-    fn vouched(&self) -> (Occur, Box<dyn Query>) {
+    pub(super) fn vouched(&self) -> (Occur, Box<dyn Query>) {
         let stranger = Term::from_field_text(self.fields.origin, trust::UNTRUSTED);
         (Occur::MustNot, Box::new(TermQuery::new(stranger, IndexRecordOption::Basic)))
     }

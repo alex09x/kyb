@@ -47,6 +47,7 @@ mod links;
 mod look;
 mod mcp;
 mod meaning;
+mod mentions;
 mod model;
 mod names;
 mod passages;
@@ -64,6 +65,7 @@ mod search_answers_tests;
 mod semantic_pick;
 mod doubt;
 mod statement;
+mod steps;
 mod store;
 mod supersede;
 #[cfg(test)]
@@ -1902,6 +1904,8 @@ struct SearchQ {
     expired: Option<bool>,
     /// superseded=true also returns the entries another one took the place of, marked
     superseded: Option<bool>,
+    /// steps=true also tells statements that lead from one to the next, see steps.rs
+    steps: Option<bool>,
     parent_task: Option<String>,
     /// features=<names>|none: the parts of the search to use for this request, see features.rs
     features: Option<String>,
@@ -2008,6 +2012,11 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     // a page of listings, versions or a snapshot is not a set of answers to a question
     let judged = !recent && !history && as_of.is_none() && window.is_none() && !q.trim().is_empty();
     let only_answers = judged && p.weak == Some(false);
+    let stepped = p.steps == Some(true);
+    if stepped && !judged {
+        let error = "steps: only for a question about what the base says now, so without history, as_of, changed_between and sort=recent";
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
+    }
     // without the weak ones an answer below the page moves up into it, from as deep as this
     let pool = match (only_answers, want_semantic) {
         (true, _) => (limit * 3).max(48),
@@ -2126,6 +2135,12 @@ async fn search(State(st): St, Q(p): Q<SearchQ>) -> Reply {
     }
     if let Some(chains) = chains {
         answer["chains"] = chains;
+    }
+    if stepped {
+        match steps::say(&st, q, &opts) {
+            Ok(steps) => answer["steps"] = steps,
+            Err(e) => return err500(e),
+        }
     }
     if used.reranker {
         answer["reranked"] = json!(true);
@@ -2460,7 +2475,7 @@ async fn reindex(State(st): St) -> Reply {
 /// So the check has to happen on the client, before the request, against a list
 /// the server publishes. Names match the query parameters exactly; entries are
 /// only ever added, never renamed, because an older CLI matches on the string.
-const CAPABILITIES: [&str; 25] = [
+const CAPABILITIES: [&str; 26] = [
     "as_of",
     "base",
     "brief",
@@ -2482,6 +2497,7 @@ const CAPABILITIES: [&str; 25] = [
     "lesson_drafts",
     "lessons",
     "origin",
+    "steps",
     "superseded",
     "supersedes",
     "verify",
@@ -4902,6 +4918,7 @@ mod published_claims {
             ("lesson_drafts", "/lessons/drafts?workspace=orders-api"),
             ("lessons", "/brief?workspace=orders-api"),
             ("origin", "/knowledge/svc"),
+            ("steps", "/search?q=one&steps=true"),
             ("superseded", "/search?q=one&superseded=true"),
             ("supersedes", "/knowledge/svc"),
             ("verify", "/knowledge/svc/verification"),

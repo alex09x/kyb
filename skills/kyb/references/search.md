@@ -12,6 +12,7 @@ kyb query "deploy" --recent       # order by commit time instead of relevance
 kyb query "" --limit 50           # list up to 50 recent entries
 kyb query "old rule" --history    # search EVERY version, current and deleted included
 kyb query "relay port" --superseded   # also the entries that another one took the place of
+kyb query "who runs the service that host-17 depends on" --steps   # a question of several steps
 ```
 
 MCP requires a nonempty `q`. For a past state pass `as_of` with a date or revision.
@@ -57,6 +58,14 @@ kubernetes, `orders api` reaches the key `orders-api-deploy`.
   `key` come with `inferred: true`, because the one only has the name or the key of the other in
   its text. Read such an entry before you rely on it. `says` is the sentence that connects them
   and `stated_in` the version it stands in.
+- **Several steps**: with `--steps` (MCP `steps: true`) the reply also has `steps`, up to twelve
+  `statements` that lead from one to the next by the names in them: who wrote the book, whom they
+  married, where that person was born. `after` is the number of the statement that led to this one,
+  counted from 0. Ask for it when no single entry can hold the answer and the facts are spread over
+  long records. A `[[key]]` in a statement leads to that entry. Nobody said that the others belong
+  together, they are found by their words alone, so check each against its entry (`key`, `sha`). Where two say different things of the same, the one
+  written later stands first. Only for the present: not with `--history`, `--as-of`,
+  `--changed-between` or `--recent`.
 - **Codes** (`ERR-4512`, `v1.22.3`) are found however they are written and count for more than
   ordinary words.
 - **Expired entries** are left out of the default scope. Over HTTP `expired=true` returns them.

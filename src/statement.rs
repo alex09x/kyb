@@ -20,7 +20,7 @@ pub fn statements(text: &str) -> Vec<&str> {
         let (mut from, bytes) = (0, line.as_bytes());
         for (at, c) in line.char_indices() {
             let ends = matches!(c, '.' | '!' | '?' | ';') && bytes.get(at + 1).is_none_or(u8::is_ascii_whitespace);
-            if ends && !abbreviation(&line[from..at], &line[at + 1..]) {
+            if ends && !(c == '.' && abbreviation(&line[from..at], &line[at + 1..])) {
                 out.push(line[from..at].trim());
                 from = at + 1;
             }
@@ -44,7 +44,8 @@ fn unmarked(line: &str) -> &str {
     line
 }
 
-/// Whether a full stop between these belongs to the word before it: "e.g.", "No. 7", "J. Smith".
+/// Whether a full stop between these belongs to the word before it: "e.g.", "No. 7", "J. Smith",
+/// "the A.B.C.D. is".
 fn abbreviation(before: &str, after: &str) -> bool {
     let last = before.rsplit(char::is_whitespace).next().unwrap_or_default();
     let last = last.trim_start_matches(['(', '"', '\'']);
@@ -54,6 +55,7 @@ fn abbreviation(before: &str, after: &str) -> bool {
         || last.len() == 1 && last.chars().all(|c| c.is_uppercase())
         || ["no", "vs", "approx", "dr", "mr", "mrs", "st"].contains(&last.to_lowercase().as_str())
         || goes_on && ["inc", "ltd", "corp", "jr", "sr"].contains(&last.to_lowercase().as_str())
+        || after.trim_start().starts_with(char::is_lowercase) && last.contains('.') && last.split('.').all(|part| part.len() == 1 && part.chars().all(char::is_uppercase))
 }
 
 /// A word as compared: without the punctuation around it, the case kept only where it can

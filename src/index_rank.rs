@@ -226,7 +226,7 @@ impl SearchIndex {
 
 /// Where the words of `row` stand side by side in a field of `docs` (ascending): the number
 /// that comes with the document, and the place of the first word.
-fn side_by_side(segment: &SegmentReader, field: Field, row: &[String], docs: &[(DocId, usize)]) -> Result<Vec<(usize, u32)>> {
+pub(super) fn side_by_side(segment: &SegmentReader, field: Field, row: &[String], docs: &[(DocId, usize)]) -> Result<Vec<(usize, u32)>> {
     let index = segment.inverted_index(field)?;
     let mut lists = vec![];
     for word in row {

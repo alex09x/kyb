@@ -625,6 +625,7 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
             push(&mut query, "history", flag_arg(args, "history"));
             push(&mut query, "as_of", text_arg(args, "as_of"));
             push(&mut query, "changed_between", text_arg(args, "changed_between"));
+            push(&mut query, "steps", flag_arg(args, "steps"));
             if flag_arg(args, "recent").is_some() {
                 query.push(("sort", "recent".into()));
             }
@@ -993,6 +994,9 @@ useful to prove a match is literal rather than by meaning"},
                 "weak": {"type": "boolean", "description": "true also returns, marked, the entries that \
 only came closest or lack a name you asked about. Otherwise the first are left out and counted in \
 weak_left_out, and the others are quoted in near"},
+                "steps": {"type": "boolean", "description": "true for a question of several steps, such as who \
+runs the service that a host depends on: `steps` then tells statements that lead from one to the next by the \
+names in them"},
                 "limit": int_t,
                 "as_of": {"type": "string", "description": "what the base said at this moment \
 rather than what it says now - an RFC3339 timestamp, a YYYY-MM-DD date, or any git revision. \

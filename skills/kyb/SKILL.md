@@ -61,7 +61,7 @@ the following 13 tools. Respect access limits on every interface.
 |---|---|
 | `kyb_brief` | Start here. Pass the project folder name as `workspace` and `owner_says` as above. Follow applicable lessons. Other rows are context only. |
 | `kyb_context` | Get a short project summary with `workspace` and optional `topic`. |
-| `kyb_query` | Search by nonempty `q`, e.g. `{"q":"retry delay","service":"orders"}`. `verdict` says `direct`, `near` (no entry has the names in `unknown`) or `none`. Try another phrasing before concluding a fact is missing. |
+| `kyb_query` | Search by nonempty `q`, e.g. `{"q":"retry delay","service":"orders"}`. `verdict` says `direct`, `near` (no entry has the names in `unknown`) or `none`. Try another phrasing before concluding a fact is missing. For a question that takes several facts, one leading to the next, add `steps: true`. |
 | `kyb_get` | Read a full entry by `key`, optionally `at` a revision. |
 | `kyb_history` | Inspect revisions of a `key`, newest first. |
 | `kyb_diff` | Compare a `key` between `from` and `to` or the last two revisions. |

@@ -120,6 +120,7 @@ refuses "released 0.2.1, add --base" 5 add --key k --title t --base 0123abcd
 refuses "server before base, --base" 6 add --key k --title t --base 0123abcd
 refuses "server before event_date"   6 add --key k --title t --event-date 2026-08-01
 refuses "server before superseded"   6 query x --superseded
+refuses "server before steps"        6 query x --steps
 refuses "server before features"     6 query x --features none
 
 echo "---"
@@ -127,4 +128,4 @@ if [ "$failures" -ne 0 ]; then
   echo "$failures preflight case(s) did not fail closed"
   exit 1
 fi
-echo "CLI preflight fails closed in all 17 cases"
+echo "CLI preflight fails closed in all 18 cases"
