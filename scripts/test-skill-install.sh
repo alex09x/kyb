@@ -30,10 +30,13 @@ says_when_to_write() {
   local rule text
   text="$(tr -s '\n ' ' ' < "$1")"
   # shellcheck disable=SC2016
-  for rule in 'If your instructions say *local only*, take no shared step, not even a read.' \
-              'If they say *read-only*, the owner forbids the write, `kyb_brief` says `access: read` or a write is refused with 403, make no shared write' \
-              'Otherwise write what this guide asks for. You need not ask first, unless the owner told you to.' \
-              'A writing tool in your list is no permission by itself.'; do
+  for rule in 'your instructions come first: the project file, your global file and what the user says.' \
+              '*Local only*: the shared server is out. Every `kyb_…` tool talks to it, so call none of them, not even to read.' \
+              '*Read-only*, "do not write" or "ask me first": read, but make no shared write' \
+              '`kyb_brief` says `access: read` or a write is refused with 403: the same.' \
+              'No such limit: write what this guide asks for. You need not ask first.' \
+              'A limit in your instructions holds although the writing tools are listed' \
+              'Give that line to `kyb_brief` word for word as `owner_says`'; do
     case "$text" in
       *"$rule"*) ;;
       *) echo "missing in $1: $rule" >&2; exit 1 ;;

@@ -85,10 +85,12 @@ reasoning about infrastructure instead of guessing. \
 Use kyb_context for project context, kyb_query for an English search, kyb_get for a full \
 entry and kyb_history or kyb_diff for earlier versions. Inspect tools/list for the current \
 schemas. \
-A writing tool in that list is no permission by itself. If your instructions say local only, take no \
-shared step. If they say read-only, the owner forbids the write, kyb_brief says access: read or a \
-write is refused with 403, make no shared write and report what should change. Otherwise write back \
-what you verified; you need not ask first, unless the owner told you to. \
+Your instructions come first, also when the writing tools are listed and the server would take a \
+write. Look there for a limit on KYB before your first call. Local only: every tool of this server is \
+shared, so call none of them, not even to read. Read-only, do not write or ask first: make no shared \
+write, and report what should change or ask. The same when kyb_brief says access: read or a write is \
+refused with 403. No such limit: write back what you verified; you need not ask first. Give that line \
+to kyb_brief word for word as owner_says, or none when there is no such line. \
 To change an entry you read, send only the changes with kyb_edit. State what holds now and leave \
 the former value out: history keeps it. A write is saved when its answer has the new sha, not before. \
 For local conversations, use the separate stdio \
@@ -331,9 +333,10 @@ async fn call_tool(
     let (status, text) = forward(st, connect, bearer, by.as_ref(), call).await;
     if status.is_success() {
         let mut text = text.trim().to_string();
-        // the token may write, this registration may not
-        if let (true, "kyb_brief", Ok(mut brief)) = (readonly, name, serde_json::from_str::<Value>(&text)) {
-            brief["access"] = json!("read");
+        if let ("kyb_brief", Ok(mut brief)) = (name, serde_json::from_str::<Value>(&text)) {
+            // the token may write where this registration may not
+            let may_write = !readonly && brief["access"] == "write";
+            brief["access"] = json!(limits::access(may_write, &args));
             text = brief.to_string();
         }
         Ok(tool_text(text))
@@ -942,6 +945,8 @@ fn plan(name: &str, args: &Value) -> Result<Call, String> {
 
 #[path = "mcp_edit.rs"]
 mod edit;
+#[path = "mcp_limits.rs"]
+mod limits;
 
 // ------------------------------------------------------------- tool schemas
 
@@ -1099,7 +1104,8 @@ the other kinds"},
 default caps (1-50); the lessons are always listed in full"},
                 "workspace": {"type": "string", "description": "the project you work in - the \
 name of its folder - so the lessons scoped to it are listed too"},
-            }},
+                (limits::OWNER_SAYS): limits::schema(),
+            }, "required": [limits::OWNER_SAYS]},
         }),
         json!({
             "name": "kyb_context",

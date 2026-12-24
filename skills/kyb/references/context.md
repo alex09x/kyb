@@ -8,7 +8,8 @@ Follow the [shared access rules](../SKILL.md#shared-mcp-tools). Skip writes with
 project, deadlines, open incidents, active work, and the knowledge retracted or changed
 recently. Each row is a key, a title and one
 fact, never a body; `kyb get <key>` reads the rest. The line `Access:` (`access` over MCP) says
-whether your token may write. Every news section is capped and says
+whether your token may write, or what a limit in your instructions means here when you give its line
+in `--owner-says` (`owner_says` over MCP). The line stays out of the log. Every news section is capped and says
 `+N more`, so the news stay under about 40 lines. The lessons are never capped or shortened:
 every lesson for this project comes first, then every lesson for all projects, newest first
 within each.
@@ -17,6 +18,7 @@ within each.
 kyb brief                                  # the default: changes of the last 7 days
 kyb brief --tag edge | --service orders-api | --since 24h | --limit 3 | --json
 kyb brief --workspace orders-api           # lessons of another project (default: this git repo)
+kyb brief --owner-says "KYB: local only"   # the line that limits KYB here, or none
 ```
 
 ```

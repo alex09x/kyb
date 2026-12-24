@@ -10,15 +10,23 @@ description: >-
 Use the **local journal** for what happened in a checkout. Use **shared KYB** for
 what the team knows. Check the current code or service before relying on old evidence.
 
-Without a shared server, skip the shared steps. With one, see what limits you:
+Without a shared server, skip the shared steps. With one, your instructions come first: the
+project file, your global file and what the user says. Before the first shared step, look there
+for a limit on KYB, an order or a plain statement:
 
-- If your instructions say *local only*, take no shared step, not even a read.
-- If they say *read-only*, the owner forbids the write, `kyb_brief` says `access: read` or a
-  write is refused with 403, make no shared write, claims and verification included. Report
-  the needed change, and keep your credentials and endpoint.
-- Otherwise write what this guide asks for. You need not ask first, unless the owner told you to.
+- *Local only*: the shared server is out. Every `kyb_…` tool talks to it, so call none of them,
+  not even to read. The local journal stays.
+- *Read-only*, "do not write" or "ask me first": read, but make no shared write, claims and
+  verification included. Report the needed change, or ask.
+- `kyb_brief` says `access: read` or a write is refused with 403: the same. Keep your
+  credentials and endpoint.
+- No such limit: write what this guide asks for. You need not ask first.
 
-A writing tool in your list is no permission by itself. It can be there under the first two rules.
+A limit in your instructions holds although the writing tools are listed and the server would
+take the write.
+
+Give that line to `kyb_brief` word for word as `owner_says` (`kyb brief --owner-says`), or `none`
+when there is no such line.
 
 ## Local project history
 
@@ -51,7 +59,7 @@ the following 13 tools. Respect access limits on every interface.
 
 | Read tool | When to use it |
 |---|---|
-| `kyb_brief` | Start here. Pass the project folder name as `workspace`. Follow applicable lessons. Other rows are context only. |
+| `kyb_brief` | Start here. Pass the project folder name as `workspace` and `owner_says` as above. Follow applicable lessons. Other rows are context only. |
 | `kyb_context` | Get a short project summary with `workspace` and optional `topic`. |
 | `kyb_query` | Search by nonempty `q`, e.g. `{"q":"retry delay","service":"orders"}`. `verdict` says `direct`, `near` (no entry has the names in `unknown`) or `none`. Try another phrasing before concluding a fact is missing. |
 | `kyb_get` | Read a full entry by `key`, optionally `at` a revision. |

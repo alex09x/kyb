@@ -73,6 +73,14 @@ for s in ("deadlines", "incidents", "work", "retracted", "changed", "lessons"):
     assert a[s]["count"] == b[s]["count"] and [i["key"] for i in a[s]["items"]] == [i["key"] for i in b[s]["items"]], s
 PY
 
+# what the owner said to limit KYB is said back with what it means, and the server never hears of it
+"$cli" brief --owner-says '"KYB: local only"' > "$work/limited.txt"
+grep -qF 'Access: your instructions limit KYB here: "KYB: local only". Keep to it' "$work/limited.txt" || fail "--owner-says: $(head -3 "$work/limited.txt")"
+"$cli" brief --json --owner-says "Ask me first." | python3 -c 'import json, sys; assert "\"Ask me first.\"" in json.load(sys.stdin)["access"]' \
+  || fail "--owner-says is lost in --json"
+"$cli" brief --owner-says none | grep -qF "Access: write, within" || fail "none is no limit"
+! grep -qi "local only\|ask me first" "$work/audit.jsonl" "$work/server.log" || fail "the owner's line reached the server"
+
 # filters reach every section
 "$cli" brief --tag edge --limit 2 > "$work/edge.txt"
 grep -qF "RECENTLY CHANGED (3)" "$work/edge.txt" || fail "--tag: $(cat "$work/edge.txt")"

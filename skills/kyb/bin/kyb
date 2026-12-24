@@ -483,7 +483,8 @@ kyb — Know Your Business (our infrastructure knowledge base)
   kyb verify <key> --status                         (verified | stale | unchecked)
   kyb deadlines [--within 30d] [--overdue] [--hard] [--tag a,b] [--assignee A] [--json]
                                                     (open tasks with a due date: overdue / this week / later)
-  kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--workspace W] [--json]
+  kyb brief [--tag a,b] [--service X] [--since 7d] [--limit N] [--workspace W] [--owner-says "LINE"|none] [--json]
+                                                    (LINE: what your instructions say to limit KYB in this project)
   kyb context [--workspace PATH|NAME] [--topic "..."] [--tag a,b] [--limit N] [--max-chars M]
               [--role R] [--areas a,b] [--stack s,t] [--failure "..."] [--repo R] [--exclude-repos a,b] [--max-lessons N]
   kyb draft   create|list|get|promote|reject   (JSON payload on stdin for writes; --json for stable JSON)
@@ -1199,7 +1200,7 @@ if text:
     esac
     ;;
   brief)
-    tag=""; service=""; since=""; limit=""; as_json=""; workspace=""
+    tag=""; service=""; since=""; limit=""; as_json=""; workspace=""; owner_says=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --tag|--tags) tag="$2"; shift 2 ;;
@@ -1207,6 +1208,7 @@ if text:
         --since) since="$2"; shift 2 ;;
         --limit) limit="$2"; shift 2 ;;
         --workspace) workspace="$2"; shift 2 ;;
+        --owner-says) owner_says="$2"; shift 2 ;;
         --json) as_json=1; shift ;;
         *) die "brief: unknown flag $1" ;;
       esac
@@ -1215,6 +1217,19 @@ if text:
     # an older server refuses a parameter it does not know: send it only when it is understood
     ws=""; has_capability lessons && ws="&workspace=$(urlenc "${workspace:-$(kyb_workspace)}")"
     out="$(kyb_curl "$BASE/brief?tag=$(urlenc "$tag")&service=$(urlenc "$service")&since=$(urlenc "$since")&limit=$(urlenc "$limit")$ws")"
+    # what the owner said stays on this machine: the server need not know it
+    [ -z "$owner_says" ] || out="$(printf '%s' "$out" | KYB_OWNER_SAYS="$owner_says" python3 -c '
+import json, os, sys
+b = json.load(sys.stdin)
+line = " ".join(os.environ["KYB_OWNER_SAYS"].split()).strip("\"\x27`“”«» ")
+none = ("", "none", "no", "nothing", "no such line", "no limit", "n/a", "na", "null")
+if "work" in b and line.rstrip(".").lower() not in none:
+    b["access"] = ("read. Besides, " if b.get("access") == "read" else "") + (
+        "your instructions limit KYB here: \"%s\". Keep to it for the whole session. Local only: make no other shared "
+        "call, not even to read. Read-only or no writes: make none, claims and verification included, and report what "
+        "should change. Ask first: say what you would write and ask, before you write" % (line[:2000] + "… (cut here, the whole of it counts)" * (len(line) > 2000)))
+print(json.dumps(b))
+')"
     if [ -n "$as_json" ]; then printf '%s\n' "$out" | pretty; exit 0; fi
     printf '%s' "$out" | python3 -c '
 import json, sys
@@ -1241,8 +1256,8 @@ since = b["since"][:10]
 d, inc, work, gone, changed = b["deadlines"], b["incidents"], b["work"], b["retracted"], b["changed"]
 lessons = b.get("lessons") or {"count": 0, "more": 0, "items": []}
 if b.get("access"):
-    print("Access: " + ("write, within what your instructions and the owner allow." if b["access"] == "write"
-                        else "read only. Make no shared writes, report what should change."))
+    print("Access: " + {"write": "write, within what your instructions and the owner allow",
+                        "read": "read only. Make no shared writes, report what should change"}.get(b["access"], b["access"]) + ".")
 if not any(s["count"] for s in (d, inc, work, gone, changed, lessons)):
     print("KYB brief: nothing due, open or in progress, and nothing changed since %s." % since)
     raise SystemExit(0)
