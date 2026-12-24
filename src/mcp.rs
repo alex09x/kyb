@@ -91,8 +91,10 @@ shared, so call none of them, not even to read. Read-only, do not write or ask f
 write, and report what should change or ask. The same when kyb_brief says access: read or a write is \
 refused with 403. No such limit: write back what you verified; you need not ask first. Give that line \
 to kyb_brief word for word as owner_says, or none when there is no such line. \
-To change an entry you read, send only the changes with kyb_edit. State what holds now and leave \
-the former value out: history keeps it. A write is saved when its answer has the new sha, not before. \
+To change an entry you read, send only the changes with kyb_edit. An entry says how things are now \
+and is no log: rewrite what has changed in its place, append only what the entry does not cover yet, \
+and leave the former value out: history keeps it. A write is saved when its answer has the new sha, \
+not before. \
 For local conversations, use the separate stdio \
 journal tools in the relevant checkout (kyb journal mcp, five read-only tools). Never publish raw transcripts or secrets. \
 Writing the same key again adds a version rather than overwriting, so a superseded fact \

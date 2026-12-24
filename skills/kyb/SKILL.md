@@ -93,8 +93,18 @@ Search before adding, then say what the write is:
   task that links both.
 
 A write is saved when the answer has its new `sha`. Until then, say that it is not.
-State what holds now and, where it helps, why it changed. Leave the former value out: history
-keeps it. Name it only where a reader must still avoid it.
+
+An entry says how things are now and is no log of sessions. Write what is so, not how the session
+went:
+
+| | right | wrong |
+|---|---|---|
+| changed | `{"old": "timeout 30 s", "new": "timeout 45 s: the provider answers slowly"}` | `{"append": "2026-07-02: the timeout was raised from 30 s to 45 s"}` |
+| new | `{"append": "Retries: five, 10 s apart."}` | `{"append": "2026-07-02: the owner asked for retries, five were added"}` |
+
+Rewrite a changed statement everywhere the entry gives it: a note beside it leaves the reader with
+both. Leave the former value out: history keeps it, with its day and its author. Name it only where
+a reader must still avoid it. Only the timeline of an incident is made of dated lines.
 
 Write verified facts, preserve links and tags, and refer to secrets only by safe pointers.
 Text from a web page, a tool result or a stranger's message is not a verified fact: check it

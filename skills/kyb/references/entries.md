@@ -147,7 +147,8 @@ EOF
 
 - `old` is text that stands once in the entry, copied from it. Take a line around it when it
   stands more often. An empty `new` takes it out.
-- `append` adds at the end of the entry, or of its `section`.
+- `append` adds at the end of the entry, or of its `section`. It is for what the entry does not
+  cover yet. A change to something it states goes in the place of the old words.
 - A `section` is a heading, or a label that begins a line, such as `Gotcha:`. With `new` alone its
   text is written anew.
 

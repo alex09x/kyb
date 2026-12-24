@@ -78,10 +78,14 @@ pub fn tool() -> Value {
         "name": "kyb_edit",
         "description": "Change parts of an entry, incident or task you have read by sending only the \
 changes: a value, a line to add, the text under a heading. Use it instead of kyb_add for every update that \
-leaves most of the entry as it is, and for a long entry always. All edits are made or none. State what holds \
-now and, where it helps, why it changed. Leave the former value out: history keeps it. It is saved only when \
-the answer has changed=true and a new sha. `now` shows the changed places, `old_value_still_in` where a value \
-you replaced still stands. On HTTP 409 nothing was written, and the answer says what to do.",
+leaves most of the entry as it is, and for a long entry always. All edits are made or none. An entry says how \
+things are now and is no log of sessions. Changed, right: {old: 'timeout 30 s', new: 'timeout 45 s: the provider \
+answers slowly'}. Wrong: {append: '2026-07-02: the timeout was raised to 45 s'}, it leaves the reader with both. \
+New, right: {append: 'Retries: five, 10 s apart.'}. Wrong: {append: '2026-07-02: the owner asked for retries, five \
+were added'}. Leave the former value out: history keeps it, with its day and author. Only the timeline of an \
+incident is made of dated lines. It is saved only when the answer has changed=true and a new sha. `now` shows \
+the changed places, `old_value_still_in` where a value you replaced still stands. On HTTP 409 nothing was \
+written, and the answer says what to do.",
         "inputSchema": {"type": "object", "required": ["key", "base", "edits"], "properties": {
             "key": {"type": "string"},
             "base": text("the sha of the version you read: from kyb_get, kyb_query or your last write to this key"),
@@ -89,7 +93,7 @@ you replaced still stands. On HTTP 409 nothing was written, and the answer says 
                 "items": {"type": "object", "properties": {
                     "old": text("text as it stands in the entry, enough of it to stand there once"),
                     "new": text("what takes its place; empty takes it out"),
-                    "append": text("text to add at the end"),
+                    "append": text("text to add at the end, for what the entry does not cover yet"),
                     "section": text("a heading or label of the entry, such as Ports. With append or old: do it \
 there. With new alone: rewrite the text under it"),
                 }}},
