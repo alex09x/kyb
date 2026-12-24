@@ -17,6 +17,7 @@ mod chains;
 mod codes;
 mod context_api;
 mod context_cues;
+mod current;
 mod edit;
 mod edit_api;
 mod edit_parts;
@@ -1657,52 +1658,36 @@ async fn get_one(State(st): St, Path(key): Path<String>, Q(q): Q<GetQ>) -> Reply
     if let Some(r) = bad_key(&key) {
         return r;
     }
-    let res = match &q.at {
-        Some(rev) => st.store.get_at(&key, rev),
-        None => st.store.get_committed(&key),
+    let unknown = || (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")})));
+    if let Some(rev) = &q.at {
+        return match st.store.get_at(&key, rev) {
+            Err(e) => err500(e),
+            Ok(None) => unknown(),
+            Ok(Some(e)) => (StatusCode::OK, Json(entry_json(&e, false))),
+        };
+    }
+    // an archived incident or task is still readable; retracted knowledge is not
+    let now = match st.current(&key) {
+        Err(e) => return err500(e),
+        Ok(None) => return unknown(),
+        Ok(Some(now)) => now,
     };
-    match res {
-        Err(e) => err500(e),
-        Ok(Some(e)) => {
-            let mut out = entry_json(&e, false);
-            // the version read, which a later write passes back as `base`, and
-            // the receipt for it: a read of the past is not what a receipt speaks about
-            if q.at.is_none() {
-                match st.history_cached(&key) {
-                    Ok(versions) => out["sha"] = json!(versions.first().map(|v| v.sha.clone())),
-                    Err(e) => return err500(e),
-                }
-                out["verification"] = verify::current(&st, &key);
-                if let Some(by) = st.index.replaced(&key) {
-                    out["superseded"] = json!(by);
-                }
-                if let Ok(ts) = st.store.working_tree_state(&key) {
-                    if ts != store::TreeState::Clean {
-                        out["dirty"] = json!(true);
-                        out["working_tree_conflict"] = json!(editor_safety::conflict_kind(&ts));
-                    }
-                }
-            }
-            (StatusCode::OK, Json(out))
+    let mut out = entry_json(&now.entry, now.archived);
+    // the version read, which a later write passes back as `base`
+    out["sha"] = json!(now.sha);
+    if !now.archived {
+        out["verification"] = verify::of(&st, &key, &now.sha);
+        if let Some(by) = st.index.replaced(&key) {
+            out["superseded"] = json!(by);
         }
-        Ok(None) if q.at.is_none() => {
-            // not in the tree — an archived incident/task is still readable
-            // from history; deleted knowledge stays a 404 (retraction)
-            match st.archived_version(&key) {
-                Err(e) => err500(e),
-                Ok(Some(e)) if e.kind != model::KIND_KNOWLEDGE => {
-                    let mut out = entry_json(&e, true);
-                    let versions = st.history_cached(&key).unwrap_or_default();
-                    out["sha"] = json!(versions.iter().find(|v| v.change != "deleted").map(|v| v.sha.clone()));
-                    (StatusCode::OK, Json(out))
-                }
-                _ => (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")}))),
+        if let Ok(ts) = st.store.working_tree_state(&key) {
+            if ts != store::TreeState::Clean {
+                out["dirty"] = json!(true);
+                out["working_tree_conflict"] = json!(editor_safety::conflict_kind(&ts));
             }
-        }
-        Ok(None) => {
-            (StatusCode::NOT_FOUND, Json(json!({"error": format!("no entry '{key}'")})))
         }
     }
+    (StatusCode::OK, Json(out))
 }
 
 #[derive(Deserialize)]
