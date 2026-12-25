@@ -26,7 +26,7 @@
 #                                      model (Apple Silicon, Linux amd64 and arm64). Starts no
 #                                      service; KYB_SERVER is only for a server elsewhere
 #   KYB_SERVER=your-server             where the CLI points (client mode; default this machine)
-#   KYB_VERSION=v0.11.0                 release to install (default: the latest release)
+#   KYB_VERSION=v0.11.1                 release to install (default: the latest release)
 #   KYB_DIR=~/kyb                      Docker and native: where the data (and compose files) live
 #   KYB_PORT=9310                      Docker and native: port on 127.0.0.1
 #   KYB_DRY_RUN=1                      print the plan and change nothing

@@ -34,6 +34,21 @@ KYB_TOKEN="${KYB_TOKEN:-$([ ! -f "$HOME/.config/kyb/token" ] || cat "$HOME/.conf
 
 die() { echo "kyb: $*" >&2; exit 1; }
 
+# An option of a command that writes says one thing. Of two the last would count, and the writer
+# would take both for saved, so the second is refused before anything is sent.
+seen=" "
+once() { # once <the argument an option is expected in>
+  local more="Only one of them would count."
+  case "$1" in --*) ;; *) return 0 ;; esac
+  case "$seen" in *" $1 "*) ;; *) seen="$seen$1 "; return 0 ;; esac
+  case "$1" in
+    --old|--new|--append|--section) more='Several changes go into one --edits FILE|-: [{"old": "..", "new": ".."}, {"append": ".."}, ...]' ;;
+    --tags|--refs|--hosts|--knowledge|--supersedes|--supersedes-anyway|--distinct-from|--enforced-by|--scope)
+      more="Its values go into one option, separated by commas." ;;
+  esac
+  die "$1 is given twice, and nothing was written. $more"
+}
+
 # A server older than this CLI cannot object to a parameter it has never heard
 # of: it ignores the unknown name and answers the question it DID understand. Ask
 # about the past and you get today's data with a 200, which is indistinguishable
@@ -664,6 +679,7 @@ case "$cmd" in
   add)
     key=""; title=""; tags=""; refs=""; base=""; mode=""; distinct=""; given=""; enforced_by=""; enforced_set=""; event_date=""; event_set=""; expires=""; origin=""; supersedes=""; anyway=""
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --key) key="$2"; shift 2 ;;
         --title) title="$2"; shift 2 ;;
@@ -731,6 +747,7 @@ print(json.dumps(req))' "$key" "$title" "$tags" "$refs" "$base" "$enforced_by" "
     base=""; old=""; new=""; append=""; section=""; edits=""; title=""; tags=""; refs=""; event_date=""; origin=""; given=""; piped=""
     case "$key" in ""|--*) die "edit: name the entry first: kyb edit <key> --base <sha> --old ... --new ..." ;; esac
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --base) base="$2"; shift 2 ;;
         --old) old="$2"; given="$given old"; shift 2 ;;
@@ -813,6 +830,7 @@ TPL
     key=""; title=""; service=""; hosts=""; severity=""; status="open"
     knowledge=""; resolution=""; detection=""; affected=""; started=""; detected=""; tags=""; tags_set=0; refs=""; base=""
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --key) key="$2"; shift 2 ;;
         --title) title="$2"; shift 2 ;;
@@ -874,6 +892,7 @@ print(json.dumps({
     key="${1:-}"; [ -n "$key" ] || usage; shift || true
     status="resolved"; resolution=""
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --status) status="$2"; shift 2 ;;
         --resolution) resolution="$2"; shift 2 ;;
@@ -892,6 +911,7 @@ print(json.dumps({"status": sys.argv[1], "resolution": os.environ["RESOLUTION"]}
     assignee=""; parent=""; knowledge=""; resolution=""; tags=""; tags_set=0; refs=""; base=""
     dl_reset
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --due) dl_due="$2"; dl_due_set=1; shift 2 ;;
         --hard) dl_hard="true"; shift ;;
@@ -941,6 +961,7 @@ print(json.dumps(p))' "$key" "$title" "$status" "$priority" "$parent" "$knowledg
     assignee_set=""; parent_set=""; reason_set=""
     dl_reset
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --due) dl_due="$2"; dl_due_set=1; shift 2 ;;
         --hard) dl_hard="true"; shift ;;
@@ -998,6 +1019,7 @@ print(json.dumps(p))')"
     key="${1:-}"; [ -n "$key" ] || usage; shift || true
     status="done"; resolution=""
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --status) status="$2"; shift 2 ;;
         --resolution) resolution="$2"; shift 2 ;;
@@ -1382,6 +1404,7 @@ TPL
     fi
     key=""; title=""; scope=""; tags=""; refs=""; enforced=()
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --key) key="$2"; shift 2 ;;
         --title) title="$2"; shift 2 ;;
@@ -1476,6 +1499,7 @@ sys.exit(0 if r["ok"] else 1)'
         shift
         into=""; withdrawn_by=""; why=""
         while [ $# -gt 0 ]; do
+          once "$1"
           case "$1" in
             --into) into="$2"; shift 2 ;;
             --withdrawn-by) withdrawn_by="$2"; shift 2 ;;
@@ -1511,6 +1535,7 @@ print(json.dumps(req))' "$key" "$into" "$withdrawn_by" "$why")"
       check) [ $# -gt 0 ] && [ "${1#-}" = "$1" ] && { gist="$1"; shift; } ;;
     esac
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --gist) gist="$2"; shift 2 ;;
         --kind) kind="$2"; shift 2 ;;
@@ -1753,6 +1778,7 @@ PY
     shift
     how=""; sha=""; status_only=""
     while [ $# -gt 0 ]; do
+      once "$1"
       case "$1" in
         --how) how="$2"; shift 2 ;;
         --sha) sha="$2"; shift 2 ;;

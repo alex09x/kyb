@@ -147,6 +147,21 @@ def main(server, tmp):
                            (['--base', now['sha'], '--old', 'oa', '--new', 'x'], 'inside a longer word'), (['--base', now['sha'], '--edits', '-'], 'not valid JSON')):
             assert says in kyb('edit', 'night-relay', *args, body='{', ok=False), args
         assert read()['sha'] == now['sha']
+        # an option that is given twice is refused: the last one alone would be saved
+        edit, several, commas = ['edit', 'night-relay', '--base', now['sha']], 'one --edits FILE|-', 'separated by commas'
+        for args, says in (([*edit, '--old', 'oak-b', '--new', 'oak-d', '--old', 'oak-c', '--new', 'oak-e'], several),
+                           ([*edit, '--append', 'one', '--append', 'two'], several),
+                           (['add', '--key', 'night-relay', '--title', 'The relay', '--tags', 'relay', '--tags', 'night'], commas),
+                           (['task', '--key', 'task-twice', '--title', 'Twice', '--knowledge', 'night-relay', '--knowledge', 'old'], commas),
+                           (['incident', '--key', 'inc-twice', '--title', 'Twice', '--service', 'relay', '--severity', 'low', '--severity', 'high'], 'Only one'),
+                           (['verify', 'night-relay', '--how', 'read', '--how', 'asked'], 'Only one'),
+                           (['confident', 'ask', '--gist', 'move it', '--gist', 'stop it'], 'Only one')):
+            said = kyb(*args, body='x', ok=False)
+            assert 'is given twice, and nothing was written' in said and says in said, (args, said)
+        assert read()['sha'] == now['sha'] and 'twice' not in kyb('tasks') + kyb('incidents')
+        # a text may look like an option
+        kyb(*edit, '--old', 'It restarts itself.', '--new', '--old')
+        assert read()['body'].endswith('--old')
         # a task written again as a whole for an older version is refused, and so is an incident
         for kind, more in (('task', []), ('incident', ['--service', 'relay', '--severity', 'low'])):
             entry = [kind, '--key', {'task': 'task-move', 'incident': 'inc-move'}[kind], '--title', 'Move the relay', *more]

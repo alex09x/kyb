@@ -152,7 +152,8 @@ EOF
 - A `section` is a heading, or a label that begins a line, such as `Gotcha:`. With `new` alone its
   text is written anew.
 
-All edits of a call are made or none. The answer shows the changed places as they stand (`now`)
+All edits of a call are made or none. A command takes each option once, so several changes go into
+one `--edits`; a second `--old` is refused. The answer shows the changed places as they stand (`now`)
 and, in `old_value_still_in`, the lines that still give the value you replaced. An edit sent twice
 is made once (`already: true`).
 
