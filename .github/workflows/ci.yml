@@ -80,16 +80,16 @@ jobs:
       - name: Check deployment script syntax
         run: bash -n scripts/deploy.sh
       - uses: dtolnay/rust-toolchain@stable
-      # The latest stable Mitts. Its build cache is off: Mitts 0.6.10 restores what the build script
-      # of ort-sys said, but not the library that the script had downloaded, and the build fails.
+      # The latest stable Mitts, with the build cache of this OS and architecture. A tag is built
+      # without it: what goes out comes from the sources alone, and a fault in the cache cannot stop
+      # a release whose tag is public already.
       - &setup-mitts
         uses: alex09x/mitts@v0
         with:
-          cache: false
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - run: mitts --version
       - run: mitts test --locked -c
-      # Save once for the two Linux jobs. PRs only restore trusted caches. Nothing is saved while
-      # the cache is off.
+      # Save once for the two Linux jobs. PRs only restore trusted caches.
       - &save-mitts
         uses: alex09x/mitts/save@v0
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
